@@ -148,8 +148,42 @@ func (d *disk) commit(root uint64, pages []byte) (err error) {
 		return errInvalidCommit
 	}
 
+	if len(pages) != 0 {
+		if err = d.writePages(d.nextOffset, pages); err != nil {
+			d.writeErr = err
+			return err
+		}
+	}
+
+	return d.publish(m, end)
+}
+
+// commitBuilt publishes pages streamed to a fresh, unpublished index.
+func (d *disk) commitBuilt(root, end uint64) (err error) {
+	var m = superblock{txID: 1, rootPageOffset: root, pageCount: end / pageSize}
+	if d.nextOffset != dataStart || d.meta.txID != 0 || end%pageSize != 0 || end > math.MaxInt64 || !m.valid(m.pageCount) {
+		return errInvalidCommit
+	}
+
+	if err = d.publish(m, end); err != nil {
+		return err
+	}
+
+	// Both slots must recover the compacted data, including before the next write.
+	return d.commit(root, nil)
+}
+
+func (d *disk) writePages(offset uint64, pages []byte) (err error) {
+	if _, err = d.file.WriteAt(pages, int64(offset)); err != nil {
+		return fmt.Errorf("append index pages at %d: %w", offset, err)
+	}
+
+	return nil
+}
+
+func (d *disk) publish(m superblock, end uint64) (err error) {
 	var metaOffset = pageSize - d.metaOffset
-	if err = d.flush(m, metaOffset, pages); err != nil {
+	if err = d.flush(m, metaOffset); err != nil {
 		// A failed sync can leave either superblock durable. Reopen to recover.
 		d.writeErr = err
 		return err
@@ -161,13 +195,7 @@ func (d *disk) commit(root uint64, pages []byte) (err error) {
 	return nil
 }
 
-func (d *disk) flush(m superblock, metaOffset uint64, pages []byte) (err error) {
-	if len(pages) != 0 {
-		if _, err = d.file.WriteAt(pages, int64(d.nextOffset)); err != nil {
-			return fmt.Errorf("append index pages at %d: %w", d.nextOffset, err)
-		}
-	}
-
+func (d *disk) flush(m superblock, metaOffset uint64) (err error) {
 	if err = d.file.Sync(); err != nil {
 		return fmt.Errorf("sync index pages: %w", err)
 	}
