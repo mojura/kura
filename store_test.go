@@ -114,7 +114,7 @@ func Test_Store_MixedTreeEdits(t *testing.T) {
 		model[string(pool[i])] = value
 	}
 
-	if err := s.commit(initial); err != nil {
+	if err := s.write(initial); err != nil {
 		t.Fatal(err)
 	}
 	var view = s.live.Load()
@@ -138,7 +138,7 @@ func Test_Store_MixedTreeEdits(t *testing.T) {
 		delete(model, string(key))
 	}
 
-	if err = s.commit(prune); err != nil {
+	if err = s.write(prune); err != nil {
 		t.Fatal(err)
 	}
 	assertStoreContents(t, s, model)
@@ -156,7 +156,7 @@ func Test_Store_MixedTreeEdits(t *testing.T) {
 			edits = append(edits, m)
 		}
 
-		if err = s.commit(edits); err != nil {
+		if err = s.write(edits); err != nil {
 			t.Fatal(err)
 		}
 		assertStoreContents(t, s, model)
@@ -167,7 +167,7 @@ func Test_Store_MixedTreeEdits(t *testing.T) {
 		removeAll = append(removeAll, mutation{key: []byte(key), remove: true})
 	}
 
-	if err = s.commit(removeAll); err != nil {
+	if err = s.write(removeAll); err != nil {
 		t.Fatal(err)
 	}
 	if root := s.live.Load().root; root != 0 {
@@ -187,7 +187,7 @@ func Test_Store_CommitSkipsUnreachableEdits(t *testing.T) {
 		{key: []byte("updated"), value: []byte("inline")},
 		{key: []byte("kept"), value: big},
 	}
-	if err := s.commit(changes); err != nil {
+	if err := s.write(changes); err != nil {
 		t.Fatal(err)
 	}
 	if size := g.values.size.Load(); size != uint64(len(big)+valueHeaderSize+len("kept")) {
