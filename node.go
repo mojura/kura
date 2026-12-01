@@ -102,6 +102,20 @@ func (n node) childIndex(key []byte) (i int, err error) {
 	return i, nil
 }
 
+func (n node) child(i int, parent uint64) (offset uint64, err error) {
+	c, err := n.cell(i)
+	if err != nil {
+		return 0, err
+	}
+
+	// Appending children before their parents prevents cycles in traversal.
+	if c.child == 0 || c.child >= parent {
+		return 0, errInvalidNode
+	}
+
+	return c.child, nil
+}
+
 // cell returns key and value slices that alias immutable page data.
 func (n node) cell(i int) (c cell, err error) {
 	key, body, err := n.parts(i)
