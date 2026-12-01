@@ -114,7 +114,7 @@ func (d *disk) recover() (err error) {
 }
 
 func (d *disk) read(offset uint64) (p *page, err error) {
-	if offset < dataStart || offset%pageSize != 0 || offset > math.MaxInt64-pageSize {
+	if !validPageOffset(offset) {
 		return nil, errInvalidPageOffset
 	}
 
