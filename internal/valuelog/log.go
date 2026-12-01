@@ -16,6 +16,8 @@ const (
 	HeaderSize = 10
 	// InlineLimit is the largest value that belongs in a leaf cell.
 	InlineLimit = 64
+
+	maxSingleReadSize = 1 << 10
 )
 
 // ErrInvalidRecord indicates a malformed or out-of-bounds record.
@@ -89,20 +91,44 @@ func (v *Log) Read(key []byte, ref Ref) (value []byte, err error) {
 		return nil, ErrInvalidRecord
 	}
 
+	if HeaderSize+payloadSize <= maxSingleReadSize {
+		return v.readSmallRecord(key, ref, int(payloadSize))
+	}
+
 	var header [HeaderSize]byte
-	if _, err = v.file.ReadAt(header[:], int64(ref.Offset)); err != nil {
+	return v.readRecord(key, ref, int(payloadSize), header[:])
+}
+
+func (v *Log) readSmallRecord(key []byte, ref Ref, payloadSize int) (value []byte, err error) {
+	// Keep the staged record on the stack so owned values retain the same allocation size.
+	var record [maxSingleReadSize]byte
+	return v.readRecord(key, ref, payloadSize, record[:HeaderSize+payloadSize])
+}
+
+// readRecord first reads either the header or the entire record into scratch.
+func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte) (value []byte, err error) {
+	var n int
+	n, err = v.file.ReadAt(scratch, int64(ref.Offset))
+	if n < HeaderSize {
 		return nil, fmt.Errorf("read value header at offset %d: %w", ref.Offset, err)
 	}
 
+	var header = scratch[:HeaderSize]
 	if binary.LittleEndian.Uint16(header[4:6]) != uint16(len(key)) || binary.LittleEndian.Uint32(header[6:]) != ref.Length {
 		return nil, ErrInvalidRecord
 	}
 
-	var payload = make([]byte, int(payloadSize))
-	// Checksum the lengths in the payload buffer so the header stays on the stack.
+	var payload = make([]byte, payloadSize)
+	// Checksum the lengths in the payload buffer so scratch stays on the stack.
 	var lengthBytes = copy(payload, header[4:])
 	var checksum = crc32.ChecksumIEEE(payload[:lengthBytes])
-	if _, err = v.file.ReadAt(payload, int64(ref.Offset)+HeaderSize); err != nil {
+	switch len(scratch) {
+	case HeaderSize:
+		_, err = v.file.ReadAt(payload, int64(ref.Offset)+HeaderSize)
+	default:
+		copy(payload, scratch[HeaderSize:])
+	}
+	if err != nil {
 		return nil, fmt.Errorf("read value payload at offset %d: %w", ref.Offset, err)
 	}
 

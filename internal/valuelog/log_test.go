@@ -6,8 +6,10 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,5 +65,151 @@ func Test_Log_ReadWrite(t *testing.T) {
 	}
 	if got, err = v.Read(key, ref); got != nil || !errors.Is(err, io.EOF) {
 		t.Fatalf("truncated payload returned %q, %v", got, err)
+	}
+}
+
+func Test_Log_ReadRecordSizes(t *testing.T) {
+	var tests = []struct {
+		name        string
+		key         []byte
+		valueLength int
+	}{
+		{"empty value", []byte("key"), 0},
+		{"inline limit", []byte("key"), InlineLimit},
+		{"first external size with empty key", nil, InlineLimit + 1},
+		{"one read limit", []byte("key"), maxSingleReadSize - HeaderSize - 3},
+		{"above one read limit", []byte("key"), maxSingleReadSize - HeaderSize - 2},
+		{"large value", []byte("key"), 65_536},
+	}
+
+	var v = openTestLog(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var value = bytes.Repeat([]byte{'v'}, tt.valueLength)
+			ref, err := v.Append(tt.key, value)
+			if len(value) <= InlineLimit {
+				if !errors.Is(err, ErrInvalidRecord) {
+					t.Fatalf("append inline length returned %v", err)
+				}
+				if _, err = v.Read(tt.key, Ref{Length: uint32(len(value))}); !errors.Is(err, ErrInvalidRecord) {
+					t.Fatalf("read inline length as external returned %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := v.Read(tt.key, ref)
+			if err != nil || !bytes.Equal(got, value) {
+				t.Fatalf("read returned %d bytes and error %v", len(got), err)
+			}
+			got[0] ^= 1
+			got, err = v.Read(tt.key, ref)
+			if err != nil || !bytes.Equal(got, value) {
+				t.Fatalf("read after caller mutation returned %d bytes and error %v", len(got), err)
+			}
+			if _, err = v.Read(tt.key, Ref{Offset: ref.Offset, Length: math.MaxUint32}); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("read oversized reference returned %v", err)
+			}
+		})
+	}
+}
+
+func Test_Log_ReadWrongRecord(t *testing.T) {
+	var v = openTestLog(t)
+	var value = bytes.Repeat([]byte{'v'}, 512)
+	first, err := v.Append([]byte("one"), value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := v.Append([]byte("two"), value)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first.Offset = second.Offset
+	if got, readErr := v.Read([]byte("one"), first); got != nil || !errors.Is(readErr, ErrInvalidRecord) {
+		t.Fatalf("wrong offset returned %d bytes and error %v", len(got), readErr)
+	}
+}
+
+func Test_Log_ReadTruncatedRecord(t *testing.T) {
+	for _, size := range []struct {
+		name        string
+		valueLength int
+	}{
+		{"bounded", 512},
+		{"large", maxSingleReadSize + 1},
+	} {
+		t.Run(size.name, func(t *testing.T) {
+			const key = "key"
+			var tests = []struct {
+				name          string
+				truncatedSize int64
+				shortRef      bool
+				wantErr       error
+				context       string
+			}{
+				{"short header", HeaderSize - 1, false, io.EOF, "read value header"},
+				{"short payload", int64(HeaderSize + len(key) + size.valueLength - 1), false, io.EOF, "read value payload"},
+				{"mismatched header before short payload", HeaderSize, true, ErrInvalidRecord, ""},
+			}
+
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					var v = openTestLog(t)
+					ref, err := v.Append([]byte(key), bytes.Repeat([]byte{'v'}, size.valueLength))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = v.file.Truncate(tt.truncatedSize); err != nil {
+						t.Fatal(err)
+					}
+					if tt.shortRef {
+						ref.Length--
+					}
+
+					got, err := v.Read([]byte(key), ref)
+					if got != nil || !errors.Is(err, tt.wantErr) || !strings.HasPrefix(err.Error(), tt.context) {
+						t.Fatalf("truncated read returned %d bytes and error %v", len(got), err)
+					}
+				})
+			}
+		})
+	}
+}
+
+func Test_Log_ReadDuringAppend(t *testing.T) {
+	var v = openTestLog(t)
+	var key = []byte("key")
+	var value = bytes.Repeat([]byte{'v'}, 512)
+	ref, err := v.Append(key, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var started, finished = make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(finished)
+		close(started)
+		for range 128 {
+			got, readErr := v.Read(key, ref)
+			if readErr != nil || !bytes.Equal(got, value) {
+				t.Errorf("committed record returned %d bytes and error %v during append", len(got), readErr)
+				return
+			}
+		}
+	}()
+	<-started
+	for range 128 {
+		if _, err = v.Append(key, value); err != nil {
+			break
+		}
+	}
+
+	<-finished
+	if err != nil {
+		t.Fatal(err)
 	}
 }
