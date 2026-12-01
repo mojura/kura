@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+
+	"github.com/mojura/kura/internal/tree"
 )
 
 func Test_Store_GroupCommit(t *testing.T) {
@@ -31,7 +33,7 @@ func Test_Store_GroupCommit(t *testing.T) {
 
 	close(start)
 	wg.Wait()
-	if txID := s.live.Load().generation.index.meta.txID; txID == 0 || txID >= count {
+	if txID := s.live.Load().generation.index.Metadata().TxID; txID == 0 || txID >= count {
 		t.Fatalf("transaction ID %d, want between 1 and %d", txID, count-1)
 	}
 
@@ -51,7 +53,7 @@ func Test_Store_CloseDrainsAcceptedWrites(t *testing.T) {
 	for i := range results {
 		results[i] = make(chan error, 1)
 		s.writer.requests <- writeRequest{
-			mutations: []mutation{{key: []byte{byte(i)}, value: []byte("pending")}},
+			mutations: []tree.Mutation{{Key: []byte{byte(i)}, Value: []byte("pending")}},
 			result:    results[i],
 		}
 	}
@@ -94,9 +96,9 @@ func Test_Store_CompactOrdersWrites(t *testing.T) {
 	var old = s.live.Load().generation
 	var value = bytes.Repeat([]byte{1}, 512)
 	var requests = []writeRequest{
-		{mutations: []mutation{{key: []byte("before"), value: value}}},
+		{mutations: []tree.Mutation{{Key: []byte("before"), Value: value}}},
 		{compact: true},
-		{mutations: []mutation{{key: []byte("after"), value: value}}},
+		{mutations: []tree.Mutation{{Key: []byte("after"), Value: value}}},
 	}
 
 	for i := range requests {
@@ -111,8 +113,8 @@ func Test_Store_CompactOrdersWrites(t *testing.T) {
 	}
 
 	var current = s.live.Load().generation
-	if old == current || old.index.meta.txID != 1 || current.index.meta.txID != 3 {
-		t.Fatalf("old transaction ID %d, new transaction ID %d", old.index.meta.txID, current.index.meta.txID)
+	if old == current || old.index.Metadata().TxID != 1 || current.index.Metadata().TxID != 3 {
+		t.Fatalf("old transaction ID %d, new transaction ID %d", old.index.Metadata().TxID, current.index.Metadata().TxID)
 	}
 	assertStoreValue(t, s, []byte("before"), value)
 	assertStoreValue(t, s, []byte("after"), value)

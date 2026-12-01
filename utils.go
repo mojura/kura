@@ -1,28 +1,26 @@
 package kura
 
 import (
-	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
-func mkdirStore(dir string) (err error) {
-	if err = os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("create store directory %q: %w", dir, err)
+func prepareStoreDirectory(path string) (dir string, err error) {
+	if dir, err = filepath.Abs(path); err != nil {
+		return "", fmt.Errorf("resolve store directory: %w", err)
 	}
-
-	return nil
+	if err = os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", fmt.Errorf("create store directory %q: %w", dir, err)
+	}
+	return dir, nil
 }
 
 func syncDirectory(path string) (err error) {
-	f, err := os.Open(path)
-	if err != nil {
+	var f *os.File
+	if f, err = os.Open(path); err != nil {
 		return fmt.Errorf("open directory %q for sync: %w", path, err)
 	}
 
@@ -37,11 +35,12 @@ func syncDirectory(path string) (err error) {
 }
 
 func loadGeneration(dir string) (g *generation, err error) {
-	data, err := os.ReadFile(filepath.Join(dir, currentFile))
-	if errors.Is(err, os.ErrNotExist) {
+	var data []byte
+	data, err = os.ReadFile(filepath.Join(dir, currentFile))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
 		return createStoreGeneration(dir)
-	}
-	if err != nil {
+	case err != nil:
 		return nil, fmt.Errorf("read generation manifest: %w", err)
 	}
 
@@ -60,23 +59,18 @@ func createStoreGeneration(dir string) (g *generation, err error) {
 		return nil, err
 	}
 
-	g, err = createDetachedGeneration(dir)
-	if err != nil {
+	if g, err = createDetachedGeneration(dir); err != nil {
 		return nil, err
 	}
-	var path = g.dir
 
-	var renamed bool
-	defer func() {
-		if err != nil && !renamed {
-			err = errors.Join(err, removeGeneration(path))
-		}
-	}()
-
-	if err = g.values.sync(); err != nil {
-		return nil, errors.Join(err, g.release())
+	if err = g.values.Sync(); err != nil {
+		return nil, errors.Join(err, g.discard())
 	}
+	var renamed bool
 	if renamed, err = g.publish(); err != nil {
+		if !renamed {
+			return nil, errors.Join(err, g.discard())
+		}
 		return nil, errors.Join(err, g.release())
 	}
 
@@ -84,17 +78,53 @@ func createStoreGeneration(dir string) (g *generation, err error) {
 }
 
 func createDetachedGeneration(dir string) (g *generation, err error) {
-	path, err := os.MkdirTemp(dir, generationPrefix)
-	if err != nil {
+	var path string
+	if path, err = os.MkdirTemp(dir, generationPrefix); err != nil {
 		return nil, fmt.Errorf("create generation directory: %w", err)
 	}
 
-	g, err = newGeneration(path, true)
-	if err != nil {
+	if g, err = newGeneration(path, true); err != nil {
 		return nil, errors.Join(err, removeGeneration(path))
 	}
 
 	return g, nil
+}
+
+func createManifest(dir, name string) (path string, err error) {
+	var f *os.File
+	if f, err = os.CreateTemp(dir, ".current-"); err != nil {
+		return "", fmt.Errorf("create generation manifest in %q: %w", dir, err)
+	}
+	if err = writeManifest(f, name); err != nil {
+		return "", errors.Join(err, removeManifest(f.Name()))
+	}
+
+	return f.Name(), nil
+}
+
+func writeManifest(f *os.File, name string) (err error) {
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close generation manifest: %w", closeErr))
+		}
+	}()
+
+	if _, err = f.WriteString(name + "\n"); err != nil {
+		return fmt.Errorf("write generation manifest: %w", err)
+	}
+	if err = f.Sync(); err != nil {
+		return fmt.Errorf("sync generation manifest: %w", err)
+	}
+
+	return nil
+}
+
+func removeManifest(path string) (err error) {
+	if err = os.Remove(path); err != nil {
+		return fmt.Errorf("remove temporary generation manifest: %w", err)
+	}
+
+	return nil
 }
 
 func removeGeneration(dir string) (err error) {
@@ -103,112 +133,4 @@ func removeGeneration(dir string) (err error) {
 	}
 
 	return syncDirectory(filepath.Dir(dir))
-}
-
-func validPageOffset(offset uint64) (valid bool) {
-	return offset >= dataStart && offset%pageSize == 0 && offset <= math.MaxInt64-pageSize
-}
-
-func keyPrefix(key []byte) (hint uint32) {
-	if len(key) >= hintSize {
-		return binary.BigEndian.Uint32(key)
-	}
-
-	for i, b := range key {
-		hint |= uint32(b) << (8 * (hintSize - 1 - i))
-	}
-
-	return hint
-}
-
-// packNode writes sorted cells into a fresh page. Cell slices may reference
-// other pages, and remain valid after this call.
-func packNode(p *page, kind nodeType, cells []cell) (err error) {
-	if kind != nodeLeaf && kind != nodeBranch || kind == nodeBranch && len(cells) == 0 {
-		return errInvalidNode
-	}
-
-	var size = nodeHeaderSize
-	for i, c := range cells {
-		if !c.valid(kind) || (i > 0 && bytes.Compare(cells[i-1].key, c.key) >= 0) {
-			return errInvalidNode
-		}
-
-		size += c.size(kind)
-		if size > pageSize {
-			return errNodeTooLarge
-		}
-	}
-
-	clear(p[:])
-	p[0] = byte(kind)
-	binary.LittleEndian.PutUint16(p[1:3], uint16(len(cells)))
-	// The directory grows forward while cell data grows backward.
-	var free = pageSize
-	for i, c := range cells {
-		free -= c.size(kind) - slotSize
-		var at = nodeHeaderSize + i*slotSize
-		binary.BigEndian.PutUint32(p[at:at+hintSize], keyPrefix(c.key))
-		binary.LittleEndian.PutUint16(p[at+hintSize:at+slotSize], uint16(free))
-		c.encode(kind, p[free:])
-	}
-
-	binary.LittleEndian.PutUint16(p[3:5], uint16(free))
-	return nil
-}
-
-func nodeSize(kind nodeType, cells []cell) (size int) {
-	size = nodeHeaderSize
-	for _, c := range cells {
-		size += c.size(kind)
-	}
-
-	return size
-}
-
-// splitCells finds the most even byte split among the positions that leave
-// both pages within capacity and preserve their key order.
-func splitCells(kind nodeType, cells []cell) (i int, err error) {
-	var total = nodeSize(kind, cells) - nodeHeaderSize
-	var used int
-	var bestGap = nodeCapacity + 1
-	for j := 1; j < len(cells); j++ {
-		used += cells[j-1].size(kind)
-		var remaining = total - used
-		if used > nodeCapacity {
-			break
-		}
-
-		if remaining > nodeCapacity {
-			continue
-		}
-
-		var gap = max(used, remaining) - min(used, remaining)
-		if gap < bestGap {
-			i = j
-			bestGap = gap
-		}
-	}
-
-	if i == 0 {
-		return 0, errNodeTooLarge
-	}
-
-	return i, nil
-}
-
-func upsertCell(cells []cell, c cell) (out []cell) {
-	i, found := findCell(cells, c.key)
-	if found {
-		cells[i] = c
-		return cells
-	}
-
-	return slices.Insert(cells, i, c)
-}
-
-func findCell(cells []cell, key []byte) (i int, found bool) {
-	return slices.BinarySearchFunc(cells, key, func(existing cell, key []byte) int {
-		return bytes.Compare(existing.key, key)
-	})
 }

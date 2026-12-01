@@ -3,13 +3,9 @@ package kura
 import (
 	"bytes"
 	"errors"
-)
 
-type iteratorFrame struct {
-	node   node
-	offset uint64
-	next   int
-}
+	"github.com/mojura/kura/internal/tree"
+)
 
 func newIterator(s *snapshot, start, end []byte) (it *Iterator, err error) {
 	it = &Iterator{generation: s.generation, end: bytes.Clone(end)}
@@ -17,7 +13,7 @@ func newIterator(s *snapshot, start, end []byte) (it *Iterator, err error) {
 		return it, it.Close()
 	}
 
-	if err = it.descend(s.root, start); err != nil {
+	if it.cursor, err = tree.MakeCursor(s.generation.read, s.root, start); err != nil {
 		return nil, errors.Join(err, it.Close())
 	}
 
@@ -28,9 +24,7 @@ func newIterator(s *snapshot, start, end []byte) (it *Iterator, err error) {
 // snapshot on exhaustion, on an error, or when closed. Use it in one goroutine.
 type Iterator struct {
 	generation *generation
-	stack      []iteratorFrame
-	leaf       node
-	next       int
+	cursor     tree.Cursor
 	end        []byte
 	key        []byte
 	value      []byte
@@ -44,25 +38,18 @@ func (it *Iterator) Next() (ok bool) {
 		return false
 	}
 
-	for it.next == it.leaf.count {
-		if moved, err := it.nextLeaf(); !moved || err != nil {
-			return it.stop(err)
-		}
-	}
-
-	c, err := it.leaf.cell(it.next)
-	if err != nil {
+	var entry, found, err = it.cursor.Next()
+	if err != nil || !found {
 		return it.stop(err)
 	}
-	if it.end != nil && bytes.Compare(c.key, it.end) >= 0 {
+	if it.end != nil && bytes.Compare(entry.Key, it.end) >= 0 {
 		return it.stop(nil)
 	}
 
-	if it.value, err = it.generation.readValue(c); err != nil {
+	if it.value, err = it.generation.readValue(entry); err != nil {
 		return it.stop(err)
 	}
-	it.key = bytes.Clone(c.key)
-	it.next++
+	it.key = bytes.Clone(entry.Key)
 	return true
 }
 
@@ -89,8 +76,7 @@ func (it *Iterator) Close() (err error) {
 
 	err = it.generation.release()
 	it.generation = nil
-	it.stack = nil
-	it.leaf = node{}
+	it.cursor = tree.Cursor{}
 	it.end, it.key, it.value = nil, nil, nil
 	return err
 }
@@ -98,55 +84,4 @@ func (it *Iterator) Close() (err error) {
 func (it *Iterator) stop(err error) (ok bool) {
 	it.err = errors.Join(err, it.Close())
 	return false
-}
-
-func (it *Iterator) descend(offset uint64, start []byte) (err error) {
-	for offset != 0 {
-		n, err := it.generation.readNode(offset)
-		if err != nil {
-			return err
-		}
-
-		if n.kind == nodeLeaf {
-			it.leaf, it.next = n, 0
-			if start != nil {
-				it.next, _, err = n.search(start)
-			}
-			return err
-		}
-
-		var i int
-		if start != nil {
-			if i, err = n.childIndex(start); err != nil {
-				return err
-			}
-		}
-		it.stack = append(it.stack, iteratorFrame{node: n, offset: offset, next: i + 1})
-		if offset, err = n.child(i, offset); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func (it *Iterator) nextLeaf() (moved bool, err error) {
-	for len(it.stack) > 0 {
-		var last = len(it.stack) - 1
-		f := &it.stack[last]
-		if f.next == f.node.count {
-			*f = iteratorFrame{}
-			it.stack = it.stack[:last]
-			continue
-		}
-
-		child, err := f.node.child(f.next, f.offset)
-		if err != nil {
-			return false, err
-		}
-		f.next++
-		return true, it.descend(child, nil)
-	}
-
-	return false, nil
 }

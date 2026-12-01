@@ -7,6 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"sync/atomic"
+
+	"github.com/mojura/kura/internal/cache"
+	"github.com/mojura/kura/internal/disk"
+	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 const (
@@ -18,17 +23,17 @@ const (
 )
 
 func newGeneration(dir string, create bool) (g *generation, err error) {
-	d, err := newDisk(filepath.Join(dir, indexFile), create)
-	if err != nil {
+	g = &generation{dir: dir}
+	if g.index, err = disk.NewFile(filepath.Join(dir, indexFile), create); err != nil {
 		return nil, err
 	}
 
-	v, err := newValueLog(filepath.Join(dir, valueFile), create)
-	if err != nil {
-		return nil, errors.Join(err, d.close())
+	if g.values, err = valuelog.NewLog(filepath.Join(dir, valueFile), create); err != nil {
+		return nil, errors.Join(err, g.index.Close())
 	}
 
-	g = &generation{dir: dir, index: d, values: v, pages: newPageCache(d, cachePages)}
+	var pages = cache.NewCache(g.index.Read, cachePages)
+	g.read = pages.Read
 	g.refs.Store(1)
 	return g, nil
 }
@@ -37,9 +42,9 @@ func newGeneration(dir string, create bool) (g *generation, err error) {
 // generation so the index and value log stay open for its entire snapshot.
 type generation struct {
 	dir    string
-	index  *disk
-	values *valueLog
-	pages  *pageCache
+	index  *disk.File
+	values *valuelog.Log
+	read   tree.Reader
 	refs   atomic.Int64
 }
 
@@ -58,29 +63,81 @@ func (g *generation) release() (err error) {
 		return nil
 	}
 
-	return errors.Join(g.index.close(), g.values.close())
+	return errors.Join(g.index.Close(), g.values.Close())
 }
 
-func (g *generation) readNode(offset uint64) (n node, err error) {
-	p, err := g.pages.read(offset)
-	if err != nil {
-		return n, err
-	}
-
-	n, err = makeNode(p)
-	if err != nil {
-		return n, fmt.Errorf("decode tree page at offset %d: %w", offset, err)
-	}
-
-	return n, nil
+func (g *generation) discard() (err error) {
+	return errors.Join(g.release(), removeGeneration(g.dir))
 }
 
-func (g *generation) readValue(c cell) (value []byte, err error) {
-	if c.ref.length == 0 {
-		return bytes.Clone(c.value), nil
+func (g *generation) readValue(entry tree.Entry) (value []byte, err error) {
+	if entry.Ref.Length == 0 {
+		return bytes.Clone(entry.Value), nil
 	}
 
-	return g.values.read(c.key, c.ref)
+	return g.values.Read(entry.Key, entry.Ref)
+}
+
+func (g *generation) commit(edit *tree.Editor) (root uint64, err error) {
+	var (
+		pages  []byte
+		logged bool
+	)
+
+	if root, pages, logged, err = edit.Encode(g.index.NextOffset(), g.values.Append); err != nil {
+		return 0, err
+	}
+
+	if logged {
+		if err = g.values.Sync(); err != nil {
+			return 0, err
+		}
+	}
+	if root != g.index.Metadata().Root {
+		if err = g.index.Commit(root, pages); err != nil {
+			return 0, err
+		}
+	}
+
+	return root, nil
+}
+
+func (g *generation) rebuild(it *Iterator) (root uint64, err error) {
+	var builder = tree.MakeBuilder(g.index.WritePages)
+	for it.Next() {
+		if err = g.addRecord(&builder, it.Key(), it.Value()); err != nil {
+			return 0, err
+		}
+	}
+
+	if err = it.Err(); err != nil {
+		return 0, err
+	}
+	var end uint64
+	if root, end, err = builder.Finish(); err != nil {
+		return 0, err
+	}
+	if err = g.values.Sync(); err != nil {
+		return 0, err
+	}
+	if err = g.index.CommitBuilt(root, end); err != nil {
+		return 0, err
+	}
+
+	return root, nil
+}
+
+func (g *generation) addRecord(builder *tree.Builder, key, value []byte) (err error) {
+	if len(value) <= valuelog.InlineLimit {
+		return builder.Add(key, value, valuelog.Ref{})
+	}
+
+	var ref valuelog.Ref
+	if ref, err = g.values.Append(key, value); err != nil {
+		return err
+	}
+
+	return builder.Add(key, nil, ref)
 }
 
 // publish switches CURRENT to this generation. If the final directory sync
@@ -95,33 +152,13 @@ func (g *generation) publish() (renamed bool, err error) {
 		return false, err
 	}
 
-	f, err := os.CreateTemp(parent, ".current-")
-	if err != nil {
-		return false, fmt.Errorf("create generation manifest in %q: %w", parent, err)
-	}
-	defer func() {
-		if !renamed {
-			if removeErr := os.Remove(f.Name()); removeErr != nil {
-				err = errors.Join(err, fmt.Errorf("remove temporary generation manifest: %w", removeErr))
-			}
-		}
-	}()
-
-	if _, err = f.WriteString(filepath.Base(g.dir) + "\n"); err != nil {
-		err = fmt.Errorf("write generation manifest: %w", err)
-	} else if err = f.Sync(); err != nil {
-		err = fmt.Errorf("sync generation manifest: %w", err)
-	}
-
-	if closeErr := f.Close(); closeErr != nil {
-		err = errors.Join(err, fmt.Errorf("close generation manifest: %w", closeErr))
-	}
-	if err != nil {
+	var path string
+	if path, err = createManifest(parent, filepath.Base(g.dir)); err != nil {
 		return false, err
 	}
 
-	if err = os.Rename(f.Name(), filepath.Join(parent, currentFile)); err != nil {
-		return false, fmt.Errorf("publish generation manifest: %w", err)
+	if err = os.Rename(path, filepath.Join(parent, currentFile)); err != nil {
+		return false, errors.Join(fmt.Errorf("publish generation manifest: %w", err), removeManifest(path))
 	}
 
 	return true, syncDirectory(parent)
