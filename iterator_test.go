@@ -71,7 +71,7 @@ func Test_Store_SnapshotIsolation(t *testing.T) {
 		changes = append(changes, mutation{key: []byte(fmt.Sprintf("%03d", i)), value: before})
 	}
 
-	if err := s.commit(changes); err != nil {
+	if err := s.write(changes); err != nil {
 		t.Fatal(err)
 	}
 	var (
@@ -120,7 +120,7 @@ func Test_Store_SnapshotIsolation(t *testing.T) {
 		changes[i].remove = i%2 == 1
 	}
 
-	err := s.commit(changes)
+	err := s.write(changes)
 	close(done)
 	wg.Wait()
 	if err != nil {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 )
 
@@ -45,13 +44,14 @@ func NewStore(dir string) (s *Store, err error) {
 
 	s = &Store{lock: lock}
 	s.live.Store(&snapshot{generation: g, root: g.index.meta.rootPageOffset})
+	s.writer.start(s)
 	return s, nil
 }
 
 // Store is a persistent byte-keyed map. Its methods are safe for concurrent use.
 type Store struct {
 	live   atomic.Pointer[snapshot]
-	writer sync.Mutex
+	writer writer
 	lock   *storeLock
 }
 
@@ -81,7 +81,7 @@ func (s *Store) Put(key, value []byte) (err error) {
 		return ErrValueTooLarge
 	}
 
-	return s.write(mutation{key: key, value: value})
+	return s.write([]mutation{{key: key, value: value}})
 }
 
 // Delete durably removes key. Deleting an absent key succeeds.
@@ -90,7 +90,7 @@ func (s *Store) Delete(key []byte) (err error) {
 		return ErrKeyTooLarge
 	}
 
-	return s.write(mutation{key: key, remove: true})
+	return s.write([]mutation{{key: key, remove: true}})
 }
 
 // Scan captures the current snapshot and returns an ordered iterator over
@@ -104,11 +104,19 @@ func (s *Store) Scan(start, end []byte) (it *Iterator, err error) {
 	return newIterator(view, start, end)
 }
 
-// Close stops new operations. It releases the underlying files after the
-// last reader of this generation finishes. Previously opened iterators stay valid.
+// Compact rewrites live records into a new index and value log. It pauses
+// writes while rebuilding and leaves existing reader snapshots available.
+// A failure syncing the published manifest requires reopening before writes.
+func (s *Store) Compact() (err error) {
+	return s.writer.submit(writeRequest{compact: true})
+}
+
+// Close drains accepted writes before stopping the store. Previously opened
+// iterators stay valid and release their files when they finish.
 func (s *Store) Close() (err error) {
-	s.writer.Lock()
-	defer s.writer.Unlock()
+	s.writer.mu.Lock()
+	defer s.writer.mu.Unlock()
+	s.writer.stop()
 
 	view := s.live.Swap(nil)
 	if view == nil {
@@ -130,20 +138,27 @@ func (s *Store) pin() (view *snapshot, err error) {
 	}
 }
 
-func (s *Store) write(m mutation) (err error) {
-	s.writer.Lock()
-	defer s.writer.Unlock()
+func (s *Store) write(mutations []mutation) (err error) {
+	return s.writer.submit(writeRequest{mutations: mutations})
+}
 
-	return s.commit([]mutation{m})
+// writable is used only by the single writer.
+func (s *Store) writable() (view *snapshot, err error) {
+	view = s.live.Load()
+	if view == nil {
+		return nil, ErrClosed
+	}
+	if err = view.generation.index.writeErr; err != nil {
+		return nil, err
+	}
+
+	return view, nil
 }
 
 // commit applies one writer's mutations and publishes their final root together.
 func (s *Store) commit(mutations []mutation) (err error) {
-	view := s.live.Load()
-	if view == nil {
-		return ErrClosed
-	}
-	if err = view.generation.index.writeErr; err != nil {
+	view, err := s.writable()
+	if err != nil {
 		return err
 	}
 
@@ -163,4 +178,50 @@ func (s *Store) commit(mutations []mutation) (err error) {
 		s.live.Store(&snapshot{generation: view.generation, root: root})
 	}
 	return nil
+}
+
+func (s *Store) compact() (err error) {
+	view, err := s.writable()
+	if err != nil {
+		return err
+	}
+
+	old := view.generation
+	dst, err := createDetachedGeneration(filepath.Dir(old.dir))
+	if err != nil {
+		return err
+	}
+
+	var published bool
+	defer func() {
+		if !published {
+			err = errors.Join(err, dst.release(), removeGeneration(dst.dir))
+		}
+	}()
+
+	it, err := s.Scan(nil, nil)
+	if err != nil {
+		return err
+	}
+
+	var builder = compactBuilder{dst: dst}
+	root, err := builder.build(it)
+	if err = errors.Join(err, it.Close()); err != nil {
+		return err
+	}
+
+	published, err = dst.publish()
+	if !published {
+		return err
+	}
+
+	s.live.Store(&snapshot{generation: dst, root: root})
+	if err != nil {
+		// Keep both generations because either manifest may survive a crash.
+		dst.index.writeErr = fmt.Errorf("compaction publication requires reopen: %w", err)
+		return errors.Join(dst.index.writeErr, old.release())
+	}
+
+	// Readers with old snapshots keep the unlinked files open.
+	return errors.Join(old.release(), removeGeneration(old.dir))
 }

@@ -29,4 +29,6 @@ return entries.Err()
 
 Scans use byte order and an inclusive start and exclusive end. A nil bound is unbounded. An iterator holds its original snapshot across writes and store closure. Exhaustion and errors release that snapshot. Close the iterator when stopping early.
 
-Successful writes are durable. Each commit syncs any new external values and index pages before publishing the root in an alternating checksummed superblock. On reopen, Kura selects the newest valid superblock. Updates and deletes leave superseded pages and external records on disk.
+Successful writes are durable. A single writer groups concurrent requests during a one-millisecond window. Each batch syncs new external values when present, then syncs index pages before publishing and syncing an alternating checksummed superblock. On reopen, Kura selects the newest valid superblock.
+
+Updates and deletes leave superseded pages and external records on disk. `Compact` queues behind accepted writes and pauses writes while rebuilding the live tree and value log. The rebuilt files temporarily need additional disk space. After an atomic manifest swap, Kura removes the old file pair. Readers can continue during compaction, and an open iterator keeps its original files available until it releases its snapshot. A failure syncing the manifest after the swap requires closing and reopening before writing again.

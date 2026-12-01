@@ -60,23 +60,19 @@ func createStoreGeneration(dir string) (g *generation, err error) {
 		return nil, err
 	}
 
-	path, err := os.MkdirTemp(dir, generationPrefix)
+	g, err = createDetachedGeneration(dir)
 	if err != nil {
-		return nil, fmt.Errorf("create generation directory: %w", err)
+		return nil, err
 	}
+	var path = g.dir
 
 	var renamed bool
 	defer func() {
 		if err != nil && !renamed {
-			if removeErr := os.RemoveAll(path); removeErr != nil {
-				err = errors.Join(err, fmt.Errorf("remove incomplete generation: %w", removeErr))
-			}
+			err = errors.Join(err, removeGeneration(path))
 		}
 	}()
 
-	if g, err = newGeneration(path, true); err != nil {
-		return nil, err
-	}
 	if err = g.values.sync(); err != nil {
 		return nil, errors.Join(err, g.release())
 	}
@@ -85,6 +81,28 @@ func createStoreGeneration(dir string) (g *generation, err error) {
 	}
 
 	return g, nil
+}
+
+func createDetachedGeneration(dir string) (g *generation, err error) {
+	path, err := os.MkdirTemp(dir, generationPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("create generation directory: %w", err)
+	}
+
+	g, err = newGeneration(path, true)
+	if err != nil {
+		return nil, errors.Join(err, removeGeneration(path))
+	}
+
+	return g, nil
+}
+
+func removeGeneration(dir string) (err error) {
+	if err = os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove generation %q: %w", dir, err)
+	}
+
+	return syncDirectory(filepath.Dir(dir))
 }
 
 func validPageOffset(offset uint64) (valid bool) {
