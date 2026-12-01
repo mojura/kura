@@ -32,3 +32,13 @@ Scans use byte order and an inclusive start and exclusive end. A nil bound is un
 Successful writes are durable. A single writer groups concurrent requests during a one-millisecond window. Each batch syncs new external values when present, then syncs index pages before publishing and syncing an alternating checksummed superblock. On reopen, Kura selects the newest valid superblock.
 
 Updates and deletes leave superseded pages and external records on disk. `Compact` queues behind accepted writes and pauses writes while rebuilding the live tree and value log. The rebuilt files temporarily need additional disk space. After an atomic manifest swap, Kura removes the old file pair. Readers can continue during compaction, and an open iterator keeps its original files available until it releases its snapshot. A failure syncing the manifest after the swap requires closing and reopening before writing again.
+
+## Million-key benchmarks
+
+```sh
+go test -run '^$' -bench '^BenchmarkStoreMillion$' -benchtime=1x -benchmem ./...
+```
+
+Each write benchmark inserts one million four-byte keys into a fresh store in sequential or shuffled order. Half contain 32-byte inline values and half contain 512-byte external values. A request submits up to 4,096 mutations through the durable writer queue. The benchmark reports writes per second and the index and value-log file sizes before compaction. Raw size counts the original key and value bytes.
+
+The read benchmarks share a store populated in sequential order and use deterministic random queries. Each iteration times 65,536 point reads and reports p50 and p99 for `Get`, or runs 256 scans of 100 or 1,000 keys and reports scans and keys per second. Scans consume and verify the returned keys and values. Go's `/op` metrics describe a full workload iteration.
