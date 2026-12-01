@@ -7,6 +7,9 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 func Test_Store_ScanBounds(t *testing.T) {
@@ -34,17 +37,17 @@ func Test_Store_ScanBounds(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(tt.name, func(subtest *testing.T) {
 			upper := bytes.Clone(tt.end)
 			it, err := s.Scan(tt.start, upper)
 			if err != nil {
-				t.Fatal(err)
+				subtest.Fatal(err)
 			}
 			clear(upper)
 			var keys []string
 			for it.Next() {
 				if !bytes.Equal(it.Key(), it.Value()) {
-					t.Error("value does not match key")
+					subtest.Error("value does not match key")
 				}
 				keys = append(keys, string(it.Key()))
 				clear(it.Key())
@@ -52,10 +55,10 @@ func Test_Store_ScanBounds(t *testing.T) {
 			}
 
 			if err = errors.Join(it.Err(), it.Close()); err != nil {
-				t.Fatal(err)
+				subtest.Fatal(err)
 			}
 			if !slices.Equal(keys, tt.want) {
-				t.Fatalf("keys = %q, want %q", keys, tt.want)
+				subtest.Fatalf("keys = %q, want %q", keys, tt.want)
 			}
 		})
 	}
@@ -64,11 +67,11 @@ func Test_Store_ScanBounds(t *testing.T) {
 func Test_Store_SnapshotIsolation(t *testing.T) {
 	const readers, count = 6, 320
 	s := openTestStore(t, t.TempDir())
-	var before = bytes.Repeat([]byte{1}, maxInlineValue)
+	var before = bytes.Repeat([]byte{1}, valuelog.InlineLimit)
 	var after = bytes.Repeat([]byte{2}, 512)
-	var changes []mutation
+	var changes []tree.Mutation
 	for i := 0; i < count; i++ {
-		changes = append(changes, mutation{key: []byte(fmt.Sprintf("%03d", i)), value: before})
+		changes = append(changes, tree.Mutation{Key: []byte(fmt.Sprintf("%03d", i)), Value: before})
 	}
 
 	if err := s.write(changes); err != nil {
@@ -91,8 +94,8 @@ func Test_Store_SnapshotIsolation(t *testing.T) {
 				return
 			}
 			defer func() {
-				if err := it.Close(); err != nil {
-					t.Error(err)
+				if closeErr := it.Close(); closeErr != nil {
+					t.Error(closeErr)
 				}
 			}()
 			for j := 1; j < count-1; j++ {
@@ -116,8 +119,8 @@ func Test_Store_SnapshotIsolation(t *testing.T) {
 	}
 
 	for i := range changes {
-		changes[i].value = after
-		changes[i].remove = i%2 == 1
+		changes[i].Value = after
+		changes[i].Remove = i%2 == 1
 	}
 
 	err := s.write(changes)
@@ -128,7 +131,7 @@ func Test_Store_SnapshotIsolation(t *testing.T) {
 	}
 	assertStoreValue(t, s, []byte("318"), after)
 	if _, err = s.Get([]byte("001")); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("new reader found deleted key: %v", err)
+		t.Fatalf("new reader found deleted Key: %v", err)
 	}
 }
 
@@ -147,8 +150,8 @@ func Test_Store_CloseWithPinnedIterator(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := it.Close(); err != nil {
-			t.Error(err)
+		if closeErr := it.Close(); closeErr != nil {
+			t.Error(closeErr)
 		}
 	})
 	var g = it.generation

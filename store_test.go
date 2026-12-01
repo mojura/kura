@@ -6,8 +6,11 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
+
+	"github.com/mojura/kura/internal/disk"
+	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 func Test_Store_PutGetDelete(t *testing.T) {
@@ -18,9 +21,9 @@ func Test_Store_PutGetDelete(t *testing.T) {
 		value []byte
 	}{
 		{nil, nil},
-		{[]byte("inline"), bytes.Repeat([]byte{'i'}, maxInlineValue)},
-		{[]byte("external"), bytes.Repeat([]byte{'e'}, maxInlineValue+1)},
-		{bytes.Repeat([]byte{'k'}, maxKeySize), []byte("large key")},
+		{[]byte("inline"), bytes.Repeat([]byte{'i'}, valuelog.InlineLimit)},
+		{[]byte("external"), bytes.Repeat([]byte{'e'}, valuelog.InlineLimit+1)},
+		{bytes.Repeat([]byte{'k'}, tree.MaxKeySize), []byte("large key")},
 	}
 
 	for _, tt := range tests {
@@ -30,12 +33,12 @@ func Test_Store_PutGetDelete(t *testing.T) {
 		assertStoreValue(t, s, tt.key, tt.value)
 	}
 
-	if err := s.Put(make([]byte, maxKeySize+1), nil); !errors.Is(err, ErrKeyTooLarge) {
+	if err := s.Put(make([]byte, tree.MaxKeySize+1), nil); !errors.Is(err, ErrKeyTooLarge) {
 		t.Fatalf("oversize key: %v", err)
 	}
 	var external = []byte("external")
-	var size = s.live.Load().generation.values.size.Load()
-	if expect := uint64(valueHeaderSize + len(external) + maxInlineValue + 1); size != expect {
+	var size = s.live.Load().generation.values.Size()
+	if expect := uint64(valuelog.HeaderSize + len(external) + valuelog.InlineLimit + 1); size != expect {
 		t.Fatalf("value log size = %d, want %d", size, expect)
 	}
 
@@ -77,7 +80,7 @@ func Test_Store_RecoverValueLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	var g = s.live.Load().generation
-	var offset = int64(g.index.metaOffset)
+	var offset = int64(g.index.Metadata().TxID%2) * disk.PageSize
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -104,13 +107,13 @@ func Test_Store_MixedTreeEdits(t *testing.T) {
 	var pool [][]byte
 	for i := 0; i < 96; i++ {
 		var key = []byte{byte(i + 50)}
-		pool = append(pool, key, bytes.Repeat(key, maxKeySize))
+		pool = append(pool, key, bytes.Repeat(key, tree.MaxKeySize))
 	}
 
-	var initial []mutation
+	var initial []tree.Mutation
 	for _, i := range random.Perm(len(pool)) {
 		var value = bytes.Repeat([]byte{byte(i)}, 64+i%2)
-		initial = append(initial, mutation{key: pool[i], value: value})
+		initial = append(initial, tree.Mutation{Key: pool[i], Value: value})
 		model[string(pool[i])] = value
 	}
 
@@ -118,23 +121,23 @@ func Test_Store_MixedTreeEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 	var view = s.live.Load()
-	root, err := view.generation.readNode(view.root)
+	root, err := view.generation.read.ReadNode(view.root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	offset, err := root.child(0, view.root)
+	offset, err := root.Child(0, view.root)
 	if err != nil {
 		t.Fatalf("expected a branched root: %v", err)
 	}
-	child, err := view.generation.readNode(offset)
-	if err != nil || child.kind != nodeBranch {
-		t.Fatalf("expected a branch below the root, got kind %d and error %v", child.kind, err)
+	child, err := view.generation.read.ReadNode(offset)
+	if err != nil || !child.IsBranch() {
+		t.Fatalf("expected a branch below the root, got branch=%t and error %v", child.IsBranch(), err)
 	}
 	assertStoreContents(t, s, model)
 
-	var prune []mutation
+	var prune []tree.Mutation
 	for _, key := range pool[:len(pool)/2] {
-		prune = append(prune, mutation{key: key, remove: true})
+		prune = append(prune, tree.Mutation{Key: key, Remove: true})
 		delete(model, string(key))
 	}
 
@@ -143,15 +146,16 @@ func Test_Store_MixedTreeEdits(t *testing.T) {
 	}
 	assertStoreContents(t, s, model)
 	for i := 0; i < 6; i++ {
-		var edits []mutation
+		var edits []tree.Mutation
 		for j := 0; j < 80; j++ {
 			var key = pool[random.Intn(len(pool))]
-			var m = mutation{key: key, remove: random.Intn(3) == 0}
-			if m.remove {
+			var m = tree.Mutation{Key: key, Remove: random.Intn(3) == 0}
+			switch m.Remove {
+			case true:
 				delete(model, string(key))
-			} else {
-				m.value = bytes.Repeat([]byte{byte(j)}, 63+j%4)
-				model[string(key)] = m.value
+			default:
+				m.Value = bytes.Repeat([]byte{byte(j)}, 63+j%4)
+				model[string(key)] = m.Value
 			}
 			edits = append(edits, m)
 		}
@@ -162,16 +166,16 @@ func Test_Store_MixedTreeEdits(t *testing.T) {
 		assertStoreContents(t, s, model)
 	}
 
-	var removeAll []mutation
+	var removeAll []tree.Mutation
 	for key := range model {
-		removeAll = append(removeAll, mutation{key: []byte(key), remove: true})
+		removeAll = append(removeAll, tree.Mutation{Key: []byte(key), Remove: true})
 	}
 
 	if err = s.write(removeAll); err != nil {
 		t.Fatal(err)
 	}
-	if root := s.live.Load().root; root != 0 {
-		t.Fatalf("empty store root = %d, want 0", root)
+	if emptyRoot := s.live.Load().root; emptyRoot != 0 {
+		t.Fatalf("empty store root = %d, want 0", emptyRoot)
 	}
 	assertStoreContents(t, s, nil)
 }
@@ -180,80 +184,21 @@ func Test_Store_CommitSkipsUnreachableEdits(t *testing.T) {
 	s := openTestStore(t, t.TempDir())
 	var g = s.live.Load().generation
 	var big = bytes.Repeat([]byte{1}, 512)
-	var changes = []mutation{
-		{key: []byte("removed"), value: big},
-		{key: []byte("removed"), remove: true},
-		{key: []byte("updated"), value: big},
-		{key: []byte("updated"), value: []byte("inline")},
-		{key: []byte("kept"), value: big},
+	var changes = []tree.Mutation{
+		{Key: []byte("removed"), Value: big},
+		{Key: []byte("removed"), Remove: true},
+		{Key: []byte("updated"), Value: big},
+		{Key: []byte("updated"), Value: []byte("inline")},
+		{Key: []byte("kept"), Value: big},
 	}
 	if err := s.write(changes); err != nil {
 		t.Fatal(err)
 	}
-	if size := g.values.size.Load(); size != uint64(len(big)+valueHeaderSize+len("kept")) {
+	if size := g.values.Size(); size != uint64(len(big)+valuelog.HeaderSize+len("kept")) {
 		t.Fatalf("log retained superseded records, size = %d", size)
 	}
-	if g.index.meta.txID != 1 || g.index.meta.pageCount != 3 {
-		t.Fatalf("unexpected metadata for one batched leaf: %+v", g.index.meta)
+	if g.index.Metadata().TxID != 1 || g.index.Metadata().PageCount != 3 {
+		t.Fatalf("unexpected metadata for one batched leaf: %+v", g.index.Metadata())
 	}
 	assertStoreContents(t, s, map[string][]byte{"kept": big, "updated": []byte("inline")})
-}
-
-func openTestStore(t *testing.T, dir string) *Store {
-	t.Helper()
-	s, err := NewStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := s.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	return s
-}
-
-func assertStoreValue(t *testing.T, s *Store, key, want []byte) {
-	t.Helper()
-	got, err := s.Get(key)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("Get(%q) returned %q, %v, want %q", key, got, err, want)
-	}
-	if len(got) == 0 {
-		return
-	}
-	got[0] ^= 1
-	got, err = s.Get(key)
-	if err != nil || !bytes.Equal(got, want) {
-		t.Fatalf("Get(%q) changed after mutating the previous result", key)
-	}
-}
-
-func assertStoreContents(t *testing.T, s *Store, want map[string][]byte) {
-	t.Helper()
-	var keys = make([]string, 0, len(want))
-	for key := range want {
-		keys = append(keys, key)
-	}
-
-	slices.Sort(keys)
-	it, err := s.Scan(nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if closeErr := it.Close(); closeErr != nil {
-			t.Error(closeErr)
-		}
-	}()
-	for i, key := range keys {
-		if !it.Next() || string(it.Key()) != key || !bytes.Equal(it.Value(), want[key]) {
-			t.Fatalf("scan entry %d does not match the sorted model (error %v)", i, it.Err())
-		}
-		assertStoreValue(t, s, []byte(key), want[key])
-	}
-
-	if it.Next() || it.Err() != nil {
-		t.Fatalf("expected scan exhaustion, got extra entry or error %v", it.Err())
-	}
 }

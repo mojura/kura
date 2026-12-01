@@ -1,43 +1,34 @@
-package kura
+package cache
 
 import (
+	"github.com/mojura/kura/internal/disk"
+
 	"container/list"
 	"sync"
 	"sync/atomic"
 )
 
-type cacheFrame struct {
-	offset  uint64
-	data    *page
-	visited atomic.Bool
-}
-
-func (f *cacheFrame) visit() {
-	if !f.visited.Load() {
-		f.visited.Store(true)
-	}
-}
-
 type cacheBucket []*cacheFrame
 
-func newPageCache(d *disk, capacity int) (c *pageCache) {
-	return &pageCache{disk: d, buckets: make([]atomic.Pointer[cacheBucket], max(0, capacity))}
+// NewCache wraps a reader of immutable pages with a bounded SIEVE cache.
+func NewCache(load func(uint64) (*disk.Page, error), capacity int) (c *Cache) {
+	return &Cache{load: load, buckets: make([]atomic.Pointer[cacheBucket], max(0, capacity))}
 }
 
-// pageCache publishes immutable hash buckets for lock-free lookups. The mutex
+// Cache publishes immutable hash buckets for lock-free lookups. The mutex
 // serializes changes to the buckets, insertion order, and eviction hand.
-type pageCache struct {
-	disk    *disk
+type Cache struct {
+	load    func(uint64) (*disk.Page, error)
 	buckets []atomic.Pointer[cacheBucket]
 	mu      sync.Mutex
 	order   list.List
 	hand    *list.Element
 }
 
-// read returns an immutable page. A contended cache insertion is skipped.
-func (c *pageCache) read(offset uint64) (p *page, err error) {
+// Read returns an immutable page. A contended cache insertion is skipped.
+func (c *Cache) Read(offset uint64) (p *disk.Page, err error) {
 	if len(c.buckets) == 0 {
-		return c.disk.read(offset)
+		return c.load(offset)
 	}
 
 	if f := c.lookup(offset); f != nil {
@@ -45,7 +36,7 @@ func (c *pageCache) read(offset uint64) (p *page, err error) {
 		return f.data, nil
 	}
 
-	if p, err = c.disk.read(offset); err != nil {
+	if p, err = c.load(offset); err != nil {
 		return nil, err
 	}
 
@@ -66,13 +57,13 @@ func (c *pageCache) read(offset uint64) (p *page, err error) {
 	return p, nil
 }
 
-func (c *pageCache) bucket(offset uint64) (b *atomic.Pointer[cacheBucket]) {
+func (c *Cache) bucket(offset uint64) (b *atomic.Pointer[cacheBucket]) {
 	// Fold the upper bits of the multiplicative hash into the bucket index.
-	var hash = (offset / pageSize) * 0x9e3779b97f4a7c15
+	var hash = (offset / disk.PageSize) * 0x9e3779b97f4a7c15
 	return &c.buckets[(hash^hash>>32)%uint64(len(c.buckets))]
 }
 
-func (c *pageCache) lookup(offset uint64) (f *cacheFrame) {
+func (c *Cache) lookup(offset uint64) (f *cacheFrame) {
 	b := c.bucket(offset).Load()
 	if b == nil {
 		return nil
@@ -87,7 +78,7 @@ func (c *pageCache) lookup(offset uint64) (f *cacheFrame) {
 	return nil
 }
 
-func (c *pageCache) insert(f *cacheFrame) {
+func (c *Cache) insert(f *cacheFrame) {
 	b := c.bucket(f.offset)
 	var frames cacheBucket
 	if previous := b.Load(); previous != nil {
@@ -100,7 +91,7 @@ func (c *pageCache) insert(f *cacheFrame) {
 	c.order.PushFront(f)
 }
 
-func (c *pageCache) remove(f *cacheFrame) {
+func (c *Cache) remove(f *cacheFrame) {
 	b := c.bucket(f.offset)
 	var previous = *b.Load()
 	if len(previous) == 1 {
@@ -118,7 +109,7 @@ func (c *pageCache) remove(f *cacheFrame) {
 	b.Store(&frames)
 }
 
-func (c *pageCache) evict() (evicted bool) {
+func (c *Cache) evict() (evicted bool) {
 	// Hits can revisit frames during eviction. Limit the work of this miss
 	// to two passes and let a later miss resume from the hand if necessary.
 	for probes := 0; probes < 2*c.order.Len(); probes++ {

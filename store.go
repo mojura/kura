@@ -6,6 +6,9 @@ import (
 	"math"
 	"path/filepath"
 	"sync/atomic"
+
+	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 var (
@@ -24,26 +27,21 @@ var (
 // NewStore opens or creates a store directory under an existing parent.
 // One store at a time may open the same directory.
 func NewStore(dir string) (s *Store, err error) {
-	dir, err = filepath.Abs(dir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve store directory: %w", err)
-	}
-	if err = mkdirStore(dir); err != nil {
+	if dir, err = prepareStoreDirectory(dir); err != nil {
 		return nil, err
 	}
 
-	lock, err := newStoreLock(dir)
-	if err != nil {
+	s = &Store{}
+	if s.lock, err = newStoreLock(dir); err != nil {
 		return nil, err
 	}
 
-	g, err := loadGeneration(dir)
-	if err != nil {
-		return nil, errors.Join(err, lock.close())
+	var g *generation
+	if g, err = loadGeneration(dir); err != nil {
+		return nil, errors.Join(err, s.lock.close())
 	}
 
-	s = &Store{lock: lock}
-	s.live.Store(&snapshot{generation: g, root: g.index.meta.rootPageOffset})
+	s.live.Store(&snapshot{generation: g, root: g.index.Metadata().Root})
 	s.writer.start(s)
 	return s, nil
 }
@@ -58,8 +56,8 @@ type Store struct {
 // Get returns a caller-owned copy of a value from one committed snapshot.
 // It returns ErrNotFound when the key is absent.
 func (s *Store) Get(key []byte) (value []byte, err error) {
-	view, err := s.pin()
-	if err != nil {
+	var view *snapshot
+	if view, err = s.pin(); err != nil {
 		return nil, err
 	}
 	defer func() {
@@ -74,30 +72,30 @@ func (s *Store) Get(key []byte) (value []byte, err error) {
 // Put durably sets a value, replacing the existing entry for key if present.
 // Empty keys and values are supported. Keys may contain up to 1,971 bytes.
 func (s *Store) Put(key, value []byte) (err error) {
-	if len(key) > maxKeySize {
+	if len(key) > tree.MaxKeySize {
 		return ErrKeyTooLarge
 	}
-	if uint64(len(value)) > math.MaxUint32 || uint64(len(value))+uint64(len(key))+valueHeaderSize > math.MaxInt {
+	if uint64(len(value)) > math.MaxUint32 || uint64(len(value))+uint64(len(key))+valuelog.HeaderSize > math.MaxInt {
 		return ErrValueTooLarge
 	}
 
-	return s.write([]mutation{{key: key, value: value}})
+	return s.write([]tree.Mutation{{Key: key, Value: value}})
 }
 
 // Delete durably removes key. Deleting an absent key succeeds.
 func (s *Store) Delete(key []byte) (err error) {
-	if len(key) > maxKeySize {
+	if len(key) > tree.MaxKeySize {
 		return ErrKeyTooLarge
 	}
 
-	return s.write([]mutation{{key: key, remove: true}})
+	return s.write([]tree.Mutation{{Key: key, Remove: true}})
 }
 
 // Scan captures the current snapshot and returns an ordered iterator over
 // [start, end). A nil bound is unbounded. Close the iterator if stopping early.
 func (s *Store) Scan(start, end []byte) (it *Iterator, err error) {
-	view, err := s.pin()
-	if err != nil {
+	var view *snapshot
+	if view, err = s.pin(); err != nil {
 		return nil, err
 	}
 
@@ -138,7 +136,7 @@ func (s *Store) pin() (view *snapshot, err error) {
 	}
 }
 
-func (s *Store) write(mutations []mutation) (err error) {
+func (s *Store) write(mutations []tree.Mutation) (err error) {
 	return s.writer.submit(writeRequest{mutations: mutations})
 }
 
@@ -148,7 +146,7 @@ func (s *Store) writable() (view *snapshot, err error) {
 	if view == nil {
 		return nil, ErrClosed
 	}
-	if err = view.generation.index.writeErr; err != nil {
+	if err = view.generation.index.WriteError(); err != nil {
 		return nil, err
 	}
 
@@ -156,21 +154,21 @@ func (s *Store) writable() (view *snapshot, err error) {
 }
 
 // commit applies one writer's mutations and publishes their final root together.
-func (s *Store) commit(mutations []mutation) (err error) {
-	view, err := s.writable()
-	if err != nil {
+func (s *Store) commit(mutations []tree.Mutation) (err error) {
+	var view *snapshot
+	if view, err = s.writable(); err != nil {
 		return err
 	}
 
-	tx := makeTransaction(view)
+	var edit = tree.MakeEditor(view.generation.read, view.root)
 	for _, m := range mutations {
-		if err = tx.apply(m); err != nil {
+		if err = edit.Apply(m); err != nil {
 			return err
 		}
 	}
 
-	root, err := tx.commit()
-	if err != nil {
+	var root uint64
+	if root, err = view.generation.commit(&edit); err != nil {
 		return err
 	}
 
@@ -181,32 +179,29 @@ func (s *Store) commit(mutations []mutation) (err error) {
 }
 
 func (s *Store) compact() (err error) {
-	view, err := s.writable()
-	if err != nil {
+	var view *snapshot
+	if view, err = s.writable(); err != nil {
 		return err
 	}
 
-	old := view.generation
-	dst, err := createDetachedGeneration(filepath.Dir(old.dir))
-	if err != nil {
+	var (
+		old = view.generation
+		dst *generation
+	)
+
+	if dst, err = createDetachedGeneration(filepath.Dir(old.dir)); err != nil {
 		return err
 	}
 
 	var published bool
 	defer func() {
 		if !published {
-			err = errors.Join(err, dst.release(), removeGeneration(dst.dir))
+			err = errors.Join(err, dst.discard())
 		}
 	}()
 
-	it, err := s.Scan(nil, nil)
-	if err != nil {
-		return err
-	}
-
-	var builder = compactBuilder{dst: dst}
-	root, err := builder.build(it)
-	if err = errors.Join(err, it.Close()); err != nil {
+	var root uint64
+	if root, err = s.rebuild(dst); err != nil {
 		return err
 	}
 
@@ -218,10 +213,20 @@ func (s *Store) compact() (err error) {
 	s.live.Store(&snapshot{generation: dst, root: root})
 	if err != nil {
 		// Keep both generations because either manifest may survive a crash.
-		dst.index.writeErr = fmt.Errorf("compaction publication requires reopen: %w", err)
-		return errors.Join(dst.index.writeErr, old.release())
+		err = fmt.Errorf("compaction publication requires reopen: %w", err)
+		dst.index.BlockWrites(err)
+		return errors.Join(err, old.release())
 	}
 
 	// Readers with old snapshots keep the unlinked files open.
-	return errors.Join(old.release(), removeGeneration(old.dir))
+	return old.discard()
+}
+
+func (s *Store) rebuild(dst *generation) (root uint64, err error) {
+	var it *Iterator
+	if it, err = s.Scan(nil, nil); err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, it.Close()) }()
+	return dst.rebuild(it)
 }

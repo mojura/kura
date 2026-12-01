@@ -1,16 +1,17 @@
-package kura
+package cache
 
 import (
+	"github.com/mojura/kura/internal/disk"
+
 	"errors"
 	"io"
-	"path/filepath"
 	"sync"
 	"testing"
 )
 
-func Test_pageCache_evict(t *testing.T) {
+func Test_Cache_evict(t *testing.T) {
 	d := makeCacheTestDisk(t, 6)
-	c := newPageCache(d, 3)
+	c := NewCache(d.Read, 3)
 
 	for i := 0; i < 3; i++ {
 		readCacheTestPage(t, c, i)
@@ -33,9 +34,9 @@ func Test_pageCache_evict(t *testing.T) {
 	assertCacheResidents(t, c, []int{0, 4, 5})
 }
 
-func Test_pageCache_read(t *testing.T) {
+func Test_Cache_Read(t *testing.T) {
 	d := makeCacheTestDisk(t, 2)
-	c := newPageCache(d, 1)
+	c := NewCache(d.Read, 1)
 	first := readCacheTestPage(t, c, 0)
 	if duplicate := readCacheTestPage(t, c, 0); first != duplicate {
 		t.Fatal("cached read returned a different page")
@@ -46,16 +47,16 @@ func Test_pageCache_read(t *testing.T) {
 		t.Fatal("eviction changed page content held by a reader")
 	}
 
-	if _, err := c.read(dataStart + 2*pageSize); !errors.Is(err, io.EOF) {
+	if _, err := c.Read(disk.DataStart + 2*disk.PageSize); !errors.Is(err, io.EOF) {
 		t.Fatalf("uncached read beyond EOF error = %v, want %v", err, io.EOF)
 	}
 
 	assertCacheResidents(t, c, []int{1})
 }
 
-func Test_pageCache_readDuringInsertion(t *testing.T) {
+func Test_Cache_ReadDuringInsertion(t *testing.T) {
 	d := makeCacheTestDisk(t, 2)
-	c := newPageCache(d, 1)
+	c := NewCache(d.Read, 1)
 	readCacheTestPage(t, c, 0)
 	c.mu.Lock()
 	readCacheTestPage(t, c, 0)
@@ -64,10 +65,10 @@ func Test_pageCache_readDuringInsertion(t *testing.T) {
 	assertCacheResidents(t, c, []int{0})
 }
 
-func Test_pageCache_concurrentReads(t *testing.T) {
+func Test_Cache_concurrentReads(t *testing.T) {
 	const pages = 24
 	d := makeCacheTestDisk(t, pages)
-	c := newPageCache(d, 7)
+	c := NewCache(d.Read, 7)
 	var wg sync.WaitGroup
 	for worker := 0; worker < 8; worker++ {
 		wg.Add(1)
@@ -75,8 +76,8 @@ func Test_pageCache_concurrentReads(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < 256; i++ {
 				var index = (worker + i) % pages
-				var offset = uint64(dataStart + index*pageSize)
-				p, err := c.read(offset)
+				var offset = uint64(disk.DataStart + index*disk.PageSize)
+				p, err := c.Read(offset)
 				if err != nil {
 					t.Error(err)
 					return
@@ -92,48 +93,5 @@ func Test_pageCache_concurrentReads(t *testing.T) {
 	wg.Wait()
 	if c.order.Len() > 7 {
 		t.Errorf("cache retained %d frames, capacity is 7", c.order.Len())
-	}
-}
-
-func makeCacheTestDisk(t *testing.T, count int) *disk {
-	t.Helper()
-	d := openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
-	t.Cleanup(func() { closeTestDisk(t, d) })
-	var packed = make([]byte, count*pageSize)
-	for i := 0; i < count; i++ {
-		packed[i*pageSize] = byte(i + 1)
-	}
-
-	if err := d.commit(dataStart, packed); err != nil {
-		t.Fatal(err)
-	}
-
-	return d
-}
-
-func readCacheTestPage(t *testing.T, c *pageCache, index int) *page {
-	t.Helper()
-	p, err := c.read(uint64(dataStart + index*pageSize))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if p[0] != byte(index+1) {
-		t.Fatalf("page %d begins with %d, want %d", index, p[0], index+1)
-	}
-
-	return p
-}
-
-func assertCacheResidents(t *testing.T, c *pageCache, want []int) {
-	t.Helper()
-	if c.order.Len() != len(want) {
-		t.Fatalf("cache holds %d pages, want %d", c.order.Len(), len(want))
-	}
-
-	for _, i := range want {
-		if c.lookup(uint64(dataStart+i*pageSize)) == nil {
-			t.Errorf("page %d is missing from cache", i)
-		}
 	}
 }

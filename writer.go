@@ -3,6 +3,8 @@ package kura
 import (
 	"sync"
 	"time"
+
+	"github.com/mojura/kura/internal/tree"
 )
 
 const (
@@ -11,7 +13,7 @@ const (
 )
 
 type writeRequest struct {
-	mutations []mutation
+	mutations []tree.Mutation
 	compact   bool
 	result    chan error
 }
@@ -98,7 +100,7 @@ func (w *writer) commit(s *Store, batch []writeRequest) {
 			count += len(req.mutations)
 		}
 
-		mutations = make([]mutation, 0, count)
+		mutations = make([]tree.Mutation, 0, count)
 		for _, req := range batch {
 			mutations = append(mutations, req.mutations...)
 		}

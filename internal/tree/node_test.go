@@ -1,13 +1,16 @@
-package kura
+package tree
 
 import (
 	"bytes"
 	"encoding/binary"
 	"errors"
 	"testing"
+
+	"github.com/mojura/kura/internal/disk"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
-func Test_node_cell(t *testing.T) {
+func Test_Node_cell(t *testing.T) {
 	var tests = []struct {
 		name  string
 		kind  nodeType
@@ -19,45 +22,45 @@ func Test_node_cell(t *testing.T) {
 			kind: nodeLeaf,
 			cells: []cell{
 				{},
-				{key: []byte("ABCD"), value: bytes.Repeat([]byte{9}, maxInlineValue)},
-				{key: []byte("ABCDE"), ref: valueRef{length: maxInlineValue + 1}},
-				{key: []byte("last"), ref: valueRef{offset: 1 << 40, length: 512}},
+				{key: []byte("ABCD"), value: bytes.Repeat([]byte{9}, valuelog.InlineLimit)},
+				{key: []byte("ABCDE"), ref: valuelog.Ref{Length: valuelog.InlineLimit + 1}},
+				{key: []byte("last"), ref: valuelog.Ref{Offset: 1 << 40, Length: 512}},
 			},
 		},
 		{
 			name: "branch",
 			kind: nodeBranch,
 			cells: []cell{
-				{key: []byte("ABCD"), child: dataStart},
+				{key: []byte("ABCD"), child: disk.DataStart},
 				{key: []byte("ABCDE"), child: 1 << 40},
 			},
 		},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var p page
-			n := packTestNode(t, &p, tt.kind, tt.cells)
+		t.Run(tt.name, func(subtest *testing.T) {
+			var p disk.Page
+			n := packTestNode(subtest, &p, tt.kind, tt.cells)
 			if n.kind != tt.kind || n.count != len(tt.cells) {
-				t.Fatalf("node kind and count = %d, %d, want %d, %d", n.kind, n.count, tt.kind, len(tt.cells))
+				subtest.Fatalf("node kind and count = %d, %d, want %d, %d", n.kind, n.count, tt.kind, len(tt.cells))
 			}
 
 			for i, want := range tt.cells {
 				got, err := n.cell(i)
 				if err != nil {
-					t.Fatal(err)
+					subtest.Fatal(err)
 				}
 
 				if !bytes.Equal(got.key, want.key) || !bytes.Equal(got.value, want.value) || got.child != want.child || got.ref != want.ref {
-					t.Errorf("cell %d = %+v, want %+v", i, got, want)
+					subtest.Errorf("cell %d = %+v, want %+v", i, got, want)
 				}
 			}
 		})
 	}
 }
 
-func Test_node_search(t *testing.T) {
-	var p page
+func Test_Node_search(t *testing.T) {
+	var p disk.Page
 	n := packTestNode(t, &p, nodeLeaf, []cell{
 		{},
 		{key: []byte("\x00")},
@@ -104,8 +107,8 @@ func Test_node_search(t *testing.T) {
 	}
 }
 
-func Test_node_searchSkipsUnrelatedCells(t *testing.T) {
-	var p page
+func Test_Node_searchSkipsUnrelatedCells(t *testing.T) {
+	var p disk.Page
 	n := packTestNode(t, &p, nodeLeaf, []cell{
 		{key: []byte("a")},
 		{key: []byte("b")},
@@ -124,12 +127,12 @@ func Test_node_searchSkipsUnrelatedCells(t *testing.T) {
 	}
 }
 
-func Test_node_childIndex(t *testing.T) {
-	var p page
+func Test_Node_childIndex(t *testing.T) {
+	var p disk.Page
 	n := packTestNode(t, &p, nodeBranch, []cell{
-		{key: []byte("blue"), child: dataStart},
-		{key: []byte("cyan"), child: dataStart + pageSize},
-		{key: []byte("green"), child: dataStart + 2*pageSize},
+		{key: []byte("blue"), child: disk.DataStart},
+		{key: []byte("cyan"), child: disk.DataStart + disk.PageSize},
+		{key: []byte("green"), child: disk.DataStart + 2*disk.PageSize},
 	})
 	var tests = []struct {
 		key   string
@@ -155,62 +158,48 @@ func Test_node_childIndex(t *testing.T) {
 func Test_makeNode_invalidHeader(t *testing.T) {
 	var tests = []struct {
 		name   string
-		change func(*page)
+		change func(*disk.Page)
 	}{
-		{"unknown kind", func(p *page) { p[0] = 0 }},
-		{"free space outside page", func(p *page) { binary.LittleEndian.PutUint16(p[3:], pageSize+1) }},
-		{"directory overlaps cells", func(p *page) { binary.LittleEndian.PutUint16(p[1:], pageSize) }},
-		{"empty count with occupied cells", func(p *page) { binary.LittleEndian.PutUint16(p[1:], 0) }},
+		{"unknown kind", func(p *disk.Page) { p[0] = 0 }},
+		{"free space outside page", func(p *disk.Page) { binary.LittleEndian.PutUint16(p[3:], disk.PageSize+1) }},
+		{"directory overlaps cells", func(p *disk.Page) { binary.LittleEndian.PutUint16(p[1:], disk.PageSize) }},
+		{"empty count with occupied cells", func(p *disk.Page) { binary.LittleEndian.PutUint16(p[1:], 0) }},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var p page
-			packTestNode(t, &p, nodeLeaf, []cell{{key: []byte("x")}})
+		t.Run(tt.name, func(subtest *testing.T) {
+			var p disk.Page
+			packTestNode(subtest, &p, nodeLeaf, []cell{{key: []byte("x")}})
 			tt.change(&p)
 			if _, err := makeNode(&p); !errors.Is(err, errInvalidNode) {
-				t.Errorf("makeNode error = %v, want %v", err, errInvalidNode)
+				subtest.Errorf("makeNode error = %v, want %v", err, errInvalidNode)
 			}
 		})
 	}
 }
 
-func Test_node_cellInvalidData(t *testing.T) {
+func Test_Node_cellInvalidData(t *testing.T) {
 	var tests = []struct {
 		name   string
-		change func(*page, int)
+		change func(*disk.Page, int)
 	}{
 		{
 			"offset inside directory",
-			func(p *page, _ int) { binary.LittleEndian.PutUint16(p[nodeHeaderSize+hintSize:], nodeHeaderSize) },
+			func(p *disk.Page, _ int) { binary.LittleEndian.PutUint16(p[nodeHeaderSize+hintSize:], nodeHeaderSize) },
 		},
-		{"key extends beyond cell", func(p *page, start int) { binary.LittleEndian.PutUint16(p[start:], 16) }},
-		{"inline length exceeds body", func(p *page, start int) { p[start+keyLengthSize+1] = 2 }},
-		{"external body too short", func(p *page, start int) { p[start+keyLengthSize+1] = externalFlag }},
+		{"key extends beyond cell", func(p *disk.Page, start int) { binary.LittleEndian.PutUint16(p[start:], 16) }},
+		{"inline length exceeds body", func(p *disk.Page, start int) { p[start+keyLengthSize+1] = 2 }},
+		{"external body too short", func(p *disk.Page, start int) { p[start+keyLengthSize+1] = externalFlag }},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var p page
-			n := packTestNode(t, &p, nodeLeaf, []cell{{key: []byte("x"), value: []byte("v")}})
+		t.Run(tt.name, func(subtest *testing.T) {
+			var p disk.Page
+			n := packTestNode(subtest, &p, nodeLeaf, []cell{{key: []byte("x"), value: []byte("v")}})
 			tt.change(&p, n.cellOffset(0))
 			if _, err := n.cell(0); !errors.Is(err, errInvalidNode) {
-				t.Errorf("cell(0) error = %v, want %v", err, errInvalidNode)
+				subtest.Errorf("cell(0) error = %v, want %v", err, errInvalidNode)
 			}
 		})
 	}
-}
-
-func packTestNode(t *testing.T, p *page, kind nodeType, cells []cell) (n node) {
-	t.Helper()
-	if err := packNode(p, kind, cells); err != nil {
-		t.Fatal(err)
-	}
-
-	n, err := makeNode(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return n
 }

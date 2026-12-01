@@ -7,6 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/mojura/kura/internal/disk"
+	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 func Test_Store_Compact(t *testing.T) {
@@ -14,8 +18,8 @@ func Test_Store_Compact(t *testing.T) {
 	dir := t.TempDir()
 	s := openTestStore(t, dir)
 	var (
-		initial   []mutation
-		updates   []mutation
+		initial   []tree.Mutation
+		updates   []tree.Mutation
 		want      = make(map[string][]byte)
 		logLength uint64
 	)
@@ -23,21 +27,21 @@ func Test_Store_Compact(t *testing.T) {
 	for i := 0; i < count; i++ {
 		var key = []byte(fmt.Sprintf("%03d", i))
 		if i%2 == 0 {
-			key = append(key, bytes.Repeat([]byte{'k'}, maxKeySize-len(key))...)
+			key = append(key, bytes.Repeat([]byte{'k'}, tree.MaxKeySize-len(key))...)
 		}
 		var old = bytes.Repeat([]byte{byte(i)}, 512)
-		initial = append(initial, mutation{key: key, value: old})
+		initial = append(initial, tree.Mutation{Key: key, Value: old})
 		if i%5 == 0 {
-			updates = append(updates, mutation{key: key, remove: true})
+			updates = append(updates, tree.Mutation{Key: key, Remove: true})
 			continue
 		}
 
 		var value = []byte{byte(i), byte(i + 1)}
 		if i%2 == 0 {
 			value = bytes.Repeat(value, 256)
-			logLength += uint64(valueHeaderSize + len(key) + len(value))
+			logLength += uint64(valuelog.HeaderSize + len(key) + len(value))
 		}
-		updates = append(updates, mutation{key: key, value: value})
+		updates = append(updates, tree.Mutation{Key: key, Value: value})
 		want[string(key)] = value
 	}
 
@@ -58,8 +62,8 @@ func Test_Store_Compact(t *testing.T) {
 		t.Fatal(err)
 	}
 	var old = s.live.Load().generation
-	var oldPages = old.index.meta.pageCount
-	var oldLogSize = old.values.size.Load()
+	var oldPages = old.index.Metadata().PageCount
+	var oldLogSize = old.values.Size()
 	var compacted = make(chan error, 1)
 	go func() { compacted <- s.Compact() }()
 	for i, entry := range initial {
@@ -74,7 +78,7 @@ func Test_Store_Compact(t *testing.T) {
 				t.Fatal("old snapshot did not keep the unlinked generation pinned")
 			}
 		}
-		if !it.Next() || !bytes.Equal(it.Key(), entry.key) || !bytes.Equal(it.Value(), entry.value) {
+		if !it.Next() || !bytes.Equal(it.Key(), entry.Key) || !bytes.Equal(it.Value(), entry.Value) {
 			t.Fatalf("old snapshot entry %d: %v", i, it.Err())
 		}
 	}
@@ -85,16 +89,16 @@ func Test_Store_Compact(t *testing.T) {
 
 	var view = s.live.Load()
 	var g = view.generation
-	var pages = g.index.meta.pageCount
-	if pages >= oldPages || pages <= uint64(compactPageBuffer/pageSize) || countCompactPages(t, g, view.root)+2 != pages {
+	var pages = g.index.Metadata().PageCount
+	if pages >= oldPages || pages <= uint64(64) || countCompactPages(t, g, view.root)+2 != pages {
 		t.Fatalf("compacted index has %d pages, old index had %d", pages, oldPages)
 	}
-	if size := g.values.size.Load(); size >= oldLogSize || size != logLength {
+	if size := g.values.Size(); size >= oldLogSize || size != logLength {
 		t.Fatalf("compacted log has %d bytes, want %d out of %d", size, logLength, oldLogSize)
 	}
 	assertStoreContents(t, s, want)
 
-	var updated = initial[2].key
+	var updated = initial[2].Key
 	if err = s.Put(updated, []byte("new value")); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +123,7 @@ func Test_Store_CompactEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	var view = s.live.Load()
-	if view.root != 0 || view.generation.index.meta.pageCount != 2 || view.generation.values.size.Load() != 0 {
+	if view.root != 0 || view.generation.index.Metadata().PageCount != 2 || view.generation.values.Size() != 0 {
 		t.Fatal("compacted empty store retained data")
 	}
 	if err := s.Close(); err != nil {
@@ -141,7 +145,7 @@ func Test_Store_CompactRecoversEarlierSuperblock(t *testing.T) {
 		t.Fatal(err)
 	}
 	var g = s.live.Load().generation
-	var offset = int64(g.index.metaOffset)
+	var offset = int64(g.index.Metadata().TxID%2) * disk.PageSize
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -166,12 +170,20 @@ func Test_Store_CompactFailureKeepsCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	var view = s.live.Load()
-	var log = view.generation.values.file
-	var dataOffset = int64(valueHeaderSize + len(key))
-	if _, err := log.WriteAt([]byte{0}, dataOffset); err != nil {
+	log, err := os.OpenFile(filepath.Join(view.generation.dir, valueFile), os.O_WRONLY, 0)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Compact(); !errors.Is(err, errInvalidValueRecord) {
+	defer func() {
+		if closeErr := log.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	}()
+	var dataOffset = int64(valuelog.HeaderSize + len(key))
+	if _, err = log.WriteAt([]byte{0}, dataOffset); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Compact(); !errors.Is(err, valuelog.ErrInvalidRecord) {
 		t.Fatalf("compact corrupted data: %v", err)
 	}
 	if s.live.Load() != view {
@@ -195,28 +207,8 @@ func Test_Store_CompactRequiresKnownCommit(t *testing.T) {
 	s := openTestStore(t, t.TempDir())
 	var view = s.live.Load()
 	var uncertain = errors.New("simulated uncertain index commit")
-	view.generation.index.writeErr = uncertain
+	view.generation.index.BlockWrites(uncertain)
 	if err := s.Compact(); !errors.Is(err, uncertain) || s.live.Load() != view {
 		t.Fatalf("compact after uncertain commit: %v", err)
 	}
-}
-
-func countCompactPages(t *testing.T, g *generation, offset uint64) (count uint64) {
-	t.Helper()
-	n, err := g.readNode(offset)
-	if err != nil {
-		t.Fatal(err)
-	}
-	count = 1
-	if n.kind == nodeBranch {
-		for i := 0; i < n.count; i++ {
-			child, err := n.child(i, offset)
-			if err != nil {
-				t.Fatal(err)
-			}
-			count += countCompactPages(t, g, child)
-		}
-	}
-
-	return count
 }

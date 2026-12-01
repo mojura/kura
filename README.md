@@ -33,6 +33,8 @@ Successful writes are durable. A single writer groups concurrent requests during
 
 Updates and deletes leave superseded pages and external records on disk. `Compact` queues behind accepted writes and pauses writes while rebuilding the live tree and value log. The rebuilt files temporarily need additional disk space. After an atomic manifest swap, Kura removes the old file pair. Readers can continue during compaction, and an open iterator keeps its original files available until it releases its snapshot. A failure syncing the manifest after the swap requires closing and reopening before writing again.
 
+The root package manages the public store, snapshots, writer queue, and file generations. `internal/disk` owns index I/O and metadata recovery, `internal/cache` owns page caching, `internal/tree` owns page encoding and tree operations, and `internal/valuelog` owns external records.
+
 ## Million-key benchmarks
 
 ```sh

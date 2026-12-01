@@ -18,12 +18,69 @@ We optimize for:
 - Prefer explicit declarations over inference.
 - Avoid magic and hidden control flow.
 - Reuse existing functionality rather than duplicating logic.
+- Compose small functions into focused types, and focused types into small libraries.
 - Structure the repository so it is easy to navigate.
 - Let types and surrounding context convey meaning instead of repeating it in names.
 
 Throughout this guide, **must**, **always**, and **never** indicate requirements. **Prefer** indicates the default approach, with exceptions when justified by clarity or correctness.
 
 ## Project Structure
+
+### Package Organization
+
+Organize repositories as a composition of small, purpose-built packages. Each package should behave like a small library with a clearly defined responsibility.
+
+- Keep the root package focused on the primary public API and high-level orchestration.
+- Extract distinct responsibilities into dedicated packages rather than continually expanding the root package.
+- Design package boundaries proactively, not only when a package becomes excessively large.
+- Keep package APIs small, intentional, and understandable in isolation.
+- Minimize coupling and avoid circular dependencies.
+- Encapsulate implementation details within the package responsible for them.
+- Do not create a package for every type. Group types that share a cohesive responsibility.
+
+Package boundaries should be driven by responsibility, not file count or lines of code. Do not place a type in the root package simply because the root package uses it.
+
+**Preferred illustrative layout:**
+
+```text
+store/
+    store.go
+    transaction.go
+    store_test.go
+    disk/
+        disk.go
+        disk_test.go
+        utils.go
+    cache/
+        cache.go
+        cache_test.go
+    tree/
+        node.go
+        cell.go
+        node_test.go
+        utils.go
+```
+
+The root package composes the smaller libraries. The smaller libraries should not depend on the root package.
+
+#### Package Naming
+
+- Use short, descriptive, lowercase names that communicate responsibility.
+- Avoid stutter between package names and exported symbols: prefer `cache.Cache` over `cache.PageCache` when the package already conveys the relevant meaning.
+- Avoid generic packages such as `common`, `shared`, `helpers`, or `utils` that collect unrelated functionality.
+- Standalone helpers belong in the responsible package's `utils.go`, not a catch-all package.
+
+#### Package Independence
+
+- Design packages to operate and be tested independently whenever practical.
+- Accept dependencies through constructors or narrowly scoped interfaces where appropriate.
+- Avoid unnecessary knowledge of parent or sibling packages.
+- Avoid global mutable state.
+- Keep package-specific tests alongside their implementations.
+
+Use `internal/` when a package is intentionally restricted to its permitted import tree. Use regular subpackages when independent consumption is intended. Separate packages do not require separate Go modules.
+
+All file, constructor, method, utility, and test organization rules in this guide apply independently within each package.
 
 ### File Per Type
 
@@ -101,6 +158,10 @@ Place constructors directly above the type they construct. When both constructor
 Prefer assigning fields directly on the named return variable when constructing a non-pointer value.
 
 When both pointer and value constructors exist, the pointer constructor should delegate initialization to the value constructor. Do not duplicate initialization logic.
+
+Only use this pattern when the initialized type is safe to copy. Types containing used mutexes, identity-sensitive state, or other non-copyable resources must be initialized in their final storage. Correctness takes precedence over constructor reuse.
+
+Constructors should orchestrate construction, not implement every supporting operation inline. Extract distinct responsibilities such as choosing options, initialization, recovery, and cleanup into focused functions.
 
 Use short, clear names for named return values and local variables when their types already convey their meaning.
 
@@ -321,6 +382,44 @@ if b, err = newFile(filepath); err != nil {
 }
 ```
 
+### Combine Assignment and Error Checking
+
+When assigning a result and an error to existing variables or fields, prefer assignment in the `if` initializer followed immediately by the error check. Declare any needed variables beforehand using `var`.
+
+**Preferred:**
+
+```go
+var d disk
+if d, err = makeDisk(path, create); err != nil {
+    return nil, err
+}
+
+return &d, nil
+```
+
+Assign results directly to their intended destination when it is safe to do so. Avoid intermediate variables that exist only to transfer a result to another variable or field.
+
+**Preferred:**
+
+```go
+if d.file, err = os.OpenFile(path, flags, 0o600); err != nil {
+    return d, fmt.Errorf("open index %q: %w", path, err)
+}
+```
+
+**Avoid:**
+
+```go
+f, err := os.OpenFile(path, flags, 0o600)
+if err != nil {
+    return d, fmt.Errorf("open index %q: %w", path, err)
+}
+
+d.file = f
+```
+
+Use a temporary value when an operation must succeed before an existing field or state can safely be replaced.
+
 ### Avoid Shadowing
 
 Do not redeclare existing variables in nested scopes. Use assignment to an existing variable instead.
@@ -418,6 +517,8 @@ Explicit returns make control flow easier to review and safer to refactor.
 - Functions should fit comfortably on one screen as a guideline, not a rigid line limit.
 - Each function should do one thing.
 - If a function has multiple responsibilities, extract focused helpers.
+- Decompose based on responsibility rather than line count. Even a short function may benefit from decomposition.
+- Prefer composing clearly named operations over embedding detailed implementation logic in orchestration functions.
 
 ### Prefer Composition Over Large Methods
 
@@ -426,6 +527,39 @@ If a method grows too large, extract smaller private methods or extract a new ty
 Do not split a type's methods across multiple files. Extract a new type when a separate responsibility warrants one.
 
 Reuse existing functions instead of duplicating implementation logic. Extract shared logic when doing so improves clarity and maintainability.
+
+### Prefer Direct Returns
+
+When a function selects between complete, mutually exclusive results, return the selected value directly rather than initializing and conditionally mutating an intermediate variable.
+
+**Preferred:**
+
+```go
+func getFlags(create bool) (flags int) {
+    switch create {
+    case true:
+        return os.O_RDWR | os.O_CREATE | os.O_EXCL
+
+    default:
+        return os.O_RDWR
+    }
+}
+```
+
+**Avoid:**
+
+```go
+func getFlags(create bool) (flags int) {
+    flags = os.O_RDWR
+    if create {
+        flags |= os.O_CREATE | os.O_EXCL
+    }
+
+    return flags
+}
+```
+
+Incremental mutation remains appropriate when a value genuinely needs to be accumulated or composed from independent conditions.
 
 ## Control Flow
 
@@ -439,9 +573,36 @@ if err != nil {
 }
 ```
 
-### Prefer Switch Statements Over Conditional Chains
+### Prefer Switch Statements for Mutually Exclusive Branches
 
-Prefer expressionless `switch` statements over `if`/`else if`/`else` chains when evaluating mutually exclusive conditions or when only the first matching condition should execute.
+Prefer `switch` statements over `if`/`else` and `if`/`else if`/`else` chains when selecting mutually exclusive alternatives or when only the first matching condition should execute. This includes simple boolean branching.
+
+Use an expression switch when branching on one value and an expressionless switch when evaluating different conditions.
+
+**Preferred — boolean branching:**
+
+```go
+func construct(d *disk, create bool) (err error) {
+    switch create {
+    case true:
+        return d.initialize()
+    default:
+        return d.recover()
+    }
+}
+```
+
+**Avoid:**
+
+```go
+if create {
+    return d.initialize()
+} else {
+    return d.recover()
+}
+```
+
+**Expressionless switch:**
 
 **Preferred:**
 
@@ -468,7 +629,7 @@ if v < 0 {
 }
 ```
 
-Single-condition guards, early returns, and error checks should remain `if` statements.
+Single-condition guards, early returns, error checks, and conditional operations without an alternative branch should remain `if` statements.
 
 ### Use Independent If Statements for Independent Conditions
 
@@ -551,6 +712,87 @@ if closed {
     return ErrIsClosed
 }
 ```
+
+### Cleanup and Recovery
+
+Keep error handling straightforward at the point of failure. Extract multi-step cleanup or recovery into a dedicated helper instead of embedding nested cleanup logic in constructors or other orchestration functions.
+
+- Preserve the original failure as well as any additional cleanup errors.
+- Use `errors.Join` when multiple errors must be returned together; nil errors do not need to be filtered manually.
+- Provide operation context for cleanup errors, just as for other operational errors.
+- Do not discard the primary error by overwriting it with a cleanup result.
+- Preserve resource ownership and the existing cleanup contract, including which files or resources may be removed.
+
+### Complete Constructor Composition Example
+
+The following example illustrates constructor delegation, direct assignment, immediate error handling, boolean switches, and focused standalone helpers. It assumes `disk` is safe to copy after initialization and that its existing `initialize`, `recover`, and `close` methods remain in `disk.go`. The `close` method is assumed to provide context for any underlying I/O errors.
+
+**disk.go** (constructor and type excerpt):
+
+```go
+func newDisk(path string, create bool) (out *disk, err error) {
+    var d disk
+    if d, err = makeDisk(path, create); err != nil {
+        return nil, err
+    }
+
+    return &d, nil
+}
+
+func makeDisk(path string, create bool) (d disk, err error) {
+    flags := getFlags(create)
+    if d.file, err = os.OpenFile(path, flags, 0o600); err != nil {
+        return d, fmt.Errorf("open index %q: %w", path, err)
+    }
+
+    if err = construct(&d, create); err != nil {
+        return d, errors.Join(err, teardown(&d, path, create))
+    }
+
+    return d, nil
+}
+
+type disk struct {
+    file *os.File
+}
+```
+
+**utils.go:**
+
+```go
+func construct(d *disk, create bool) (err error) {
+    switch create {
+    case true:
+        return d.initialize()
+    default:
+        return d.recover()
+    }
+}
+
+func teardown(d *disk, path string, create bool) (err error) {
+    if err = d.close(); !create {
+        return err
+    }
+
+    if removeErr := os.Remove(path); removeErr != nil {
+        return errors.Join(err, fmt.Errorf("remove uninitialized index %q: %w", path, removeErr))
+    }
+
+    return err
+}
+
+func getFlags(create bool) (flags int) {
+    switch create {
+    case true:
+        return os.O_RDWR | os.O_CREATE | os.O_EXCL
+
+    default:
+        return os.O_RDWR
+    }
+}
+```
+
+The creation error is retained by the caller, while `teardown` returns any cleanup errors. The removal path is reached only for a newly created file after successful exclusive open. These are illustrative excerpts, not a complete storage implementation.
 
 ## Interfaces
 
@@ -672,23 +914,29 @@ For methods, follow the existing test naming pattern `Test_<Type>_<Method>`, suc
 Before opening a PR:
 
 - [ ] `gofmt` applied.
+- [ ] Root package is focused on the public API and orchestration.
+- [ ] Distinct responsibilities are organized into small, cohesive packages without unnecessary coupling or fragmentation.
 - [ ] One file per primary type.
 - [ ] All methods for a type live in the same file as the type definition.
 - [ ] Standalone helper functions reside in `utils.go`.
 - [ ] Constructors follow the `New`/`Make` naming convention.
 - [ ] Constructors appear directly above their type, with `New` before `Make` when both exist.
-- [ ] Constructor initialization logic is reused rather than duplicated.
+- [ ] Constructor initialization logic is reused when safe, rather than duplicated.
+- [ ] Constructors orchestrate focused operations and do not copy non-copyable state.
 - [ ] Blank lines follow multiline `var` blocks and loops when applicable.
 - [ ] Names are concise and intention-revealing.
-- [ ] Functions are small and focused.
+- [ ] Functions are small and focused, with decomposition driven by responsibility.
+- [ ] Direct returns are preferred over unnecessary intermediate state.
 - [ ] Named returns are used appropriately.
 - [ ] No naked returns in value-returning functions.
 - [ ] `var` is preferred over `:=`, except for appropriate local declarations.
 - [ ] No variable shadowing.
+- [ ] Assignment and error checks are combined where appropriate, with direct assignment to destination fields when safe.
 - [ ] Control flow is flat and uses early returns where appropriate.
-- [ ] Switch statements are preferred for conditional chains where appropriate.
+- [ ] Switch statements are preferred for mutually exclusive branches, including boolean alternatives.
 - [ ] Independent conditions remain independent `if` statements.
 - [ ] External and operational errors include context and preserve underlying errors.
 - [ ] Sentinel and state errors remain direct when appropriate.
+- [ ] Multi-step cleanup is extracted and both primary and cleanup errors are preserved.
 - [ ] Exported symbols have GoDoc comments.
 - [ ] Tests cover behavior and relevant edge cases.
