@@ -65,6 +65,47 @@ func Test_Cache_ReadDuringInsertion(t *testing.T) {
 	assertCacheResidents(t, c, []int{0})
 }
 
+func Test_Cache_ReadPreservesPublishedBuckets(t *testing.T) {
+	const pages = 16
+	var d = makeCacheTestDisk(t, pages)
+	var c = NewCache(d.Read, 2)
+	var slot = c.bucket(disk.DataStart)
+	var collision, other = -1, -1
+	for i := 1; i < pages; i++ {
+		switch {
+		case c.bucket(uint64(disk.DataStart+i*disk.PageSize)) == slot:
+			collision = i
+		default:
+			other = i
+		}
+	}
+
+	if collision < 0 || other < 0 {
+		t.Fatal("test pages must occupy both buckets and include a collision")
+	}
+
+	var first = readCacheTestPage(t, c, 0)
+	var single = slot.Load()
+	var second = readCacheTestPage(t, c, collision)
+	var pair = slot.Load()
+	readCacheTestPage(t, c, other)
+	var remaining = slot.Load()
+
+	if single == nil || len(*single) != 1 || (*single)[0].data != first {
+		t.Fatal("insertion changed the published singleton")
+	}
+	if pair == nil || len(*pair) != 2 || (*pair)[0].data != first || (*pair)[1].data != second {
+		t.Fatal("eviction changed the published collision bucket")
+	}
+	if remaining == nil || len(*remaining) != 1 || (*remaining)[0].data != second {
+		t.Fatal("eviction should publish the remaining colliding page")
+	}
+	if first[0] != 1 {
+		t.Fatal("eviction changed a page previously returned to a reader")
+	}
+	assertCacheResidents(t, c, []int{collision, other})
+}
+
 func Test_Cache_concurrentReads(t *testing.T) {
 	const pages = 24
 	d := makeCacheTestDisk(t, pages)
