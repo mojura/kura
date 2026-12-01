@@ -89,7 +89,9 @@ Reused the owned payload for the external header checksum and sized scan key cop
 
 ### KURA-02 — Simplify tree cursor traversal and scan hot path
 
-- [ ] Task complete
+- [x] Task complete
+
+Decoded leaf entries directly with shared validation. Tree-only 1,000-key scans took 42.2% less time and verified inline 1,000-key scans took 11.8–12.6% less time. Mixed scans and write ranges overlapped with the parent. [KURA-02 report](benchmarks/performance/kura-02.md)
 
 - Inspect `tree.MakeCursor`, cursor advancement, internal/leaf page search, iterator bounds and end-of-scan handling. Measure work on each key and at page boundaries.
 - Ensure navigation does only the necessary work: one initial seek, efficient traversal within a leaf, and minimal parent/child navigation at boundaries where supported by the existing tree. Avoid repeated decoding or re-searching of already visited entries/pages. Preserve COW snapshot semantics; do not introduce persistent sibling pointers or format changes.

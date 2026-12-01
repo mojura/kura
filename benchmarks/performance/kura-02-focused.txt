@@ -1,0 +1,287 @@
+parent final focused
+
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     68070 ns/op	   1469069 keys/s	   31693 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     48841 ns/op	   2047444 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     43451 ns/op	   2301460 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    449438 ns/op	   2225003 keys/s	  308346 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    401984 ns/op	   2487660 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    421125 ns/op	   2374589 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4811 ns/op	  20784147 keys/s	    4665 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4495 ns/op	  22244747 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4484 ns/op	  22301283 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     41865 ns/op	  23886167 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     41017 ns/op	  24380276 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     41212 ns/op	  24264923 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     55793 ns/op	   1792330 keys/s	   37879 B/op	     214 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     44426 ns/op	   2250929 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     42692 ns/op	   2342338 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    441882 ns/op	   2263050 keys/s	  366141 B/op	    2086 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    436335 ns/op	   2291818 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    440228 ns/op	   2271550 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      9764 ns/op	  10241962 keys/s	   12153 B/op	     217 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      6911 ns/op	  14469408 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      5764 ns/op	  17349322 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     71251 ns/op	  14034943 keys/s	  111413 B/op	    2113 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     61240 ns/op	  16329155 keys/s	  104309 B/op	    2108 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     61827 ns/op	  16174189 keys/s	  104309 B/op	    2108 allocs/op
+
+parent final stages
+
+BenchmarkReadStages/Tree-8         	    8192	     17324 ns/op	    2237 B/op	       4 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	     16250 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	     16122 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       242.4 ns/op	     264 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       174.1 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       170.1 ns/op	     144 B/op	       2 allocs/op
+
+candidate final focused
+
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     77733 ns/op	   1286450 keys/s	   31693 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     49908 ns/op	   2003688 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     43272 ns/op	   2310982 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    394293 ns/op	   2536183 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    394690 ns/op	   2533631 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    423164 ns/op	   2363151 keys/s	  308356 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4178 ns/op	  23936900 keys/s	    4665 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      3946 ns/op	  25340777 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      3875 ns/op	  25808624 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     36664 ns/op	  27274845 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     36328 ns/op	  27527252 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     36112 ns/op	  27691517 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     54168 ns/op	   1846096 keys/s	   37879 B/op	     214 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     44895 ns/op	   2227443 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     42765 ns/op	   2338376 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    439324 ns/op	   2276227 keys/s	  366131 B/op	    2086 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    434284 ns/op	   2302642 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    438571 ns/op	   2280131 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	     10512 ns/op	   9512604 keys/s	   12153 B/op	     217 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      6086 ns/op	  16432198 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      5301 ns/op	  18864852 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     65102 ns/op	  15360557 keys/s	  111413 B/op	    2113 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     54062 ns/op	  18497221 keys/s	  104309 B/op	    2108 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     54028 ns/op	  18508951 keys/s	  104309 B/op	    2108 allocs/op
+
+candidate final stages
+
+BenchmarkReadStages/Tree-8         	    8192	     10033 ns/op	    2237 B/op	       4 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	      9387 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	      9351 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       219.4 ns/op	     264 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       165.2 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       172.2 ns/op	     144 B/op	       2 allocs/op
+
+parent exploratory stages
+
+BenchmarkReadStages/Tree-8         	    8192	     17972 ns/op	    2237 B/op	       4 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	     15770 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	     15584 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       215.2 ns/op	     264 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       158.2 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       159.3 ns/op	     144 B/op	       2 allocs/op
+
+parent exploratory boundary
+
+BenchmarkCursor_Next/Entry-8         	  200000	        28.67 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        20.04 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        19.61 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        19.94 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        19.73 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        30.11 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        30.28 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        30.30 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        30.33 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        30.54 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        44.47 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        44.42 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        44.42 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        44.24 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        44.48 ns/op	       0 B/op	       0 allocs/op
+
+parent exploratory focused
+
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     69942 ns/op	   1429762 keys/s	   31694 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     48662 ns/op	   2054973 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     43030 ns/op	   2323936 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    393076 ns/op	   2544040 keys/s	  308344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    393910 ns/op	   2538653 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    392492 ns/op	   2547821 keys/s	  308344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4903 ns/op	  20394677 keys/s	    4665 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4527 ns/op	  22088007 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4520 ns/op	  22124209 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     41523 ns/op	  24082785 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     40530 ns/op	  24672818 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     40269 ns/op	  24832870 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     56185 ns/op	   1779835 keys/s	   37879 B/op	     214 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     45366 ns/op	   2204304 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     41668 ns/op	   2399934 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    438815 ns/op	   2278865 keys/s	  366131 B/op	    2086 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    425359 ns/op	   2350958 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    429694 ns/op	   2327236 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	     10872 ns/op	   9198017 keys/s	   12153 B/op	     217 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      6853 ns/op	  14593135 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      6089 ns/op	  16423637 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     70989 ns/op	  14086768 keys/s	  111413 B/op	    2113 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     57377 ns/op	  17428576 keys/s	  104309 B/op	    2108 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     57641 ns/op	  17348874 keys/s	  104309 B/op	    2108 allocs/op
+
+leaf-decode exploratory stages
+
+BenchmarkReadStages/Tree-8         	    8192	     11191 ns/op	    2237 B/op	       4 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	      9237 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	      9045 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       224.9 ns/op	     264 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       176.6 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       159.2 ns/op	     144 B/op	       2 allocs/op
+
+leaf-decode exploratory boundary
+
+BenchmarkCursor_Next/Entry-8         	  200000	        16.21 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        12.24 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        11.78 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        11.93 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        11.71 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        23.35 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        23.38 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        23.29 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        23.49 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        23.35 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        37.21 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        37.19 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        37.24 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        37.22 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        37.11 ns/op	       0 B/op	       0 allocs/op
+
+leaf-decode exploratory focused
+
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     69143 ns/op	   1446283 keys/s	   31693 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     48232 ns/op	   2073301 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     42268 ns/op	   2365852 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    386705 ns/op	   2585952 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    384874 ns/op	   2598251 keys/s	  308344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    392038 ns/op	   2550776 keys/s	  308346 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4246 ns/op	  23549704 keys/s	    4665 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      3935 ns/op	  25413099 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      3908 ns/op	  25588268 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     36614 ns/op	  27311704 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     34905 ns/op	  28649165 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     34957 ns/op	  28606283 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     53351 ns/op	   1874377 keys/s	   37879 B/op	     214 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     43930 ns/op	   2276344 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     41586 ns/op	   2404631 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    431364 ns/op	   2318227 keys/s	  366131 B/op	    2086 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    436032 ns/op	   2293409 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    434143 ns/op	   2303387 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      9174 ns/op	  10900090 keys/s	   12153 B/op	     217 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      5814 ns/op	  17200931 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      5125 ns/op	  19513125 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     65961 ns/op	  15160450 keys/s	  111413 B/op	    2113 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     56888 ns/op	  17578368 keys/s	  104309 B/op	    2108 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     55317 ns/op	  18077554 keys/s	  104309 B/op	    2108 allocs/op
+
+iterator-reset exploratory focused
+
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     71226 ns/op	   1403988 keys/s	   31693 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     49683 ns/op	   2012767 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     43166 ns/op	   2316650 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    396857 ns/op	   2519799 keys/s	  308346 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    395259 ns/op	   2529988 keys/s	  308346 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    394638 ns/op	   2533970 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4784 ns/op	  20901158 keys/s	    4665 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4519 ns/op	  22126992 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4457 ns/op	  22436046 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     41301 ns/op	  24212570 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     39784 ns/op	  25135721 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     40029 ns/op	  24981804 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     55212 ns/op	   1811214 keys/s	   37879 B/op	     214 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     44673 ns/op	   2238488 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     42003 ns/op	   2380782 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    439716 ns/op	   2274195 keys/s	  366131 B/op	    2086 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    430445 ns/op	   2323177 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    430579 ns/op	   2322456 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	     10000 ns/op	   9999676 keys/s	   12153 B/op	     217 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      6403 ns/op	  15616898 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      5906 ns/op	  16931446 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     70345 ns/op	  14215558 keys/s	  111413 B/op	    2113 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     58257 ns/op	  17165415 keys/s	  104309 B/op	    2108 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     57015 ns/op	  17539177 keys/s	  104309 B/op	    2108 allocs/op
+
+cached-end exploratory stages
+
+BenchmarkReadStages/Tree-8         	    8192	      8343 ns/op	    2237 B/op	       4 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	      5648 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	      5628 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       234.4 ns/op	     264 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       166.9 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       187.7 ns/op	     144 B/op	       2 allocs/op
+
+cached-end exploratory boundary
+
+BenchmarkCursor_Next/Entry-8         	  200000	        12.06 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	         8.458 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	         7.844 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	         7.616 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	         7.640 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        22.75 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        22.86 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        22.54 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        22.52 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        22.18 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        37.25 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        36.88 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        36.77 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        36.72 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        36.14 ns/op	       0 B/op	       0 allocs/op
+
+leaf-end exploratory stages
+
+BenchmarkReadStages/Tree-8         	    8192	     10892 ns/op	    2237 B/op	       4 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	      9290 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Tree-8         	    8192	      9334 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       222.4 ns/op	     264 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       161.9 ns/op	     144 B/op	       2 allocs/op
+BenchmarkReadStages/Seek-8         	    8192	       185.5 ns/op	     144 B/op	       2 allocs/op
+
+leaf-end exploratory boundary
+
+BenchmarkCursor_Next/Entry-8         	  200000	        17.40 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        13.76 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        12.89 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        12.14 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/Entry-8         	  200000	        11.96 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        25.11 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        24.68 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        22.79 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        24.26 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/LeafBoundary-8  	  200000	        24.22 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        37.64 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        38.22 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        37.99 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        38.30 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCursor_Next/SubtreeBoundary-8         	  200000	        38.29 ns/op	       0 B/op	       0 allocs/op
+
+leaf-end exploratory focused
+
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     54912 ns/op	   1821111 keys/s	   31693 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     45058 ns/op	   2219349 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     40754 ns/op	   2453718 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    389634 ns/op	   2566512 keys/s	  308346 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    389337 ns/op	   2568466 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    401491 ns/op	   2490713 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4161 ns/op	  24033801 keys/s	    4665 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      3937 ns/op	  25398400 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      3895 ns/op	  25672203 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     37034 ns/op	  27002083 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     34864 ns/op	  28682803 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     34724 ns/op	  28798156 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     62411 ns/op	   1602291 keys/s	   37879 B/op	     214 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     43613 ns/op	   2292897 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     41653 ns/op	   2400792 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    463368 ns/op	   2158110 keys/s	  366131 B/op	    2086 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    424720 ns/op	   2354494 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    422176 ns/op	   2368679 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      9362 ns/op	  10681875 keys/s	   12153 B/op	     217 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      5994 ns/op	  16683410 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      5152 ns/op	  19411093 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     63757 ns/op	  15684433 keys/s	  111413 B/op	    2113 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     54175 ns/op	  18458765 keys/s	  104309 B/op	    2108 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     52602 ns/op	  19010635 keys/s	  104309 B/op	    2108 allocs/op
