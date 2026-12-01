@@ -60,7 +60,9 @@ For each performance pass:
 
 ### KURA-00 — Reproduce the PoC and attribute performance costs
 
-- [ ] Task complete
+- [x] Task complete
+
+The matched M3 baseline reproduced the mixed scan gap. External record reads account for most of that gap, and allocation profiles show a temporary header per external read. [KURA-00 report](benchmarks/performance/kura-00.md)
 
 **Scope:** Benchmark and diagnostic work only; do not alter production algorithms.
 
