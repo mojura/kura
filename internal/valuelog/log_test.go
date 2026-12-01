@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,10 +49,19 @@ func Test_Log_ReadWrite(t *testing.T) {
 	if _, err = v.Read(key, Ref{Offset: 8, Length: ref.Length}); !errors.Is(err, ErrInvalidRecord) {
 		t.Fatalf("out-of-bounds reference returned %v", err)
 	}
+	if _, err = v.Read(key, Ref{Offset: ref.Offset, Length: ref.Length - 1}); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("mismatched header length returned %v", err)
+	}
 	if _, err = v.file.WriteAt([]byte{0xff}, HeaderSize+int64(len(key))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = v.Read(key, ref); !errors.Is(err, ErrInvalidRecord) {
 		t.Fatalf("bad CRC returned %v", err)
+	}
+	if err = v.file.Truncate(int64(v.Size()) - 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = v.Read(key, ref); got != nil || !errors.Is(err, io.EOF) {
+		t.Fatalf("truncated payload returned %q, %v", got, err)
 	}
 }

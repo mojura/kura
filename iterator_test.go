@@ -172,3 +172,77 @@ func Test_Store_CloseWithPinnedIterator(t *testing.T) {
 		t.Fatalf("iterator did not release its generation: %v", it.Err())
 	}
 }
+
+func Test_Iterator_OwnedResults(t *testing.T) {
+	var tests = []struct {
+		name  string
+		key   []byte
+		value []byte
+	}{
+		{name: "empty key", value: []byte("value")},
+		{name: "empty value", key: []byte("key")},
+		{name: "inline limit", key: []byte("key1"), value: bytes.Repeat([]byte{1}, valuelog.InlineLimit)},
+		{name: "external", key: []byte("key1"), value: bytes.Repeat([]byte{2}, valuelog.InlineLimit+1)},
+		{name: "maximum key", key: bytes.Repeat([]byte{'a'}, tree.MaxKeySize), value: []byte{3}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := openTestStore(t, t.TempDir())
+			if err := s.write([]tree.Mutation{{Key: tt.key, Value: tt.value}, {Key: []byte("z"), Value: []byte("next")}}); err != nil {
+				t.Fatal(err)
+			}
+			previous, err := s.Get(tt.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var it *Iterator
+			if it, err = s.Scan(nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if closeErr := it.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			})
+			if !it.Next() {
+				t.Fatalf("first entry missing: %v", it.Err())
+			}
+			var key, value = it.Key(), it.Value()
+			if key == nil || value == nil || !bytes.Equal(key, tt.key) || !bytes.Equal(value, tt.value) {
+				t.Fatalf("unexpected scan entry %q = %q", key, value)
+			}
+			var extendedKey, extendedValue = append(key, 'k'), append(value, 'v')
+			if !bytes.Equal(key, tt.key) || !bytes.Equal(value, tt.value) ||
+				extendedKey[len(key)] != 'k' || extendedValue[len(value)] != 'v' {
+				t.Fatal("append changed the other scan result")
+			}
+			var wantKey, wantValue = bytes.Clone(tt.key), bytes.Clone(tt.value)
+			if len(key) != 0 {
+				key[0] ^= 1
+				wantKey[0] ^= 1
+			}
+			if len(value) != 0 {
+				value[0] ^= 1
+				wantValue[0] ^= 1
+			}
+			assertStoreValue(t, s, tt.key, tt.value)
+			if err = s.Put(tt.key, []byte("replacement")); err != nil {
+				t.Fatal(err)
+			}
+			assertStoreValue(t, s, tt.key, []byte("replacement"))
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !it.Next() || string(it.Key()) != "z" || string(it.Value()) != "next" {
+				t.Fatalf("pinned iterator lost its next entry: %v", it.Err())
+			}
+			if it.Next() || it.Err() != nil {
+				t.Fatalf("expected clean exhaustion: %v", it.Err())
+			}
+			if !bytes.Equal(previous, tt.value) || !bytes.Equal(key, wantKey) || !bytes.Equal(value, wantValue) {
+				t.Fatal("retained read results changed after commit, close, or iterator advancement")
+			}
+		})
+	}
+}

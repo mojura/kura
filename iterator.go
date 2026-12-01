@@ -49,7 +49,9 @@ func (it *Iterator) Next() (ok bool) {
 	if it.value, err = it.generation.readValue(entry); err != nil {
 		return it.stop(err)
 	}
-	it.key = bytes.Clone(entry.Key)
+	// Allocate the exact key length to avoid append's capacity rounding.
+	it.key = make([]byte, len(entry.Key))
+	copy(it.key, entry.Key)
 	return true
 }
 
