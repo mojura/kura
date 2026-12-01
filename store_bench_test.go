@@ -3,7 +3,6 @@ package kura
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -29,20 +28,24 @@ const (
 // BenchmarkStoreMillion measures writes, point reads, and ordered scans at a
 // database size of one million live keys.
 func BenchmarkStoreMillion(b *testing.B) {
+	benchmarkMillion(b, openKuraBenchmark)
+}
+
+func benchmarkMillion(b *testing.B, open benchmarkOpener) {
 	b.Run("SequentialWrite", func(sub *testing.B) {
 		sub.StopTimer()
 		var d = makeBenchmarkDataset(false)
-		d.measureWrites(sub)
+		d.measureWrites(sub, open)
 	})
 	b.Run("RandomWrite", func(sub *testing.B) {
 		sub.StopTimer()
 		var d = makeBenchmarkDataset(true)
-		d.measureWrites(sub)
+		d.measureWrites(sub, open)
 	})
 	b.Run("Read", func(sub *testing.B) {
 		sub.StopTimer()
 		var d = makeBenchmarkDataset(false)
-		d.measureReads(sub)
+		d.measureReads(sub, open)
 	})
 }
 
@@ -80,7 +83,7 @@ func (d benchmarkDataset) value(key int) (value []byte) {
 	return d.external
 }
 
-func (d benchmarkDataset) populate(b *testing.B, s *Store) {
+func (d benchmarkDataset) populate(b *testing.B, s benchmarkStore) {
 	b.Helper()
 	for start := 0; start < len(d.mutations); start += benchmarkBatchSize {
 		var end = min(start+benchmarkBatchSize, len(d.mutations))
@@ -90,23 +93,24 @@ func (d benchmarkDataset) populate(b *testing.B, s *Store) {
 	}
 }
 
-func (d benchmarkDataset) measureWrites(b *testing.B) {
+func (d benchmarkDataset) measureWrites(b *testing.B, open benchmarkOpener) {
 	var dir = filepath.Join(b.TempDir(), "store")
 	var indexBytes, logBytes int64
 	for range b.N {
-		indexBytes, logBytes = d.measureWrite(b, dir)
+		indexBytes, logBytes = d.measureWrite(b, dir, open)
 	}
 
 	const rawBytes = benchmarkKeyCount*benchmarkKeySize + benchmarkKeyCount/2*(benchmarkInlineSize+benchmarkLogSize)
 	b.ReportMetric(float64(b.N)*benchmarkKeyCount/b.Elapsed().Seconds(), "writes/s")
 	b.ReportMetric(float64(indexBytes), "index-B")
 	b.ReportMetric(float64(logBytes), "log-B")
+	b.ReportMetric(float64(indexBytes+logBytes), "total-B")
 	b.ReportMetric(rawBytes, "raw-B")
 	b.ReportMetric(100*float64(indexBytes)/rawBytes, "index/raw-%")
 }
 
-func (d benchmarkDataset) measureWrite(b *testing.B, dir string) (indexBytes, logBytes int64) {
-	s, err := NewStore(dir)
+func (d benchmarkDataset) measureWrite(b *testing.B, dir string, open benchmarkOpener) (indexBytes, logBytes int64) {
+	s, err := open(dir)
 	if err != nil {
 		b.Fatalf("open store: %v", err)
 	}
@@ -124,21 +128,15 @@ func (d benchmarkDataset) measureWrite(b *testing.B, dir string) (indexBytes, lo
 	d.populate(b, s)
 	b.StopTimer()
 
-	var generationDir = s.live.Load().generation.dir
-	index, err := os.Stat(filepath.Join(generationDir, indexFile))
-	if err != nil {
-		b.Fatalf("stat benchmark index: %v", err)
-	}
-	log, err := os.Stat(filepath.Join(generationDir, valueFile))
-	if err != nil {
-		b.Fatalf("stat benchmark value log: %v", err)
+	if indexBytes, logBytes, err = s.sizes(); err != nil {
+		b.Fatal(err)
 	}
 
-	return index.Size(), log.Size()
+	return indexBytes, logBytes
 }
 
-func (d benchmarkDataset) measureReads(b *testing.B) {
-	s, err := NewStore(b.TempDir())
+func (d benchmarkDataset) measureReads(b *testing.B, open benchmarkOpener) {
+	s, err := open(b.TempDir())
 	if err != nil {
 		b.Fatalf("open store: %v", err)
 	}
@@ -154,7 +152,7 @@ func (d benchmarkDataset) measureReads(b *testing.B) {
 	b.Run("Scan1000", func(sub *testing.B) { d.measureScans(sub, s, 1_000) })
 }
 
-func (d benchmarkDataset) measurePoints(b *testing.B, s *Store) {
+func (d benchmarkDataset) measurePoints(b *testing.B, s benchmarkStore) {
 	b.StopTimer()
 	rng := rand.New(rand.NewSource(benchmarkSeed))
 	var points = make([]int, benchmarkPointCount)
@@ -183,7 +181,7 @@ func (d benchmarkDataset) measurePoints(b *testing.B, s *Store) {
 	b.ReportMetric(float64(latencies[(len(latencies)*99+99)/100-1].Nanoseconds()), "p99-ns")
 }
 
-func (d benchmarkDataset) measureScans(b *testing.B, s *Store, width int) {
+func (d benchmarkDataset) measureScans(b *testing.B, s benchmarkStore, width int) {
 	b.StopTimer()
 	rng := rand.New(rand.NewSource(benchmarkSeed))
 	var starts [benchmarkScanCount]int
@@ -206,24 +204,17 @@ func (d benchmarkDataset) measureScans(b *testing.B, s *Store, width int) {
 	b.ReportMetric(scansPerSecond*float64(width), "keys/s")
 }
 
-func (d benchmarkDataset) scan(s *Store, start, end int) (err error) {
+func (d benchmarkDataset) scan(s benchmarkStore, start, end int) (err error) {
 	var upper [benchmarkKeySize]byte
 	binary.BigEndian.PutUint32(upper[:], uint32(end))
-	it, err := s.Scan(d.mutations[start].Key, upper[:])
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, it.Close()) }()
-
 	var key = start
-	for it.Next() {
-		if key >= end || !bytes.Equal(it.Key(), d.mutations[key].Key) || !bytes.Equal(it.Value(), d.value(key)) {
+	if err = s.scan(d.mutations[start].Key, upper[:], func(k, v []byte) error {
+		if key >= end || !bytes.Equal(k, d.mutations[key].Key) || !bytes.Equal(v, d.value(key)) {
 			return fmt.Errorf("unexpected entry at key %d", key)
 		}
 		key++
-	}
-
-	if err = it.Err(); err != nil {
+		return nil
+	}); err != nil {
 		return err
 	}
 	if key != end {

@@ -2,6 +2,8 @@ package kura
 
 import (
 	"bytes"
+	"fmt"
+	"os"
 	"slices"
 	"testing"
 )
@@ -83,4 +85,13 @@ func countCompactPages(t *testing.T, g *generation, offset uint64) (count uint64
 	}
 
 	return count
+}
+
+func benchmarkFileSize(path string) (size int64, err error) {
+	var info os.FileInfo
+	if info, err = os.Stat(path); err != nil {
+		return 0, fmt.Errorf("stat benchmark file %q: %w", path, err)
+	}
+
+	return info.Size(), nil
 }
