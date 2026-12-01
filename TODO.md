@@ -77,7 +77,9 @@ The matched M3 baseline reproduced the mixed scan gap. External record reads acc
 
 ### KURA-01 — Eliminate redundant read allocations and copies
 
-- [ ] Task complete
+- [x] Task complete
+
+Reused the owned payload for the external header checksum and sized scan key copies exactly. The matched runs saved 12 allocated bytes and half an allocation per mixed scan key and improved 100-key and 1,000-key scan throughput by 9.0% and 10.9%. [KURA-01 report](benchmarks/performance/kura-01.md)
 
 - Trace `Store.Get` → snapshot → tree lookup → value materialization and `Iterator.Next` → cursor → value materialization. Use allocation profiles and escape analysis to identify temporary objects, redundant decoding/copies and error-path work on success paths.
 - Keep immutable internal references internal; allocate owned results only at the public boundary when possible. Review inline and external values separately. Preserve key/value lifetime across iterator advancement, mutation by the caller and store close, as promised by existing behavior.
