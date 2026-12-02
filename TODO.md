@@ -101,7 +101,9 @@ Decoded leaf entries directly with shared validation. Tree-only 1,000-key scans 
 
 ### KURA-03 — Streamline external value record reads
 
-- [ ] Task complete
+- [x] Task complete
+
+Read external records up to 1 KiB with one positioned call while preserving the owned allocation size and validation. Matched 100-key and 1,000-key scan throughput rose 51.8% and 53.3%. [KURA-03 report](benchmarks/performance/kura-03.md)
 
 - Profile `generation.readValue` and `internal/valuelog` read/validation. Count system calls, copies, checksum passes, temporary headers/buffers and allocation size per record.
 - Investigate reading the required record bytes with fewer calls and allocating/materializing the owned value with fewer intermediate copies. Keep record/key matching, length bounds, checksum coverage and truncated/corrupt-record handling unchanged. Reject untrusted lengths before unbounded allocation. Preserve concurrent append/read safety and committed snapshot limits where present.

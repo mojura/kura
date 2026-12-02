@@ -1,0 +1,729 @@
+Parent 1928c1513498367a4f529308bf1efde5b88dfe9c
+Candidate cbafd0319e5b429b543fde4851bb7193dbd142b4
+
+parent micro
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura/internal/valuelog
+cpu: Apple M3
+BenchmarkLog_Read/EmptyKey65-8         	  100000	       885.0 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  100000	       665.7 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  100000	       677.5 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  100000	       689.8 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  100000	       682.0 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  100000	       672.6 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  100000	       705.6 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  100000	       692.9 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  100000	       704.5 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  100000	       725.9 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  100000	       734.9 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  100000	       732.8 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  100000	       729.6 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  100000	       732.8 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  100000	       733.5 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  100000	       795.7 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  100000	       801.2 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  100000	       803.1 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  100000	       804.4 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  100000	       797.3 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  100000	       802.2 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  100000	       964.1 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  100000	       968.3 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  100000	       967.5 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  100000	      1297 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  100000	      1353 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  100000	      1299 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  100000	      1295 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  100000	      1324 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  100000	      1299 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/LargeValue-8         	  100000	     11625 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/LargeValue-8         	  100000	     11717 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/LargeValue-8         	  100000	     11635 ns/op	   73728 B/op	       1 allocs/op
+PASS
+ok  	github.com/mojura/kura/internal/valuelog	6.467s
+
+parent scans
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     77629 ns/op	   1288183 keys/s	   31704 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     49657 ns/op	   2013806 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     42468 ns/op	   2354722 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    393731 ns/op	   2539803 keys/s	  308344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    394864 ns/op	   2532521 keys/s	  308344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    394834 ns/op	   2532710 keys/s	  308344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4186 ns/op	  23887092 keys/s	    4665 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      3811 ns/op	  26237923 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      3773 ns/op	  26505041 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     35975 ns/op	  27796879 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     35865 ns/op	  27882154 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     35484 ns/op	  28181741 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan100-8      	     512	     77442 ns/op	   1291285 keys/s	   58729 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan100-8      	     512	     75871 ns/op	   1318026 keys/s	   58344 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan100-8      	     512	     76432 ns/op	   1308360 keys/s	   58344 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan1000-8     	     512	    766040 ns/op	   1305414 keys/s	  580346 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan1000-8     	     512	    761585 ns/op	   1313050 keys/s	  580345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan1000-8     	     512	    753224 ns/op	   1327626 keys/s	  580346 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     53984 ns/op	   1852393 keys/s	   37879 B/op	     214 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     44114 ns/op	   2266849 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     42294 ns/op	   2364405 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    444952 ns/op	   2247436 keys/s	  366131 B/op	    2086 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    442284 ns/op	   2260990 keys/s	  361194 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    439310 ns/op	   2276299 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      9264 ns/op	  10794098 keys/s	   12153 B/op	     217 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      5555 ns/op	  18001231 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      5101 ns/op	  19604345 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     65811 ns/op	  15195057 keys/s	  111413 B/op	    2113 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     57878 ns/op	  17277767 keys/s	  104309 B/op	    2108 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     56115 ns/op	  17820421 keys/s	  104309 B/op	    2108 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan100-8    	     512	     88169 ns/op	   1134180 keys/s	   63930 B/op	     213 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan100-8    	     512	     80867 ns/op	   1236592 keys/s	   58440 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan100-8    	     512	     79167 ns/op	   1263146 keys/s	   58440 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan1000-8   	     512	    803999 ns/op	   1243783 keys/s	  602751 B/op	    2033 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan1000-8   	     512	    792974 ns/op	   1261075 keys/s	  580440 B/op	    2007 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan1000-8   	     512	    798965 ns/op	   1251620 keys/s	  580440 B/op	    2007 allocs/op
+PASS
+ok  	github.com/mojura/kura	19.329s
+
+parent gets
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkKuraReadPaths/Small/Mixed/GetInline-8         	   65536	       243.9 ns/op	      36 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetInline-8         	   65536	       177.0 ns/op	      32 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetInline-8         	   65536	       149.4 ns/op	      32 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetExternal-8       	   65536	       921.8 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetExternal-8       	   65536	       832.0 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetExternal-8       	   65536	       821.2 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetMiss-8           	   65536	        67.90 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetMiss-8           	   65536	        67.86 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetMiss-8           	   65536	        67.90 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetInline-8       	   65536	       200.6 ns/op	      56 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetInline-8       	   65536	       163.7 ns/op	      32 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetInline-8       	   65536	       152.7 ns/op	      32 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetExternal-8     	   65536	      1003 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetExternal-8     	   65536	      1015 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetExternal-8     	   65536	      1004 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetMiss-8         	   65536	       112.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetMiss-8         	   65536	       115.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetMiss-8         	   65536	       116.5 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/mojura/kura	5.929s
+
+parent stage
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkReadStages/ExternalValue-8         	  200000	       783.3 ns/op	     576 B/op	       1 allocs/op
+BenchmarkReadStages/ExternalValue-8         	  200000	       761.0 ns/op	     576 B/op	       1 allocs/op
+BenchmarkReadStages/ExternalValue-8         	  200000	       786.4 ns/op	     576 B/op	       1 allocs/op
+PASS
+ok  	github.com/mojura/kura	6.063s
+
+parent shuffled-reads
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkShuffledReads/Insert/Scan1000-8         	     256	   4475851 ns/op	    223421 keys/s	  357037 B/op	    2078 allocs/op
+BenchmarkShuffledReads/Insert/Scan1000-8         	     256	    535453 ns/op	   1867578 keys/s	  308440 B/op	    2007 allocs/op
+BenchmarkShuffledReads/Insert/Scan1000-8         	     256	    473709 ns/op	   2111001 keys/s	  308440 B/op	    2007 allocs/op
+BenchmarkShuffledReads/Update/Scan1000-8         	     256	   4667726 ns/op	    214237 keys/s	  375853 B/op	    2106 allocs/op
+BenchmarkShuffledReads/Update/Scan1000-8         	     256	    545959 ns/op	   1831638 keys/s	  364238 B/op	    2090 allocs/op
+BenchmarkShuffledReads/Update/Scan1000-8         	     256	    498578 ns/op	   2005704 keys/s	  364238 B/op	    2090 allocs/op
+PASS
+ok  	github.com/mojura/kura	31.044s
+
+parent pprof
+File: parent-final-profile.test
+Type: cpu
+Time: 2026-12-01 14:11:13 PST
+Duration: 6.15s, Total samples = 2650ms (43.08%)
+Active filters:
+   focus=benchmarkReadValue
+Showing nodes accounting for 660ms, 24.91% of 2650ms total
+      flat  flat%   sum%        cum   cum%
+     660ms 24.91% 24.91%      660ms 24.91%  syscall.rawsyscalln
+         0     0% 24.91%      660ms 24.91%  github.com/mojura/kura.(*generation).readValue
+         0     0% 24.91%      660ms 24.91%  github.com/mojura/kura.BenchmarkReadStages.func7
+         0     0% 24.91%      660ms 24.91%  github.com/mojura/kura.benchmarkReadValue
+         0     0% 24.91%      660ms 24.91%  github.com/mojura/kura/internal/valuelog.(*Log).Read
+         0     0% 24.91%      660ms 24.91%  internal/poll.(*FD).Pread
+         0     0% 24.91%      660ms 24.91%  internal/poll.(*FD).Pread.func1 (inline)
+         0     0% 24.91%      660ms 24.91%  internal/poll.ignoringEINTR2[go.shape.int] (inline)
+         0     0% 24.91%      660ms 24.91%  os.(*File).ReadAt
+         0     0% 24.91%      660ms 24.91%  os.(*File).pread (inline)
+         0     0% 24.91%      660ms 24.91%  syscall.Pread (inline)
+         0     0% 24.91%      660ms 24.91%  syscall.pread
+         0     0% 24.91%      660ms 24.91%  syscall.syscall6
+         0     0% 24.91%      660ms 24.91%  syscall.syscalln
+         0     0% 24.91%      660ms 24.91%  testing.(*B).launch
+         0     0% 24.91%      660ms 24.91%  testing.(*B).runN
+
+parent alloc-objects
+Total: 1526403
+ROUTINE ======================== github.com/mojura/kura/internal/valuelog.(*Log).Read in /private/tmp/kura-03.BT3X0c/parent-final/internal/valuelog/log.go
+    975383     975383 (flat, cum) 63.90% of Total
+         .          .     85:func (v *Log) Read(key []byte, ref Ref) (value []byte, err error) {
+         .          .     86:	var size = v.Size()
+         .          .     87:	var payloadSize = uint64(len(key)) + uint64(ref.Length)
+         .          .     88:	if len(key) > math.MaxUint16 || ref.Length <= InlineLimit || payloadSize > math.MaxInt || ref.Offset > size || HeaderSize+payloadSize > size-ref.Offset {
+         .          .     89:		return nil, ErrInvalidRecord
+         .          .     90:	}
+         .          .     91:
+         .          .     92:	var header [HeaderSize]byte
+         .          .     93:	if _, err = v.file.ReadAt(header[:], int64(ref.Offset)); err != nil {
+         .          .     94:		return nil, fmt.Errorf("read value header at offset %d: %w", ref.Offset, err)
+         .          .     95:	}
+         .          .     96:
+         .          .     97:	if binary.LittleEndian.Uint16(header[4:6]) != uint16(len(key)) || binary.LittleEndian.Uint32(header[6:]) != ref.Length {
+         .          .     98:		return nil, ErrInvalidRecord
+         .          .     99:	}
+         .          .    100:
+    975383     975383    101:	var payload = make([]byte, int(payloadSize))
+         .          .    102:	// Checksum the lengths in the payload buffer so the header stays on the stack.
+         .          .    103:	var lengthBytes = copy(payload, header[4:])
+         .          .    104:	var checksum = crc32.ChecksumIEEE(payload[:lengthBytes])
+         .          .    105:	if _, err = v.file.ReadAt(payload, int64(ref.Offset)+HeaderSize); err != nil {
+         .          .    106:		return nil, fmt.Errorf("read value payload at offset %d: %w", ref.Offset, err)
+
+parent alloc-space
+Total: 1.34GB
+ROUTINE ======================== github.com/mojura/kura/internal/valuelog.(*Log).Read in /private/tmp/kura-03.BT3X0c/parent-final/internal/valuelog/log.go
+  535.79MB   535.79MB (flat, cum) 39.16% of Total
+         .          .     85:func (v *Log) Read(key []byte, ref Ref) (value []byte, err error) {
+         .          .     86:	var size = v.Size()
+         .          .     87:	var payloadSize = uint64(len(key)) + uint64(ref.Length)
+         .          .     88:	if len(key) > math.MaxUint16 || ref.Length <= InlineLimit || payloadSize > math.MaxInt || ref.Offset > size || HeaderSize+payloadSize > size-ref.Offset {
+         .          .     89:		return nil, ErrInvalidRecord
+         .          .     90:	}
+         .          .     91:
+         .          .     92:	var header [HeaderSize]byte
+         .          .     93:	if _, err = v.file.ReadAt(header[:], int64(ref.Offset)); err != nil {
+         .          .     94:		return nil, fmt.Errorf("read value header at offset %d: %w", ref.Offset, err)
+         .          .     95:	}
+         .          .     96:
+         .          .     97:	if binary.LittleEndian.Uint16(header[4:6]) != uint16(len(key)) || binary.LittleEndian.Uint32(header[6:]) != ref.Length {
+         .          .     98:		return nil, ErrInvalidRecord
+         .          .     99:	}
+         .          .    100:
+  535.79MB   535.79MB    101:	var payload = make([]byte, int(payloadSize))
+         .          .    102:	// Checksum the lengths in the payload buffer so the header stays on the stack.
+         .          .    103:	var lengthBytes = copy(payload, header[4:])
+         .          .    104:	var checksum = crc32.ChecksumIEEE(payload[:lengthBytes])
+         .          .    105:	if _, err = v.file.ReadAt(payload, int64(ref.Offset)+HeaderSize); err != nil {
+         .          .    106:		return nil, fmt.Errorf("read value payload at offset %d: %w", ref.Offset, err)
+
+parent stack-probe
+=== RUN   TestReadStackFootprint
+    stack_probe_test.go:52: readers=2048 stack-inuse-B=4882432/9175040/9142272 heap-alloc-B=1509168/2705416/2689752
+--- PASS: TestReadStackFootprint (0.06s)
+=== RUN   TestReadStackFootprint
+    stack_probe_test.go:52: readers=2048 stack-inuse-B=4849664/9142272/9109504 heap-alloc-B=1675816/2867968/2856400
+--- PASS: TestReadStackFootprint (0.05s)
+=== RUN   TestReadStackFootprint
+    stack_probe_test.go:52: readers=2048 stack-inuse-B=4915200/9076736/9076736 heap-alloc-B=1694728/2882672/2875200
+--- PASS: TestReadStackFootprint (0.05s)
+PASS
+ok  	github.com/mojura/kura	0.425s
+
+candidate micro
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura/internal/valuelog
+cpu: Apple M3
+BenchmarkLog_Read/EmptyKey65-8         	  100000	       627.5 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  100000	       407.7 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  100000	       382.5 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  100000	       382.6 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  100000	       394.1 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  100000	       394.7 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  100000	       405.7 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  100000	       412.8 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  100000	       420.1 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  100000	       457.5 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  100000	       453.5 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  100000	       451.1 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  100000	       451.3 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  100000	       474.8 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  100000	       463.6 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  100000	       542.3 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  100000	       542.6 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  100000	       571.9 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  100000	       828.1 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  100000	       826.7 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  100000	       835.2 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  100000	       999.9 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  100000	       990.3 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  100000	       983.3 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  100000	      1309 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  100000	      1310 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  100000	      1308 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  100000	      1301 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  100000	      1316 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  100000	      1316 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/LargeValue-8         	  100000	     11711 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/LargeValue-8         	  100000	     11664 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/LargeValue-8         	  100000	     11728 ns/op	   73728 B/op	       1 allocs/op
+PASS
+ok  	github.com/mojura/kura/internal/valuelog	6.049s
+
+candidate scans
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     57621 ns/op	   1735473 keys/s	   31704 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     36681 ns/op	   2726184 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan100-8         	     512	     30930 ns/op	   3233131 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    254737 ns/op	   3925616 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    252831 ns/op	   3955215 keys/s	  308344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/Scan1000-8        	     512	    255444 ns/op	   3914751 keys/s	  308344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      4138 ns/op	  24169002 keys/s	    4665 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      3944 ns/op	  25352283 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan100-8        	     512	      3959 ns/op	  25261085 keys/s	    3944 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     36384 ns/op	  27484830 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     35612 ns/op	  28080375 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/Inline/Scan1000-8       	     512	     36264 ns/op	  27575371 keys/s	   36344 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan100-8      	     512	     48837 ns/op	   2047642 keys/s	   58730 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan100-8      	     512	     46396 ns/op	   2155351 keys/s	   58344 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan100-8      	     512	     47108 ns/op	   2122782 keys/s	   58344 B/op	     206 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan1000-8     	     512	    510958 ns/op	   1957106 keys/s	  580347 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan1000-8     	     512	    470285 ns/op	   2126369 keys/s	  580346 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Small/External/Scan1000-8     	     512	    467735 ns/op	   2137963 keys/s	  580346 B/op	    2006 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     37697 ns/op	   2652718 keys/s	   37879 B/op	     214 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     28973 ns/op	   3451501 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan100-8       	     512	     27505 ns/op	   3635729 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    293357 ns/op	   3408816 keys/s	  366141 B/op	    2086 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    281590 ns/op	   3551262 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/Scan1000-8      	     512	    282630 ns/op	   3538190 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      9271 ns/op	  10785855 keys/s	   12153 B/op	     217 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      6069 ns/op	  16476267 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan100-8      	     512	      5280 ns/op	  18940459 keys/s	    4232 B/op	     208 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     66723 ns/op	  14987340 keys/s	  111413 B/op	    2113 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     55920 ns/op	  17882532 keys/s	  104309 B/op	    2108 allocs/op
+BenchmarkKuraReadPaths/Million/Inline/Scan1000-8     	     512	     57809 ns/op	  17298295 keys/s	  104309 B/op	    2108 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan100-8    	     512	     57621 ns/op	   1735488 keys/s	   63930 B/op	     213 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan100-8    	     512	     49802 ns/op	   2007942 keys/s	   58440 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan100-8    	     512	     49486 ns/op	   2020780 keys/s	   58440 B/op	     207 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan1000-8   	     512	    494812 ns/op	   2020971 keys/s	  602750 B/op	    2033 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan1000-8   	     512	    485517 ns/op	   2059659 keys/s	  580440 B/op	    2007 allocs/op
+BenchmarkKuraReadPaths/Million/External/Scan1000-8   	     512	    491191 ns/op	   2035870 keys/s	  580440 B/op	    2007 allocs/op
+PASS
+ok  	github.com/mojura/kura	17.811s
+
+candidate gets
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkKuraReadPaths/Small/Mixed/GetInline-8         	   65536	       172.6 ns/op	      36 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetInline-8         	   65536	       148.6 ns/op	      32 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetInline-8         	   65536	       135.8 ns/op	      32 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetExternal-8       	   65536	       615.7 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetExternal-8       	   65536	       564.0 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetExternal-8       	   65536	       559.0 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetMiss-8           	   65536	        67.39 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetMiss-8           	   65536	        66.74 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKuraReadPaths/Small/Mixed/GetMiss-8           	   65536	        67.75 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetInline-8       	   65536	       193.6 ns/op	      56 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetInline-8       	   65536	       174.3 ns/op	      32 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetInline-8       	   65536	       152.2 ns/op	      32 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetExternal-8     	   65536	       638.5 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetExternal-8     	   65536	       626.7 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetExternal-8     	   65536	       635.4 ns/op	     576 B/op	       1 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetMiss-8         	   65536	       115.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetMiss-8         	   65536	       108.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKuraReadPaths/Million/Mixed/GetMiss-8         	   65536	       109.7 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/mojura/kura	5.761s
+
+candidate stage
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkReadStages/ExternalValue-8         	  200000	       491.6 ns/op	     576 B/op	       1 allocs/op
+BenchmarkReadStages/ExternalValue-8         	  200000	       455.9 ns/op	     576 B/op	       1 allocs/op
+BenchmarkReadStages/ExternalValue-8         	  200000	       462.2 ns/op	     576 B/op	       1 allocs/op
+PASS
+ok  	github.com/mojura/kura	5.674s
+
+candidate shuffled-reads
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkShuffledReads/Insert/Scan1000-8         	     256	    342759 ns/op	   2917505 keys/s	  357037 B/op	    2078 allocs/op
+BenchmarkShuffledReads/Insert/Scan1000-8         	     256	    326673 ns/op	   3061168 keys/s	  308440 B/op	    2007 allocs/op
+BenchmarkShuffledReads/Insert/Scan1000-8         	     256	    328161 ns/op	   3047285 keys/s	  308440 B/op	    2007 allocs/op
+BenchmarkShuffledReads/Update/Scan1000-8         	     256	   4260686 ns/op	    234704 keys/s	  375853 B/op	    2106 allocs/op
+BenchmarkShuffledReads/Update/Scan1000-8         	     256	    423736 ns/op	   2359963 keys/s	  364238 B/op	    2090 allocs/op
+BenchmarkShuffledReads/Update/Scan1000-8         	     256	    348766 ns/op	   2867254 keys/s	  364238 B/op	    2090 allocs/op
+PASS
+ok  	github.com/mojura/kura	29.583s
+
+candidate pprof
+File: candidate-final-profile.test
+Type: cpu
+Time: 2026-12-01 14:10:28 PST
+Duration: 5.88s, Total samples = 2370ms (40.28%)
+Active filters:
+   focus=benchmarkReadValue
+Showing nodes accounting for 370ms, 15.61% of 2370ms total
+      flat  flat%   sum%        cum   cum%
+     370ms 15.61% 15.61%      370ms 15.61%  syscall.rawsyscalln
+         0     0% 15.61%      370ms 15.61%  github.com/mojura/kura.(*generation).readValue
+         0     0% 15.61%      370ms 15.61%  github.com/mojura/kura.BenchmarkReadStages.func7
+         0     0% 15.61%      370ms 15.61%  github.com/mojura/kura.benchmarkReadValue
+         0     0% 15.61%      370ms 15.61%  github.com/mojura/kura/internal/valuelog.(*Log).Read
+         0     0% 15.61%      370ms 15.61%  github.com/mojura/kura/internal/valuelog.(*Log).readRecord
+         0     0% 15.61%      370ms 15.61%  github.com/mojura/kura/internal/valuelog.(*Log).readSmallRecord
+         0     0% 15.61%      370ms 15.61%  internal/poll.(*FD).Pread
+         0     0% 15.61%      370ms 15.61%  internal/poll.(*FD).Pread.func1 (inline)
+         0     0% 15.61%      370ms 15.61%  internal/poll.ignoringEINTR2[go.shape.int] (inline)
+         0     0% 15.61%      370ms 15.61%  os.(*File).ReadAt
+         0     0% 15.61%      370ms 15.61%  os.(*File).pread (inline)
+         0     0% 15.61%      370ms 15.61%  syscall.Pread (inline)
+         0     0% 15.61%      370ms 15.61%  syscall.pread
+         0     0% 15.61%      370ms 15.61%  syscall.syscall6
+         0     0% 15.61%      370ms 15.61%  syscall.syscalln
+         0     0% 15.61%      370ms 15.61%  testing.(*B).launch
+         0     0% 15.61%      370ms 15.61%  testing.(*B).runN
+
+candidate alloc-objects
+Total: 1565144
+ROUTINE ======================== github.com/mojura/kura/internal/valuelog.(*Log).Read in /private/tmp/kura-03.BT3X0c/candidate-final/internal/valuelog/log.go
+         0    1027294 (flat, cum) 65.64% of Total
+         .          .     87:func (v *Log) Read(key []byte, ref Ref) (value []byte, err error) {
+         .          .     88:	var size = v.Size()
+         .          .     89:	var payloadSize = uint64(len(key)) + uint64(ref.Length)
+         .          .     90:	if len(key) > math.MaxUint16 || ref.Length <= InlineLimit || payloadSize > math.MaxInt || ref.Offset > size || HeaderSize+payloadSize > size-ref.Offset {
+         .          .     91:		return nil, ErrInvalidRecord
+         .          .     92:	}
+         .          .     93:
+         .          .     94:	if HeaderSize+payloadSize <= maxSingleReadSize {
+         .    1027294     95:		return v.readSmallRecord(key, ref, int(payloadSize))
+         .          .     96:	}
+         .          .     97:
+         .          .     98:	var header [HeaderSize]byte
+         .          .     99:	return v.readRecord(key, ref, int(payloadSize), header[:])
+         .          .    100:}
+ROUTINE ======================== github.com/mojura/kura/internal/valuelog.(*Log).readRecord in /private/tmp/kura-03.BT3X0c/candidate-final/internal/valuelog/log.go
+   1027294    1027294 (flat, cum) 65.64% of Total
+         .          .    109:func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte) (value []byte, err error) {
+         .          .    110:	var n int
+         .          .    111:	n, err = v.file.ReadAt(scratch, int64(ref.Offset))
+         .          .    112:	if n < HeaderSize {
+         .          .    113:		return nil, fmt.Errorf("read value header at offset %d: %w", ref.Offset, err)
+         .          .    114:	}
+         .          .    115:
+         .          .    116:	var header = scratch[:HeaderSize]
+         .          .    117:	if binary.LittleEndian.Uint16(header[4:6]) != uint16(len(key)) || binary.LittleEndian.Uint32(header[6:]) != ref.Length {
+         .          .    118:		return nil, ErrInvalidRecord
+         .          .    119:	}
+         .          .    120:
+   1027294    1027294    121:	var payload = make([]byte, payloadSize)
+         .          .    122:	// Checksum the lengths in the payload buffer so scratch stays on the stack.
+         .          .    123:	var lengthBytes = copy(payload, header[4:])
+         .          .    124:	var checksum = crc32.ChecksumIEEE(payload[:lengthBytes])
+         .          .    125:	switch len(scratch) {
+         .          .    126:	case HeaderSize:
+
+candidate alloc-space
+Total: 1.37GB
+ROUTINE ======================== github.com/mojura/kura/internal/valuelog.(*Log).Read in /private/tmp/kura-03.BT3X0c/candidate-final/internal/valuelog/log.go
+         0   564.31MB (flat, cum) 40.35% of Total
+         .          .     87:func (v *Log) Read(key []byte, ref Ref) (value []byte, err error) {
+         .          .     88:	var size = v.Size()
+         .          .     89:	var payloadSize = uint64(len(key)) + uint64(ref.Length)
+         .          .     90:	if len(key) > math.MaxUint16 || ref.Length <= InlineLimit || payloadSize > math.MaxInt || ref.Offset > size || HeaderSize+payloadSize > size-ref.Offset {
+         .          .     91:		return nil, ErrInvalidRecord
+         .          .     92:	}
+         .          .     93:
+         .          .     94:	if HeaderSize+payloadSize <= maxSingleReadSize {
+         .   564.31MB     95:		return v.readSmallRecord(key, ref, int(payloadSize))
+         .          .     96:	}
+         .          .     97:
+         .          .     98:	var header [HeaderSize]byte
+         .          .     99:	return v.readRecord(key, ref, int(payloadSize), header[:])
+         .          .    100:}
+ROUTINE ======================== github.com/mojura/kura/internal/valuelog.(*Log).readRecord in /private/tmp/kura-03.BT3X0c/candidate-final/internal/valuelog/log.go
+  564.31MB   564.31MB (flat, cum) 40.35% of Total
+         .          .    109:func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte) (value []byte, err error) {
+         .          .    110:	var n int
+         .          .    111:	n, err = v.file.ReadAt(scratch, int64(ref.Offset))
+         .          .    112:	if n < HeaderSize {
+         .          .    113:		return nil, fmt.Errorf("read value header at offset %d: %w", ref.Offset, err)
+         .          .    114:	}
+         .          .    115:
+         .          .    116:	var header = scratch[:HeaderSize]
+         .          .    117:	if binary.LittleEndian.Uint16(header[4:6]) != uint16(len(key)) || binary.LittleEndian.Uint32(header[6:]) != ref.Length {
+         .          .    118:		return nil, ErrInvalidRecord
+         .          .    119:	}
+         .          .    120:
+  564.31MB   564.31MB    121:	var payload = make([]byte, payloadSize)
+         .          .    122:	// Checksum the lengths in the payload buffer so scratch stays on the stack.
+         .          .    123:	var lengthBytes = copy(payload, header[4:])
+         .          .    124:	var checksum = crc32.ChecksumIEEE(payload[:lengthBytes])
+         .          .    125:	switch len(scratch) {
+         .          .    126:	case HeaderSize:
+
+candidate stack-probe
+=== RUN   TestReadStackFootprint
+    stack_probe_test.go:52: readers=2048 stack-inuse-B=4849664/8945664/8945664 heap-alloc-B=1509168/2705304/2689640
+--- PASS: TestReadStackFootprint (0.05s)
+=== RUN   TestReadStackFootprint
+    stack_probe_test.go:52: readers=2048 stack-inuse-B=4882432/9011200/9011200 heap-alloc-B=1681400/2877648/2861984
+--- PASS: TestReadStackFootprint (0.04s)
+=== RUN   TestReadStackFootprint
+    stack_probe_test.go:52: readers=2048 stack-inuse-B=4882432/9043968/9043968 heap-alloc-B=1701760/2893800/2882248
+--- PASS: TestReadStackFootprint (0.04s)
+PASS
+ok  	github.com/mojura/kura	0.408s
+
+Interleaved fallback control
+Run 1 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura/internal/valuelog
+cpu: Apple M3
+BenchmarkLog_Read/Record1024-8         	  200000	       668.6 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       808.7 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       979.0 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1321 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1313 ns/op	    4096 B/op	       1 allocs/op
+PASS
+Run 2 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura/internal/valuelog
+cpu: Apple M3
+BenchmarkLog_Read/Record1024-8         	  200000	       935.8 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       801.7 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	      1005 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1303 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1321 ns/op	    4096 B/op	       1 allocs/op
+PASS
+Run 3 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura/internal/valuelog
+cpu: Apple M3
+BenchmarkLog_Read/Record1024-8         	  200000	       802.1 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       806.6 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       970.9 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1295 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1302 ns/op	    4096 B/op	       1 allocs/op
+PASS
+Run 4 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura/internal/valuelog
+cpu: Apple M3
+BenchmarkLog_Read/Record1024-8         	  200000	       532.7 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       800.1 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       973.6 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1334 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1301 ns/op	    4096 B/op	       1 allocs/op
+PASS
+Run 5 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura/internal/valuelog
+cpu: Apple M3
+BenchmarkLog_Read/Record1024-8         	  200000	       535.1 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       805.6 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       965.8 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1297 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1298 ns/op	    4096 B/op	       1 allocs/op
+PASS
+Run 6 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura/internal/valuelog
+cpu: Apple M3
+BenchmarkLog_Read/Record1024-8         	  200000	       804.5 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       802.1 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       968.7 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1325 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1309 ns/op	    4096 B/op	       1 allocs/op
+PASS
+
+Exploratory parent
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       793.5 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       652.2 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       675.9 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       722.6 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       710.8 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       908.4 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       801.3 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       969.4 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1426 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1302 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11657 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       694.2 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       694.1 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       727.6 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       740.7 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       751.3 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       814.3 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       807.2 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       973.8 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1325 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1304 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11598 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       699.9 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       701.2 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       721.5 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       745.3 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       748.0 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       819.9 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       813.4 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       976.5 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1331 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1316 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11771 ns/op	   73728 B/op	       1 allocs/op
+
+Exploratory heap-4k
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       477.6 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       350.0 ns/op	      96 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       377.9 ns/op	     288 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       419.3 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       424.8 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       521.7 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       541.3 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       685.8 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1006 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1311 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     12044 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       370.6 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       367.7 ns/op	      96 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       389.4 ns/op	     288 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       425.3 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       447.1 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       519.3 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       511.3 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       715.8 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1007 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1302 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11673 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       362.9 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       364.6 ns/op	      96 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       386.7 ns/op	     288 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       420.5 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       419.2 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       499.7 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       504.4 ns/op	    1152 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       682.7 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	       997.2 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1296 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11627 ns/op	   73728 B/op	       1 allocs/op
+
+Exploratory stack-1k
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       504.6 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       368.9 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       421.4 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       443.5 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       433.9 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       516.8 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       801.7 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       967.0 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1298 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1310 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11619 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       385.5 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       390.8 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       409.1 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       459.6 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       447.5 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       524.9 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       811.6 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       976.4 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1305 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1300 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11804 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       386.9 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       385.1 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       426.9 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       449.4 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       444.2 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       527.0 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       815.0 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       986.1 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1304 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1303 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11709 ns/op	   73728 B/op	       1 allocs/op
+
+Exploratory stack-2k
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       518.1 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       386.5 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       411.4 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       442.5 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       462.2 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       533.9 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       534.8 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       718.8 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1290 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1292 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11658 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       406.2 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       403.8 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       412.7 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       455.3 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       450.0 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       536.1 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       539.2 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       728.2 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1308 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1305 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11677 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       401.6 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       402.0 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       421.6 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       456.3 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       456.0 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       537.7 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       553.4 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       729.3 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1306 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1363 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11638 ns/op	   73728 B/op	       1 allocs/op
+
+Exploratory stack-4k
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       563.0 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       432.0 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       449.7 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       490.0 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       486.6 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       579.0 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       600.2 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       773.6 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1098 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1305 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11640 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       442.9 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       435.0 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       457.3 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       493.0 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       486.1 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       575.1 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       578.3 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       772.8 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1103 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1330 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11677 ns/op	   73728 B/op	       1 allocs/op
+BenchmarkLog_Read/EmptyKey65-8         	  200000	       453.2 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/SmallSizeClass-8     	  200000	       451.2 ns/op	      80 B/op	       1 allocs/op
+BenchmarkLog_Read/MediumSizeClass-8    	  200000	       464.7 ns/op	     256 B/op	       1 allocs/op
+BenchmarkLog_Read/Value512-8           	  200000	       494.5 ns/op	     576 B/op	       1 allocs/op
+BenchmarkLog_Read/Payload512-8         	  200000	       495.5 ns/op	     512 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1024-8         	  200000	       582.2 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/Record1025-8         	  200000	       588.3 ns/op	    1024 B/op	       1 allocs/op
+BenchmarkLog_Read/LongKey-8            	  200000	       773.1 ns/op	    2048 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4096-8         	  200000	      1094 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Record4097-8         	  200000	      1324 ns/op	    4096 B/op	       1 allocs/op
+BenchmarkLog_Read/Value65536-8         	  200000	     11641 ns/op	   73728 B/op	       1 allocs/op
