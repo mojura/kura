@@ -1,0 +1,102 @@
+Run 1 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkBoltMillion/SequentialWrite-8         	       1	3582144834 ns/op	 588759040 index-B	       213.3 index/raw-%	         0 log-B	 276000000 raw-B	 588759040 total-B	    279162 writes/s	525417392 B/op	 4248770 allocs/op
+BenchmarkBoltMillion/RandomWrite-8             	       1	19362223042 ns/op	 496877568 index-B	       180.0 index/raw-%	         0 log-B	 276000000 raw-B	 496877568 total-B	     51647 writes/s	7548311048 B/op	 8344257 allocs/op
+BenchmarkBoltMillion/Read/Point-8              	       1	 114850042 ns/op	      1334 p50-ns	      4000 p99-ns	55485264 B/op	  655361 allocs/op
+BenchmarkBoltMillion/Read/Scan100-8            	       1	   2217124 ns/op	  11546490 keys/s	    115465 scans/s	 7344128 B/op	   54272 allocs/op
+BenchmarkBoltMillion/Read/Scan1000-8           	       1	  21157333 ns/op	  12099824 keys/s	     12100 scans/s	71856256 B/op	  515073 allocs/op
+BenchmarkStoreMillion/SequentialWrite-8        	       1	5268843417 ns/op	  74305536 index-B	        26.92 index/raw-%	 263000000 log-B	 276000000 raw-B	 337305536 total-B	    189795 writes/s	816401448 B/op	  520836 allocs/op
+BenchmarkStoreMillion/RandomWrite-8            	       1	11189907084 ns/op	2705629184 index-B	       980.3 index/raw-%	 263000000 log-B	 276000000 raw-B	2968629184 total-B	     89366 writes/s	25384260944 B/op	 4957976 allocs/op
+BenchmarkStoreMillion/Read/Point-8             	       1	 137467375 ns/op	      1791 p50-ns	      4583 p99-ns	236517408 B/op	  346474 allocs/op
+BenchmarkStoreMillion/Read/Scan100-8           	       1	   7427584 ns/op	   3446612 keys/s	     34466 scans/s	10299712 B/op	   56019 allocs/op
+BenchmarkStoreMillion/Read/Scan1000-8          	       1	  72461125 ns/op	   3532929 keys/s	      3533 scans/s	94204648 B/op	  533807 allocs/op
+PASS
+Peak child RSS in bytes: 811433984
+Run 2 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkBoltMillion/SequentialWrite-8         	       1	3552918334 ns/op	 588759040 index-B	       213.3 index/raw-%	         0 log-B	 276000000 raw-B	 588759040 total-B	    281459 writes/s	525369160 B/op	 4248712 allocs/op
+BenchmarkBoltMillion/RandomWrite-8             	       1	19375771709 ns/op	 496877568 index-B	       180.0 index/raw-%	         0 log-B	 276000000 raw-B	 496877568 total-B	     51611 writes/s	7548310664 B/op	 8344237 allocs/op
+BenchmarkBoltMillion/Read/Point-8              	       1	 104377000 ns/op	      1333 p50-ns	      2791 p99-ns	55485264 B/op	  655361 allocs/op
+BenchmarkBoltMillion/Read/Scan100-8            	       1	   2304792 ns/op	  11107293 keys/s	    111073 scans/s	 7344128 B/op	   54272 allocs/op
+BenchmarkBoltMillion/Read/Scan1000-8           	       1	  19918625 ns/op	  12852293 keys/s	     12852 scans/s	71856256 B/op	  515073 allocs/op
+BenchmarkStoreMillion/SequentialWrite-8        	       1	5173902250 ns/op	  74305536 index-B	        26.92 index/raw-%	 263000000 log-B	 276000000 raw-B	 337305536 total-B	    193278 writes/s	816400968 B/op	  520830 allocs/op
+BenchmarkStoreMillion/RandomWrite-8            	       1	10806887375 ns/op	2705629184 index-B	       980.3 index/raw-%	 263000000 log-B	 276000000 raw-B	2968629184 total-B	     92534 writes/s	25384259280 B/op	 4957962 allocs/op
+BenchmarkStoreMillion/Read/Point-8             	       1	 143750376 ns/op	      1875 p50-ns	      5125 p99-ns	236517408 B/op	  346474 allocs/op
+BenchmarkStoreMillion/Read/Scan100-8           	       1	   7420918 ns/op	   3449708 keys/s	     34497 scans/s	10299712 B/op	   56019 allocs/op
+BenchmarkStoreMillion/Read/Scan1000-8          	       1	  72953500 ns/op	   3509085 keys/s	      3509 scans/s	94204648 B/op	  533807 allocs/op
+PASS
+Peak child RSS in bytes: 811745280
+Run 3 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkBoltMillion/SequentialWrite-8         	       1	3539840042 ns/op	 588759040 index-B	       213.3 index/raw-%	         0 log-B	 276000000 raw-B	 588759040 total-B	    282499 writes/s	525412104 B/op	 4248775 allocs/op
+BenchmarkBoltMillion/RandomWrite-8             	       1	19443839708 ns/op	 496877568 index-B	       180.0 index/raw-%	         0 log-B	 276000000 raw-B	 496877568 total-B	     51430 writes/s	7547115200 B/op	 8344054 allocs/op
+BenchmarkBoltMillion/Read/Point-8              	       1	 116088042 ns/op	      1416 p50-ns	      3958 p99-ns	55485264 B/op	  655361 allocs/op
+BenchmarkBoltMillion/Read/Scan100-8            	       1	   2178334 ns/op	  11752100 keys/s	    117521 scans/s	 7344128 B/op	   54272 allocs/op
+BenchmarkBoltMillion/Read/Scan1000-8           	       1	  22686875 ns/op	  11284057 keys/s	     11284 scans/s	71856144 B/op	  515072 allocs/op
+BenchmarkStoreMillion/SequentialWrite-8        	       1	5073932750 ns/op	  74305536 index-B	        26.92 index/raw-%	 263000000 log-B	 276000000 raw-B	 337305536 total-B	    197086 writes/s	816400424 B/op	  520826 allocs/op
+BenchmarkStoreMillion/RandomWrite-8            	       1	10815089125 ns/op	2705629184 index-B	       980.3 index/raw-%	 263000000 log-B	 276000000 raw-B	2968629184 total-B	     92463 writes/s	25384255528 B/op	 4957969 allocs/op
+BenchmarkStoreMillion/Read/Point-8             	       1	 137301500 ns/op	      1792 p50-ns	      4417 p99-ns	236517408 B/op	  346474 allocs/op
+BenchmarkStoreMillion/Read/Scan100-8           	       1	   7466583 ns/op	   3428610 keys/s	     34286 scans/s	10299712 B/op	   56019 allocs/op
+BenchmarkStoreMillion/Read/Scan1000-8          	       1	  73233959 ns/op	   3495646 keys/s	      3496 scans/s	94204648 B/op	  533807 allocs/op
+PASS
+Peak child RSS in bytes: 811974656
+Run 4 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkBoltMillion/SequentialWrite-8         	       1	3502146625 ns/op	 588759040 index-B	       213.3 index/raw-%	         0 log-B	 276000000 raw-B	 588759040 total-B	    285539 writes/s	525421840 B/op	 4248741 allocs/op
+BenchmarkBoltMillion/RandomWrite-8             	       1	19519890000 ns/op	 496877568 index-B	       180.0 index/raw-%	         0 log-B	 276000000 raw-B	 496877568 total-B	     51230 writes/s	7548381288 B/op	 8344257 allocs/op
+BenchmarkBoltMillion/Read/Point-8              	       1	 111480667 ns/op	      1375 p50-ns	      3292 p99-ns	55485264 B/op	  655361 allocs/op
+BenchmarkBoltMillion/Read/Scan100-8            	       1	   2228832 ns/op	  11485837 keys/s	    114858 scans/s	 7344128 B/op	   54272 allocs/op
+BenchmarkBoltMillion/Read/Scan1000-8           	       1	  19636584 ns/op	  13036891 keys/s	     13037 scans/s	71856144 B/op	  515072 allocs/op
+BenchmarkStoreMillion/SequentialWrite-8        	       1	5094084250 ns/op	  74305536 index-B	        26.92 index/raw-%	 263000000 log-B	 276000000 raw-B	 337305536 total-B	    196306 writes/s	816400680 B/op	  520830 allocs/op
+BenchmarkStoreMillion/RandomWrite-8            	       1	10802092833 ns/op	2705629184 index-B	       980.3 index/raw-%	 263000000 log-B	 276000000 raw-B	2968629184 total-B	     92575 writes/s	25384255272 B/op	 4957966 allocs/op
+BenchmarkStoreMillion/Read/Point-8             	       1	 138396793 ns/op	      1792 p50-ns	      4542 p99-ns	236517408 B/op	  346474 allocs/op
+BenchmarkStoreMillion/Read/Scan100-8           	       1	   7556167 ns/op	   3387961 keys/s	     33880 scans/s	10299712 B/op	   56019 allocs/op
+BenchmarkStoreMillion/Read/Scan1000-8          	       1	  74047708 ns/op	   3457231 keys/s	      3457 scans/s	94204648 B/op	  533807 allocs/op
+PASS
+Peak child RSS in bytes: 813875200
+Run 5 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkBoltMillion/SequentialWrite-8         	       1	3526703250 ns/op	 588759040 index-B	       213.3 index/raw-%	         0 log-B	 276000000 raw-B	 588759040 total-B	    283551 writes/s	525361136 B/op	 4248706 allocs/op
+BenchmarkBoltMillion/RandomWrite-8             	       1	19361996834 ns/op	 496877568 index-B	       180.0 index/raw-%	         0 log-B	 276000000 raw-B	 496877568 total-B	     51648 writes/s	7547674592 B/op	 8344172 allocs/op
+BenchmarkBoltMillion/Read/Point-8              	       1	 102004667 ns/op	      1292 p50-ns	      2625 p99-ns	55485264 B/op	  655361 allocs/op
+BenchmarkBoltMillion/Read/Scan100-8            	       1	   2125875 ns/op	  12042100 keys/s	    120421 scans/s	 7344128 B/op	   54272 allocs/op
+BenchmarkBoltMillion/Read/Scan1000-8           	       1	  21698499 ns/op	  11798051 keys/s	     11798 scans/s	71856144 B/op	  515072 allocs/op
+BenchmarkStoreMillion/SequentialWrite-8        	       1	5108024333 ns/op	  74305536 index-B	        26.92 index/raw-%	 263000000 log-B	 276000000 raw-B	 337305536 total-B	    195770 writes/s	816401352 B/op	  520836 allocs/op
+BenchmarkStoreMillion/RandomWrite-8            	       1	10786971166 ns/op	2705629184 index-B	       980.3 index/raw-%	 263000000 log-B	 276000000 raw-B	2968629184 total-B	     92704 writes/s	25384257960 B/op	 4957990 allocs/op
+BenchmarkStoreMillion/Read/Point-8             	       1	 137819375 ns/op	      1792 p50-ns	      4625 p99-ns	236517408 B/op	  346474 allocs/op
+BenchmarkStoreMillion/Read/Scan100-8           	       1	   7580125 ns/op	   3377253 keys/s	     33773 scans/s	10299712 B/op	   56019 allocs/op
+BenchmarkStoreMillion/Read/Scan1000-8          	       1	  74096375 ns/op	   3454960 keys/s	      3455 scans/s	94204648 B/op	  533807 allocs/op
+PASS
+Peak child RSS in bytes: 812695552
+Run 6 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkBoltMillion/SequentialWrite-8         	       1	3568908541 ns/op	 588759040 index-B	       213.3 index/raw-%	         0 log-B	 276000000 raw-B	 588759040 total-B	    280198 writes/s	525443080 B/op	 4248755 allocs/op
+BenchmarkBoltMillion/RandomWrite-8             	       1	19427967417 ns/op	 496877568 index-B	       180.0 index/raw-%	         0 log-B	 276000000 raw-B	 496877568 total-B	     51472 writes/s	7548150496 B/op	 8344210 allocs/op
+BenchmarkBoltMillion/Read/Point-8              	       1	 115560167 ns/op	      1375 p50-ns	      3917 p99-ns	55485264 B/op	  655361 allocs/op
+BenchmarkBoltMillion/Read/Scan100-8            	       1	   2226875 ns/op	  11495930 keys/s	    114959 scans/s	 7344128 B/op	   54272 allocs/op
+BenchmarkBoltMillion/Read/Scan1000-8           	       1	  22534042 ns/op	  11360589 keys/s	     11361 scans/s	71856144 B/op	  515072 allocs/op
+BenchmarkStoreMillion/SequentialWrite-8        	       1	5049083500 ns/op	  74305536 index-B	        26.92 index/raw-%	 263000000 log-B	 276000000 raw-B	 337305536 total-B	    198056 writes/s	816402648 B/op	  520845 allocs/op
+BenchmarkStoreMillion/RandomWrite-8            	       1	10887654041 ns/op	2705629184 index-B	       980.3 index/raw-%	 263000000 log-B	 276000000 raw-B	2968629184 total-B	     91847 writes/s	25384252296 B/op	 4957941 allocs/op
+BenchmarkStoreMillion/Read/Point-8             	       1	 141942500 ns/op	      1834 p50-ns	      4792 p99-ns	236517408 B/op	  346474 allocs/op
+BenchmarkStoreMillion/Read/Scan100-8           	       1	   7462042 ns/op	   3430696 keys/s	     34307 scans/s	10299712 B/op	   56019 allocs/op
+BenchmarkStoreMillion/Read/Scan1000-8          	       1	  73634708 ns/op	   3476621 keys/s	      3477 scans/s	94204664 B/op	  533807 allocs/op
+PASS
+Peak child RSS in bytes: 812941312

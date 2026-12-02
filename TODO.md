@@ -165,7 +165,9 @@ Start only after the read gate passes. Preserve read gains and shuffled throughp
 
 ### KURA-08 — Attribute sequential write costs
 
-- [ ] Task complete
+- [x] Task complete
+
+Three syncs dominate elapsed time for ordered durable batches. External record serialization and append dominate sampled write CPU and allocation counts. The report also quantifies editor work, buffer growth, assembly, and the batching window. [KURA-08 report](benchmarks/performance/kura-08.md)
 
 - Refresh the durable-write baseline at the end of Phase 1. Split time/allocations across request ownership, queue wait, batch assembly, tree editor traversal/mutation, page encoding, external log append, index write, sync and acknowledgement.
 - Measure sequential/shuffled writes, ordered and mixed batches, individual writes, batch sizes through 4,096, updates/deletes, and concurrent requests. Count modified/encoded pages, bytes appended, write calls and syncs. Separate intentional batching wait from CPU and actual I/O.
