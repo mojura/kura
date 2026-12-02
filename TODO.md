@@ -91,7 +91,7 @@ Round 2 explicitly authorizes **bounded, reversible experiments** with read-only
 
 ### KURA-R01 — Eliminate per-record read overhead: read-only mmap feasibility
 
-- [x] Investigation concluded. [Diagnostic report](benchmarks/performance/kura-r01.md) and scratch prototype are ready for design review. Production mmap approval is pending.
+- [x] Investigation concluded. Production mmap design was deferred when KURA-R02 proceeded with positioned reads. [Diagnostic report](benchmarks/performance/kura-r01.md)
 
 Test whether explicit positioned file reads, rather than checksumming/copying, are the dominant avoidable cost. Measure record read, validation, materialization, and full public Get/Scan separately; compare existing `ReadAt` with a bounded read-only mapping prototype. Prioritize the external value log independently from the index.
 
@@ -102,7 +102,7 @@ Test whether explicit positioned file reads, rather than checksumming/copying, a
 
 ### KURA-R02 — Reevaluate inline thresholds and page sizing
 
-- [ ] Investigation concluded
+- [x] Investigation concluded. Retain the 64-byte inline cutoff and 4 KiB pages. [Diagnostic report](benchmarks/performance/kura-r02.md)
 
 The 64-byte threshold must justify itself for a read-heavy store. Measure 64, 128, 256, 512 and 1,024 byte thresholds (where layout supports them); test a representative range of values on both sides of each boundary, not merely the historical 32/512-byte mix. Test page-size sensitivity only if the current implementation permits a meaningful isolated experiment. Change one dimension at a time, then investigate interactions only if justified.
 
