@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/mojura/kura/internal/disk"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 func keyPrefix(key []byte) (hint uint32) {
@@ -110,4 +111,26 @@ func findCell(cells []cell, key []byte) (i int, found bool) {
 	return slices.BinarySearchFunc(cells, key, func(existing cell, target []byte) int {
 		return bytes.Compare(existing.key, target)
 	})
+}
+
+func decodeValue(body []byte) (value []byte, ref valuelog.Ref, err error) {
+	if len(body) < valueFlagSize {
+		return nil, ref, errInvalidNode
+	}
+
+	var flag = body[0]
+	body = body[valueFlagSize:]
+	switch {
+	case flag == externalFlag && len(body) == valueRefSize:
+		ref.Offset = binary.LittleEndian.Uint64(body[:8])
+		ref.Length = binary.LittleEndian.Uint32(body[8:])
+		if ref.Length <= valuelog.InlineLimit {
+			return nil, valuelog.Ref{}, errInvalidNode
+		}
+		return nil, ref, nil
+	case flag <= valuelog.InlineLimit && int(flag) == len(body):
+		return body, ref, nil
+	default:
+		return nil, ref, errInvalidNode
+	}
 }

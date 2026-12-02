@@ -142,13 +142,17 @@ func (n Node) Child(i int, parent uint64) (offset uint64, err error) {
 	return c.child, nil
 }
 
+// entry decodes a leaf slot directly for tree reads.
 func (n Node) entry(i int) (entry Entry, err error) {
-	var c cell
-	if c, err = n.cell(i); err != nil {
-		return entry, err
+	var body []byte
+	if entry.Key, body, err = n.parts(i); err != nil {
+		return Entry{}, err
+	}
+	if entry.Value, entry.Ref, err = decodeValue(body); err != nil {
+		return Entry{}, err
 	}
 
-	return Entry{Key: c.key, Value: c.value, Ref: c.ref}, nil
+	return entry, nil
 }
 
 // cell returns key and value slices that alias immutable page data.

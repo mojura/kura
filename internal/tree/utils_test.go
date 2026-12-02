@@ -167,3 +167,55 @@ func packTestNode(t *testing.T, p *disk.Page, kind nodeType, cells []cell) (n No
 
 	return n
 }
+
+func makeCursorFixture(t testing.TB) (read Reader, root uint64, cells []cell) {
+	t.Helper()
+	const leafKeys = 16
+	var (
+		pages [7]disk.Page
+		keys  [4 * leafKeys][2]byte
+		value = bytes.Repeat([]byte{1}, 32)
+	)
+
+	cells = make([]cell, len(keys))
+	for i := 1; i < len(cells); i++ {
+		keys[i] = [2]byte{byte(i * 4), 0xff}
+		cells[i] = cell{key: keys[i][:], value: value}
+		if i%8 == 0 {
+			cells[i].value = nil
+			cells[i].ref = valuelog.Ref{Offset: uint64(i), Length: 512}
+		}
+	}
+
+	for i := range 4 {
+		if err := packNode(&pages[i], nodeLeaf, cells[i*leafKeys:(i+1)*leafKeys]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for i := range 2 {
+		var branch = []cell{
+			{child: disk.DataStart + uint64(2*i)*disk.PageSize},
+			{key: cells[(2*i+1)*leafKeys].key, child: disk.DataStart + uint64(2*i+1)*disk.PageSize},
+		}
+		if err := packNode(&pages[4+i], nodeBranch, branch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var branches = []cell{
+		{child: disk.DataStart + 4*disk.PageSize},
+		{key: cells[2*leafKeys].key, child: disk.DataStart + 5*disk.PageSize},
+	}
+	if err := packNode(&pages[6], nodeBranch, branches); err != nil {
+		t.Fatal(err)
+	}
+
+	read = func(offset uint64) (*disk.Page, error) {
+		if !disk.ValidOffset(offset) || offset >= disk.DataStart+uint64(len(pages))*disk.PageSize {
+			return nil, errInvalidNode
+		}
+		return &pages[(offset-disk.DataStart)/disk.PageSize], nil
+	}
+	return read, disk.DataStart + 6*disk.PageSize, cells
+}

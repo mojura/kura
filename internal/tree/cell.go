@@ -83,24 +83,6 @@ func (c *cell) decode(kind nodeType, body []byte) (err error) {
 		return nil
 	}
 
-	if len(body) < valueFlagSize {
-		return errInvalidNode
-	}
-
-	var flag = body[0]
-	body = body[valueFlagSize:]
-	switch {
-	case flag == externalFlag && len(body) == valueRefSize:
-		c.ref.Offset = binary.LittleEndian.Uint64(body[:8])
-		c.ref.Length = binary.LittleEndian.Uint32(body[8:])
-		if c.ref.Length <= valuelog.InlineLimit {
-			return errInvalidNode
-		}
-	case flag <= valuelog.InlineLimit && int(flag) == len(body):
-		c.value = body
-	default:
-		return errInvalidNode
-	}
-
-	return nil
+	c.value, c.ref, err = decodeValue(body)
+	return err
 }

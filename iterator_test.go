@@ -173,6 +173,44 @@ func Test_Store_CloseWithPinnedIterator(t *testing.T) {
 	}
 }
 
+func Test_Iterator_CloseEarly(t *testing.T) {
+	s := openTestStore(t, t.TempDir())
+	if err := s.write([]tree.Mutation{
+		{Key: []byte{0, 0xff}, Value: []byte("first")},
+		{Key: []byte{0x80}, Value: []byte("second")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	it, err := s.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := it.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	if !it.Next() {
+		t.Fatalf("first scan entry missing: %v", it.Err())
+	}
+
+	var key, value = it.Key(), it.Value()
+	var generation = it.generation
+	if err = it.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if it.Next() || it.Err() != nil || it.Key() != nil || it.Value() != nil {
+		t.Fatalf("closed iterator retained a result or returned an error: %v", it.Err())
+	}
+	if refs := generation.refs.Load(); refs != 1 {
+		t.Fatalf("generation has %d references after early close, want only the store reference", refs)
+	}
+	if !bytes.Equal(key, []byte{0, 0xff}) || string(value) != "first" {
+		t.Fatalf("retained scan result = %x, %q", key, value)
+	}
+}
+
 func Test_Iterator_OwnedResults(t *testing.T) {
 	var tests = []struct {
 		name  string
