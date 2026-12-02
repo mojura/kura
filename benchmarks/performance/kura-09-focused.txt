@@ -1,0 +1,790 @@
+parent-delivery
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriterDelivery/One128-8         	  200000	        54.76 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/One128-8         	  200000	        47.77 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/One128-8         	  200000	        38.20 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight128-8       	  200000	       870.6 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkWriterDelivery/Eight128-8       	  200000	       872.6 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkWriterDelivery/Eight128-8       	  200000	       876.4 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkWriterDelivery/One4096-8        	  200000	        21.09 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/One4096-8        	  200000	        21.56 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/One4096-8        	  200000	        22.22 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight4096-8      	  200000	     33790 ns/op	  229376 B/op	       1 allocs/op
+BenchmarkWriterDelivery/Eight4096-8      	  200000	     33813 ns/op	  229376 B/op	       1 allocs/op
+BenchmarkWriterDelivery/Eight4096-8      	  200000	     33756 ns/op	  229376 B/op	       1 allocs/op
+PASS
+ok  	github.com/mojura/kura	21.175s
+
+delivery
+Run 1 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriterDelivery/One128-8         	   50000	        50.15 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight128-8       	   50000	       319.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/One4096-8        	   50000	        34.25 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight4096-8      	   50000	       242.5 ns/op	       0 B/op	       0 allocs/op
+PASS
+Run 2 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriterDelivery/One128-8         	   50000	        59.98 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight128-8       	   50000	      1142 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkWriterDelivery/One4096-8        	   50000	        24.93 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight4096-8      	   50000	     19678 ns/op	  229376 B/op	       1 allocs/op
+PASS
+Run 3 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriterDelivery/One128-8         	   50000	        29.92 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight128-8       	   50000	       967.1 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkWriterDelivery/One4096-8        	   50000	        23.49 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight4096-8      	   50000	     34539 ns/op	  229376 B/op	       1 allocs/op
+PASS
+Run 4 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriterDelivery/One128-8         	   50000	        28.79 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight128-8       	   50000	       202.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/One4096-8        	   50000	        26.23 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight4096-8      	   50000	       187.6 ns/op	       0 B/op	       0 allocs/op
+PASS
+Run 5 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriterDelivery/One128-8         	   50000	        24.35 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight128-8       	   50000	       195.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/One4096-8        	   50000	        24.38 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight4096-8      	   50000	       187.6 ns/op	       0 B/op	       0 allocs/op
+PASS
+Run 6 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriterDelivery/One128-8         	   50000	        29.98 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight128-8       	   50000	       892.3 ns/op	    8192 B/op	       1 allocs/op
+BenchmarkWriterDelivery/One4096-8        	   50000	        23.62 ns/op	       0 B/op	       0 allocs/op
+BenchmarkWriterDelivery/Eight4096-8      	   50000	     33199 ns/op	  229376 B/op	       1 allocs/op
+PASS
+
+concurrent
+Run 1 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	     256	   1832424 ns/op	         0.1250 commits/request	       848.0 index-page-B/request	         0.2070 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       545.7 writes/s	    5274 B/op	       5 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	     256	   1940798 ns/op	         0.1250 commits/request	      2128 index-page-B/request	         0.5195 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8244 writes/s	   15761 B/op	      13 allocs/op
+PASS
+Run 2 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	     256	   1748412 ns/op	         0.1250 commits/request	       848.0 index-page-B/request	         0.2070 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       571.9 writes/s	    5335 B/op	       5 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	     256	   1894244 ns/op	         0.1250 commits/request	      2112 index-page-B/request	         0.5156 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8447 writes/s	   16685 B/op	      13 allocs/op
+PASS
+Run 3 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	     256	   1659457 ns/op	         0.1250 commits/request	       848.0 index-page-B/request	         0.2070 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       602.6 writes/s	    5331 B/op	       5 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	     256	   1894135 ns/op	         0.1250 commits/request	      2096 index-page-B/request	         0.5117 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8447 writes/s	   16670 B/op	      13 allocs/op
+PASS
+Run 4 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	     256	   1800725 ns/op	         0.1250 commits/request	       848.0 index-page-B/request	         0.2070 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       555.3 writes/s	    5280 B/op	       5 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	     256	   1992185 ns/op	         0.1250 commits/request	      2112 index-page-B/request	         0.5156 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8031 writes/s	   15666 B/op	      13 allocs/op
+PASS
+Run 5 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	     256	   1754292 ns/op	         0.1250 commits/request	       848.0 index-page-B/request	         0.2070 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       570.0 writes/s	    5279 B/op	       5 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	     256	   1948942 ns/op	         0.1250 commits/request	      2112 index-page-B/request	         0.5156 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8210 writes/s	   15602 B/op	      13 allocs/op
+PASS
+Run 6 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	     256	   1730497 ns/op	         0.1250 commits/request	       848.0 index-page-B/request	         0.2070 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       577.9 writes/s	    5323 B/op	       5 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	     256	   1734100 ns/op	         0.1250 commits/request	      2096 index-page-B/request	         0.5117 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      9227 writes/s	   16672 B/op	      13 allocs/op
+PASS
+
+ordered
+Run 1 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Ordered/Put-8     	      32	  11435260 ns/op	         1.000 commits/request	      4096 index-page-B/request	         1.000 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	       263.0 log-B/request	         0.5000 log-syncs/request	         0.5000 log-writes/request	        87.45 writes/s	   14322 B/op	      15 allocs/op
+BenchmarkWriteRequests/Ordered/Batch4096-8         	      32	  21496230 ns/op	         1.000 commits/request	    303616 index-page-B/request	        74.12 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	   1077248 log-B/request	         1.000 log-syncs/request	      2048 log-writes/request	    190545 writes/s	 3336068 B/op	    2133 allocs/op
+PASS
+Run 2 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Ordered/Put-8     	      32	  11528339 ns/op	         1.000 commits/request	      4096 index-page-B/request	         1.000 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	       263.0 log-B/request	         0.5000 log-syncs/request	         0.5000 log-writes/request	        86.74 writes/s	   14319 B/op	      15 allocs/op
+BenchmarkWriteRequests/Ordered/Batch4096-8         	      32	  21996892 ns/op	         1.000 commits/request	    303616 index-page-B/request	        74.12 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	   1077248 log-B/request	         1.000 log-syncs/request	      2048 log-writes/request	    186208 writes/s	 3336075 B/op	    2133 allocs/op
+PASS
+Run 3 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Ordered/Put-8     	      32	  11341980 ns/op	         1.000 commits/request	      4096 index-page-B/request	         1.000 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	       263.0 log-B/request	         0.5000 log-syncs/request	         0.5000 log-writes/request	        88.17 writes/s	   14315 B/op	      15 allocs/op
+BenchmarkWriteRequests/Ordered/Batch4096-8         	      32	  21653734 ns/op	         1.000 commits/request	    303616 index-page-B/request	        74.12 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	   1077248 log-B/request	         1.000 log-syncs/request	      2048 log-writes/request	    189159 writes/s	 3336068 B/op	    2133 allocs/op
+PASS
+Run 4 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Ordered/Put-8     	      32	  11780749 ns/op	         1.000 commits/request	      4096 index-page-B/request	         1.000 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	       263.0 log-B/request	         0.5000 log-syncs/request	         0.5000 log-writes/request	        84.88 writes/s	   14312 B/op	      15 allocs/op
+BenchmarkWriteRequests/Ordered/Batch4096-8         	      32	  21307167 ns/op	         1.000 commits/request	    303616 index-page-B/request	        74.12 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	   1077248 log-B/request	         1.000 log-syncs/request	      2048 log-writes/request	    192236 writes/s	 3336090 B/op	    2133 allocs/op
+PASS
+Run 5 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Ordered/Put-8     	      32	  11812495 ns/op	         1.000 commits/request	      4096 index-page-B/request	         1.000 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	       263.0 log-B/request	         0.5000 log-syncs/request	         0.5000 log-writes/request	        84.66 writes/s	   14319 B/op	      15 allocs/op
+BenchmarkWriteRequests/Ordered/Batch4096-8         	      32	  20873447 ns/op	         1.000 commits/request	    303616 index-page-B/request	        74.12 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	   1077248 log-B/request	         1.000 log-syncs/request	      2048 log-writes/request	    196230 writes/s	 3336073 B/op	    2133 allocs/op
+PASS
+Run 6 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Ordered/Put-8     	      32	  11594594 ns/op	         1.000 commits/request	      4096 index-page-B/request	         1.000 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	       263.0 log-B/request	         0.5000 log-syncs/request	         0.5000 log-writes/request	        86.25 writes/s	   14322 B/op	      15 allocs/op
+BenchmarkWriteRequests/Ordered/Batch4096-8         	      32	  21810163 ns/op	         1.000 commits/request	    303616 index-page-B/request	        74.12 index-pages/request	         2.000 index-syncs/request	         2.000 index-writes/request	   1077248 log-B/request	         1.000 log-syncs/request	      2048 log-writes/request	    187802 writes/s	 3336096 B/op	    2133 allocs/op
+PASS
+
+saturated
+Run 1 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkGroupSaturated-8   	    4096	     81792 ns/op	         0.003906 commits/request	      1135 index-page-B/request	         0.2771 index-pages/request	         0.007812 index-syncs/request	         0.007812 index-writes/request	      4208 log-B/request	         0.003906 log-syncs/request	         8.000 log-writes/request	    195618 writes/s	   13336 B/op	      10 allocs/op
+PASS
+Run 2 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkGroupSaturated-8   	    4096	     82039 ns/op	         0.003906 commits/request	      1138 index-page-B/request	         0.2778 index-pages/request	         0.007812 index-syncs/request	         0.007812 index-writes/request	      4208 log-B/request	         0.003906 log-syncs/request	         8.000 log-writes/request	    195029 writes/s	   14212 B/op	      10 allocs/op
+PASS
+Run 3 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkGroupSaturated-8   	    4096	     75457 ns/op	         0.003906 commits/request	      1139 index-page-B/request	         0.2781 index-pages/request	         0.007812 index-syncs/request	         0.007812 index-writes/request	      4208 log-B/request	         0.003906 log-syncs/request	         8.000 log-writes/request	    212043 writes/s	   14211 B/op	      10 allocs/op
+PASS
+Run 4 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkGroupSaturated-8   	    4096	     76618 ns/op	         0.003906 commits/request	      1137 index-page-B/request	         0.2776 index-pages/request	         0.007812 index-syncs/request	         0.007812 index-writes/request	      4208 log-B/request	         0.003906 log-syncs/request	         8.000 log-writes/request	    208827 writes/s	   13242 B/op	      10 allocs/op
+PASS
+Run 5 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkGroupSaturated-8   	    4096	     76655 ns/op	         0.003906 commits/request	      1137 index-page-B/request	         0.2776 index-pages/request	         0.007812 index-syncs/request	         0.007812 index-writes/request	      4208 log-B/request	         0.003906 log-syncs/request	         8.000 log-writes/request	    208726 writes/s	   13347 B/op	      10 allocs/op
+PASS
+Run 6 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkGroupSaturated-8   	    4096	     75933 ns/op	         0.003906 commits/request	      1138 index-page-B/request	         0.2778 index-pages/request	         0.007812 index-syncs/request	         0.007812 index-writes/request	      4208 log-B/request	         0.003906 log-syncs/request	         8.000 log-writes/request	    210713 writes/s	   14249 B/op	      10 allocs/op
+PASS
+
+concurrent-controls
+Run 1 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	    1024	   1732255 ns/op	         0.1250 commits/request	      1032 index-page-B/request	         0.2520 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       577.3 writes/s	    6391 B/op	       6 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	    1024	   1892491 ns/op	         0.1250 commits/request	      2276 index-page-B/request	         0.5557 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8454 writes/s	   19950 B/op	      13 allocs/op
+PASS
+Run 2 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	    1024	   1746098 ns/op	         0.1250 commits/request	      1032 index-page-B/request	         0.2520 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       572.7 writes/s	    6329 B/op	       5 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	    1024	   1873903 ns/op	         0.1250 commits/request	      2284 index-page-B/request	         0.5576 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8538 writes/s	   18951 B/op	      13 allocs/op
+PASS
+Run 3 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	    1024	   1733511 ns/op	         0.1250 commits/request	      1032 index-page-B/request	         0.2520 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       576.9 writes/s	    6328 B/op	       5 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	    1024	   1883660 ns/op	         0.1250 commits/request	      2276 index-page-B/request	         0.5557 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8494 writes/s	   18910 B/op	      13 allocs/op
+PASS
+Run 4 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	    1024	   1674823 ns/op	         0.1250 commits/request	      1032 index-page-B/request	         0.2520 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       597.1 writes/s	    6385 B/op	       6 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	    1024	   1901514 ns/op	         0.1250 commits/request	      2288 index-page-B/request	         0.5586 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8414 writes/s	   19983 B/op	      13 allocs/op
+PASS
+Run 5 parent
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	    1024	   1789798 ns/op	         0.1250 commits/request	      1032 index-page-B/request	         0.2520 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       558.7 writes/s	    6388 B/op	       6 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	    1024	   1833720 ns/op	         0.1250 commits/request	      2272 index-page-B/request	         0.5547 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8725 writes/s	   19864 B/op	      13 allocs/op
+PASS
+Run 6 candidate
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Put-8     	    1024	   1732385 ns/op	         0.1250 commits/request	      1032 index-page-B/request	         0.2520 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	       263.0 log-B/request	         0.5000 log-writes/request	       577.2 writes/s	    6331 B/op	       5 allocs/op
+BenchmarkWriteRequests/Concurrent/Batch16-8 	    1024	   1882736 ns/op	         0.1250 commits/request	      2268 index-page-B/request	         0.5537 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8498 writes/s	   18834 B/op	      13 allocs/op
+PASS
+
+parent-profile
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Batch16-8 	    1024	   1914291 ns/op	         0.1250 commits/request	      2216 index-page-B/request	         0.5410 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8358 writes/s
+PASS
+
+candidate-profile
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Batch16-8 	    1024	   1923893 ns/op	         0.1250 commits/request	      2232 index-page-B/request	         0.5449 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      8316 writes/s
+PASS
+
+parent-alloc_objects
+Total: 15627
+ROUTINE ======================== github.com/mojura/kura.(*Store).commit in /private/tmp/kura-09.tG2Prh/parent/store.go
+       129      11184 (flat, cum) 71.57% of Total
+         .          .    157:func (s *Store) commit(mutations []tree.Mutation) (err error) {
+         .          .    158:	var view *snapshot
+         .          .    159:	if view, err = s.writable(); err != nil {
+         .          .    160:		return err
+         .          .    161:	}
+         .          .    162:
+         .          .    163:	var edit = tree.MakeEditor(view.generation.read, view.root)
+         .          .    164:	for _, m := range mutations {
+         .       2298    165:		if err = edit.Apply(m); err != nil {
+         .          .    166:			return err
+         .          .    167:		}
+         .          .    168:	}
+         .          .    169:
+         .          .    170:	var root uint64
+         .       8757    171:	if root, err = view.generation.commit(&edit); err != nil {
+         .          .    172:		return err
+         .          .    173:	}
+         .          .    174:
+         .          .    175:	if root != view.root {
+       129        129    176:		s.live.Store(&snapshot{generation: view.generation, root: root})
+         .          .    177:	}
+         .          .    178:	return nil
+         .          .    179:}
+         .          .    180:
+         .          .    181:func (s *Store) compact() (err error) {
+ROUTINE ======================== github.com/mojura/kura.(*writer).commit in /private/tmp/kura-09.tG2Prh/parent/writer.go
+       128      11312 (flat, cum) 72.39% of Total
+         .          .     95:func (w *writer) commit(s *Store, batch []writeRequest) {
+         .          .     96:	var mutations = batch[0].mutations
+         .          .     97:	if len(batch) > 1 {
+         .          .     98:		var count int
+         .          .     99:		for _, req := range batch {
+         .          .    100:			count += len(req.mutations)
+         .          .    101:		}
+         .          .    102:
+       128        128    103:		mutations = make([]tree.Mutation, 0, count)
+         .          .    104:		for _, req := range batch {
+         .          .    105:			mutations = append(mutations, req.mutations...)
+         .          .    106:		}
+         .          .    107:	}
+         .          .    108:
+         .      11184    109:	err := s.commit(mutations)
+         .          .    110:	for _, req := range batch {
+         .          .    111:		req.result <- err
+         .          .    112:	}
+         .          .    113:}
+ROUTINE ======================== github.com/mojura/kura.(*writer).submit in /private/tmp/kura-09.tG2Prh/parent/writer.go
+      2057       2057 (flat, cum) 13.16% of Total
+         .          .     34:func (w *writer) submit(req writeRequest) (err error) {
+         .          .     35:	w.mu.RLock()
+         .          .     36:	if w.requests == nil {
+         .          .     37:		w.mu.RUnlock()
+         .          .     38:		return ErrClosed
+         .          .     39:	}
+         .          .     40:
+      2050       2050     41:	req.result = make(chan error, 1)
+         .          .     42:	w.requests <- req
+         .          .     43:	w.mu.RUnlock()
+         7          7     44:	return <-req.result
+         .          .     45:}
+         .          .     46:
+         .          .     47:// stop drains the queue. The caller holds mu exclusively.
+         .          .     48:func (w *writer) stop() {
+         .          .     49:	if w.requests == nil {
+
+candidate-alloc_objects
+Total: 15568
+ROUTINE ======================== github.com/mojura/kura.(*Store).commit in /private/tmp/kura-09.tG2Prh/candidate/store.go
+       129      11184 (flat, cum) 71.84% of Total
+         .          .    157:func (s *Store) commit(batch []writeRequest) (err error) {
+         .          .    158:	var view *snapshot
+         .          .    159:	if view, err = s.writable(); err != nil {
+         .          .    160:		return err
+         .          .    161:	}
+         .          .    162:
+         .          .    163:	var edit = tree.MakeEditor(view.generation.read, view.root)
+         .          .    164:	for _, req := range batch {
+         .          .    165:		for _, m := range req.mutations {
+         .       2294    166:			if err = edit.Apply(m); err != nil {
+         .          .    167:				return err
+         .          .    168:			}
+         .          .    169:		}
+         .          .    170:	}
+         .          .    171:
+         .          .    172:	var root uint64
+         .       8761    173:	if root, err = view.generation.commit(&edit); err != nil {
+         .          .    174:		return err
+         .          .    175:	}
+         .          .    176:
+         .          .    177:	if root != view.root {
+       129        129    178:		s.live.Store(&snapshot{generation: view.generation, root: root})
+         .          .    179:	}
+         .          .    180:	return nil
+         .          .    181:}
+         .          .    182:
+         .          .    183:func (s *Store) compact() (err error) {
+ROUTINE ======================== github.com/mojura/kura.(*writer).commit in /private/tmp/kura-09.tG2Prh/candidate/writer.go
+         0      11184 (flat, cum) 71.84% of Total
+         .          .     95:func (w *writer) commit(s *Store, batch []writeRequest) {
+         .      11184     96:	err := s.commit(batch)
+         .          .     97:	for _, req := range batch {
+         .          .     98:		req.result <- err
+         .          .     99:	}
+         .          .    100:}
+ROUTINE ======================== github.com/mojura/kura.(*writer).submit in /private/tmp/kura-09.tG2Prh/candidate/writer.go
+      2056       2056 (flat, cum) 13.21% of Total
+         .          .     34:func (w *writer) submit(req writeRequest) (err error) {
+         .          .     35:	w.mu.RLock()
+         .          .     36:	if w.requests == nil {
+         .          .     37:		w.mu.RUnlock()
+         .          .     38:		return ErrClosed
+         .          .     39:	}
+         .          .     40:
+      2050       2050     41:	req.result = make(chan error, 1)
+         .          .     42:	w.requests <- req
+         .          .     43:	w.mu.RUnlock()
+         6          6     44:	return <-req.result
+         .          .     45:}
+         .          .     46:
+         .          .     47:// stop drains the queue. The caller holds mu exclusively.
+         .          .     48:func (w *writer) stop() {
+         .          .     49:	if w.requests == nil {
+
+parent-alloc_space
+Total: 28.96MB
+ROUTINE ======================== github.com/mojura/kura.(*Store).commit in /private/tmp/kura-09.tG2Prh/parent/store.go
+    2.02kB       18MB (flat, cum) 62.16% of Total
+         .          .    157:func (s *Store) commit(mutations []tree.Mutation) (err error) {
+         .          .    158:	var view *snapshot
+         .          .    159:	if view, err = s.writable(); err != nil {
+         .          .    160:		return err
+         .          .    161:	}
+         .          .    162:
+         .          .    163:	var edit = tree.MakeEditor(view.generation.read, view.root)
+         .          .    164:	for _, m := range mutations {
+         .     8.40MB    165:		if err = edit.Apply(m); err != nil {
+         .          .    166:			return err
+         .          .    167:		}
+         .          .    168:	}
+         .          .    169:
+         .          .    170:	var root uint64
+         .     9.60MB    171:	if root, err = view.generation.commit(&edit); err != nil {
+         .          .    172:		return err
+         .          .    173:	}
+         .          .    174:
+         .          .    175:	if root != view.root {
+    2.02kB     2.02kB    176:		s.live.Store(&snapshot{generation: view.generation, root: root})
+         .          .    177:	}
+         .          .    178:	return nil
+         .          .    179:}
+         .          .    180:
+         .          .    181:func (s *Store) compact() (err error) {
+ROUTINE ======================== github.com/mojura/kura.(*writer).commit in /private/tmp/kura-09.tG2Prh/parent/writer.go
+       1MB       19MB (flat, cum) 65.61% of Total
+         .          .     95:func (w *writer) commit(s *Store, batch []writeRequest) {
+         .          .     96:	var mutations = batch[0].mutations
+         .          .     97:	if len(batch) > 1 {
+         .          .     98:		var count int
+         .          .     99:		for _, req := range batch {
+         .          .    100:			count += len(req.mutations)
+         .          .    101:		}
+         .          .    102:
+       1MB        1MB    103:		mutations = make([]tree.Mutation, 0, count)
+         .          .    104:		for _, req := range batch {
+         .          .    105:			mutations = append(mutations, req.mutations...)
+         .          .    106:		}
+         .          .    107:	}
+         .          .    108:
+         .       18MB    109:	err := s.commit(mutations)
+         .          .    110:	for _, req := range batch {
+         .          .    111:		req.result <- err
+         .          .    112:	}
+         .          .    113:}
+ROUTINE ======================== github.com/mojura/kura.(*writer).submit in /private/tmp/kura-09.tG2Prh/parent/writer.go
+  128.89kB   128.89kB (flat, cum)  0.43% of Total
+         .          .     34:func (w *writer) submit(req writeRequest) (err error) {
+         .          .     35:	w.mu.RLock()
+         .          .     36:	if w.requests == nil {
+         .          .     37:		w.mu.RUnlock()
+         .          .     38:		return ErrClosed
+         .          .     39:	}
+         .          .     40:
+  128.12kB   128.12kB     41:	req.result = make(chan error, 1)
+         .          .     42:	w.requests <- req
+         .          .     43:	w.mu.RUnlock()
+      784B       784B     44:	return <-req.result
+         .          .     45:}
+         .          .     46:
+         .          .     47:// stop drains the queue. The caller holds mu exclusively.
+         .          .     48:func (w *writer) stop() {
+         .          .     49:	if w.requests == nil {
+
+candidate-alloc_space
+Total: 28.06MB
+ROUTINE ======================== github.com/mojura/kura.(*Store).commit in /private/tmp/kura-09.tG2Prh/candidate/store.go
+    2.02kB    18.09MB (flat, cum) 64.48% of Total
+         .          .    157:func (s *Store) commit(batch []writeRequest) (err error) {
+         .          .    158:	var view *snapshot
+         .          .    159:	if view, err = s.writable(); err != nil {
+         .          .    160:		return err
+         .          .    161:	}
+         .          .    162:
+         .          .    163:	var edit = tree.MakeEditor(view.generation.read, view.root)
+         .          .    164:	for _, req := range batch {
+         .          .    165:		for _, m := range req.mutations {
+         .     8.41MB    166:			if err = edit.Apply(m); err != nil {
+         .          .    167:				return err
+         .          .    168:			}
+         .          .    169:		}
+         .          .    170:	}
+         .          .    171:
+         .          .    172:	var root uint64
+         .     9.68MB    173:	if root, err = view.generation.commit(&edit); err != nil {
+         .          .    174:		return err
+         .          .    175:	}
+         .          .    176:
+         .          .    177:	if root != view.root {
+    2.02kB     2.02kB    178:		s.live.Store(&snapshot{generation: view.generation, root: root})
+         .          .    179:	}
+         .          .    180:	return nil
+         .          .    181:}
+         .          .    182:
+         .          .    183:func (s *Store) compact() (err error) {
+ROUTINE ======================== github.com/mojura/kura.(*writer).commit in /private/tmp/kura-09.tG2Prh/candidate/writer.go
+         0    18.09MB (flat, cum) 64.48% of Total
+         .          .     95:func (w *writer) commit(s *Store, batch []writeRequest) {
+         .    18.09MB     96:	err := s.commit(batch)
+         .          .     97:	for _, req := range batch {
+         .          .     98:		req.result <- err
+         .          .     99:	}
+         .          .    100:}
+ROUTINE ======================== github.com/mojura/kura.(*writer).submit in /private/tmp/kura-09.tG2Prh/candidate/writer.go
+  128.78kB   128.78kB (flat, cum)  0.45% of Total
+         .          .     34:func (w *writer) submit(req writeRequest) (err error) {
+         .          .     35:	w.mu.RLock()
+         .          .     36:	if w.requests == nil {
+         .          .     37:		w.mu.RUnlock()
+         .          .     38:		return ErrClosed
+         .          .     39:	}
+         .          .     40:
+  128.12kB   128.12kB     41:	req.result = make(chan error, 1)
+         .          .     42:	w.requests <- req
+         .          .     43:	w.mu.RUnlock()
+      672B       672B     44:	return <-req.result
+         .          .     45:}
+         .          .     46:
+         .          .     47:// stop drains the queue. The caller holds mu exclusively.
+         .          .     48:func (w *writer) stop() {
+         .          .     49:	if w.requests == nil {
+
+parent-inuse-space
+File: parent-native.test
+Type: inuse_space
+Time: 2026-12-01 21:35:43 PST
+Showing nodes accounting for 51.68kB, 97.81% of 52.84kB total
+Dropped 60 nodes (cum <= 0.26kB)
+Showing top 12 nodes out of 67
+      flat  flat%   sum%        cum   cum%
+   46.52kB 88.04% 88.04%    46.55kB 88.11%  runtime.mallocgc
+    1.13kB  2.14% 90.18%     1.13kB  2.14%  sync.(*Pool).pinSlow
+    0.86kB  1.63% 91.81%     0.86kB  1.63%  github.com/mojura/kura.(*writer).collect
+    0.80kB  1.51% 93.32%     0.80kB  1.51%  regexp.onePassCopy
+    0.77kB  1.45% 94.77%     0.77kB  1.45%  github.com/mojura/kura.(*writer).submit
+    0.69kB  1.30% 96.07%     0.69kB  1.30%  regexp/syntax.(*compiler).inst (inline)
+    0.33kB  0.62% 96.69%     0.33kB  0.62%  fmt.(*buffer).writeString (inline)
+    0.33kB  0.62% 97.31%     1.19kB  2.25%  github.com/mojura/kura.(*writer).run
+    0.16kB   0.3% 97.60%     1.77kB  3.34%  regexp.compile
+    0.11kB  0.21% 97.81%     3.84kB  7.26%  testing.(*B).runN
+         0     0% 97.81%     0.31kB  0.59%  fmt.(*fmt).fmtS
+         0     0% 97.81%     0.31kB  0.59%  fmt.(*fmt).padString
+
+candidate-inuse-space
+File: candidate-native.test
+Type: inuse_space
+Time: 2026-12-01 21:35:46 PST
+Showing nodes accounting for 49.12kB, 97.91% of 50.16kB total
+Dropped 60 nodes (cum <= 0.25kB)
+Showing top 12 nodes out of 68
+      flat  flat%   sum%        cum   cum%
+   43.94kB 87.59% 87.59%    43.98kB 87.67%  runtime.mallocgc
+    1.13kB  2.26% 89.85%     1.13kB  2.26%  sync.(*Pool).pinSlow
+    0.80kB  1.59% 91.43%     0.80kB  1.59%  regexp.onePassCopy
+    0.77kB  1.53% 92.96%     0.77kB  1.53%  github.com/mojura/kura.(*writer).collect
+    0.69kB  1.37% 94.33%     0.69kB  1.37%  regexp/syntax.(*compiler).inst (inline)
+    0.66kB  1.31% 95.64%     0.66kB  1.31%  github.com/mojura/kura.(*writer).submit
+    0.33kB  0.65% 96.29%     0.33kB  0.65%  fmt.(*buffer).writeString (inline)
+    0.33kB  0.65% 96.95%     1.09kB  2.18%  github.com/mojura/kura.(*writer).run
+    0.33kB  0.65% 97.60%     0.33kB  0.65%  testing.(*B).run1
+    0.16kB  0.31% 97.91%     1.77kB  3.52%  regexp.compile
+         0     0% 97.91%     0.31kB  0.62%  fmt.(*fmt).fmtS
+         0     0% 97.91%     0.31kB  0.62%  fmt.(*fmt).padString
+
+parent-cpu
+File: parent-native.test
+Type: cpu
+Time: 2026-12-01 21:35:41 PST
+Duration: 2.13s, Total samples = 330ms (15.53%)
+Showing nodes accounting for 330ms, 100% of 330ms total
+Showing top 16 nodes out of 72
+      flat  flat%   sum%        cum   cum%
+     150ms 45.45% 45.45%      150ms 45.45%  syscall.rawsyscalln
+      50ms 15.15% 60.61%       50ms 15.15%  runtime.fcntl
+      40ms 12.12% 72.73%       40ms 12.12%  runtime.pthread_cond_wait
+      20ms  6.06% 78.79%       20ms  6.06%  runtime.kevent
+      20ms  6.06% 84.85%       20ms  6.06%  runtime.madvise
+      20ms  6.06% 90.91%       20ms  6.06%  runtime.pthread_cond_signal
+      20ms  6.06% 96.97%       20ms  6.06%  runtime.scanObject
+      10ms  3.03%   100%       10ms  3.03%  runtime.memclrNoHeapPointers
+         0     0%   100%      210ms 63.64%  github.com/mojura/kura.(*Store).commit
+         0     0%   100%      200ms 60.61%  github.com/mojura/kura.(*generation).commit
+         0     0%   100%       10ms  3.03%  github.com/mojura/kura.(*writer).collect
+         0     0%   100%      210ms 63.64%  github.com/mojura/kura.(*writer).commit
+         0     0%   100%      220ms 66.67%  github.com/mojura/kura.(*writer).run
+         0     0%   100%       40ms 12.12%  github.com/mojura/kura/internal/disk.(*File).Commit
+         0     0%   100%       10ms  3.03%  github.com/mojura/kura/internal/disk.(*File).WritePages
+         0     0%   100%       30ms  9.09%  github.com/mojura/kura/internal/disk.(*File).flush
+
+candidate-cpu
+File: candidate-native.test
+Type: cpu
+Time: 2026-12-01 21:35:44 PST
+Duration: 2.13s, Total samples = 340ms (15.98%)
+Showing nodes accounting for 340ms, 100% of 340ms total
+Showing top 16 nodes out of 89
+      flat  flat%   sum%        cum   cum%
+     180ms 52.94% 52.94%      180ms 52.94%  syscall.rawsyscalln
+      50ms 14.71% 67.65%       50ms 14.71%  runtime.fcntl
+      20ms  5.88% 73.53%       20ms  5.88%  runtime.madvise
+      20ms  5.88% 79.41%       20ms  5.88%  runtime.memclrNoHeapPointers
+      20ms  5.88% 85.29%       20ms  5.88%  runtime.pthread_cond_wait
+      10ms  2.94% 88.24%      180ms 52.94%  github.com/mojura/kura/internal/tree.(*Editor).flatten
+      10ms  2.94% 91.18%       10ms  2.94%  runtime.pthread_cond_signal
+      10ms  2.94% 94.12%       10ms  2.94%  runtime.scanObject
+      10ms  2.94% 97.06%       10ms  2.94%  runtime.selectgo
+      10ms  2.94%   100%       10ms  2.94%  runtime.usleep
+         0     0%   100%      260ms 76.47%  github.com/mojura/kura.(*Store).commit
+         0     0%   100%       10ms  2.94%  github.com/mojura/kura.(*Store).write
+         0     0%   100%      230ms 67.65%  github.com/mojura/kura.(*generation).commit
+         0     0%   100%       10ms  2.94%  github.com/mojura/kura.(*writer).collect
+         0     0%   100%      260ms 76.47%  github.com/mojura/kura.(*writer).commit (inline)
+         0     0%   100%      270ms 79.41%  github.com/mojura/kura.(*writer).run
+
+parent-block
+File: parent-native.test
+Type: delay
+Time: 2026-12-01 21:35:43 PST
+Showing nodes accounting for 23.97s, 100% of 23.97s total
+Dropped 18 nodes (cum <= 0.12s)
+Showing top 16 nodes out of 30
+      flat  flat%   sum%        cum   cum%
+    21.82s 91.04% 91.04%     21.82s 91.04%  runtime.chanrecv1
+     1.97s  8.24% 99.28%      1.97s  8.24%  sync.(*WaitGroup).Wait
+     0.17s  0.71%   100%      0.17s  0.71%  runtime.selectgo
+         0     0%   100%     15.64s 65.26%  github.com/mojura/kura.(*Store).write (inline)
+         0     0%   100%      0.17s  0.71%  github.com/mojura/kura.(*writer).collect
+         0     0%   100%      0.17s  0.72%  github.com/mojura/kura.(*writer).run
+         0     0%   100%      0.17s  0.72%  github.com/mojura/kura.(*writer).start.gowrap1
+         0     0%   100%     15.64s 65.26%  github.com/mojura/kura.(*writer).submit
+         0     0%   100%      2.03s  8.45%  github.com/mojura/kura.BenchmarkWriteRequests
+         0     0%   100%      2.02s  8.45%  github.com/mojura/kura.BenchmarkWriteRequests.func4
+         0     0%   100%      1.97s  8.24%  github.com/mojura/kura.BenchmarkWriteRequests.func4.2
+         0     0%   100%     15.64s 65.26%  github.com/mojura/kura.benchmarkWriteRequest
+         0     0%   100%      1.97s  8.24%  github.com/mojura/kura.benchmarkWriteRequests
+         0     0%   100%     15.64s 65.26%  github.com/mojura/kura.benchmarkWriteRequests.func1
+         0     0%   100%      2.13s  8.88%  main.main
+         0     0%   100%      2.13s  8.88%  runtime.main
+
+candidate-block
+File: candidate-native.test
+Type: delay
+Time: 2026-12-01 21:35:46 PST
+Showing nodes accounting for 24.07s, 100% of 24.07s total
+Dropped 18 nodes (cum <= 0.12s)
+Showing top 16 nodes out of 30
+      flat  flat%   sum%        cum   cum%
+    21.92s 91.07% 91.07%     21.92s 91.07%  runtime.chanrecv1
+     1.98s  8.24% 99.31%      1.98s  8.24%  sync.(*WaitGroup).Wait
+     0.16s  0.68%   100%      0.16s  0.68%  runtime.selectgo
+         0     0%   100%     15.71s 65.28%  github.com/mojura/kura.(*Store).write (inline)
+         0     0%   100%      0.16s  0.68%  github.com/mojura/kura.(*writer).collect
+         0     0%   100%      0.17s  0.69%  github.com/mojura/kura.(*writer).run
+         0     0%   100%      0.17s  0.69%  github.com/mojura/kura.(*writer).start.gowrap1
+         0     0%   100%     15.71s 65.28%  github.com/mojura/kura.(*writer).submit
+         0     0%   100%      2.04s  8.47%  github.com/mojura/kura.BenchmarkWriteRequests
+         0     0%   100%      2.04s  8.47%  github.com/mojura/kura.BenchmarkWriteRequests.func4
+         0     0%   100%      1.98s  8.24%  github.com/mojura/kura.BenchmarkWriteRequests.func4.2
+         0     0%   100%     15.71s 65.28%  github.com/mojura/kura.benchmarkWriteRequest
+         0     0%   100%      1.98s  8.24%  github.com/mojura/kura.benchmarkWriteRequests
+         0     0%   100%     15.71s 65.28%  github.com/mojura/kura.benchmarkWriteRequests.func1
+         0     0%   100%      2.13s  8.86%  main.main
+         0     0%   100%      2.13s  8.86%  runtime.main
+
+parent-mutex
+File: parent-native.test
+Type: delay
+Time: 2026-12-01 21:35:43 PST
+Showing nodes accounting for 2.61ms, 99.68% of 2.62ms total
+Dropped 12 nodes (cum <= 0.01ms)
+Showing top 16 nodes out of 37
+      flat  flat%   sum%        cum   cum%
+    2.61ms 99.68% 99.68%     2.61ms 99.68%  runtime.unlock (inline)
+         0     0% 99.68%     0.66ms 25.23%  github.com/mojura/kura.(*Store).write (inline)
+         0     0% 99.68%     1.18ms 45.04%  github.com/mojura/kura.(*writer).collect
+         0     0% 99.68%     1.18ms 45.04%  github.com/mojura/kura.(*writer).run
+         0     0% 99.68%     0.66ms 25.23%  github.com/mojura/kura.(*writer).submit
+         0     0% 99.68%     0.66ms 25.23%  github.com/mojura/kura.benchmarkWriteRequest
+         0     0% 99.68%     0.66ms 25.23%  github.com/mojura/kura.benchmarkWriteRequests.func1
+         0     0% 99.68%     0.02ms  0.67%  runtime.allocm
+         0     0% 99.68%     0.66ms 25.23%  runtime.chansend
+         0     0% 99.68%     0.55ms 21.16%  runtime.chansend.func1
+         0     0% 99.68%     0.66ms 25.23%  runtime.chansend1
+         0     0% 99.68%     0.40ms 15.08%  runtime.forEachP (inline)
+         0     0% 99.68%     0.40ms 15.08%  runtime.forEachP.func1
+         0     0% 99.68%     0.40ms 15.08%  runtime.forEachPInternal
+         0     0% 99.68%     0.40ms 15.29%  runtime.gcBgMarkWorker
+         0     0% 99.68%     0.40ms 15.29%  runtime.gcMarkDone
+
+candidate-mutex
+File: candidate-native.test
+Type: delay
+Time: 2026-12-01 21:35:46 PST
+Showing nodes accounting for 3.45ms, 100% of 3.45ms total
+Dropped 3 nodes (cum <= 0.02ms)
+Showing top 16 nodes out of 38
+      flat  flat%   sum%        cum   cum%
+    3.45ms   100%   100%     3.45ms   100%  runtime.unlock (inline)
+         0     0%   100%     1.20ms 34.73%  github.com/mojura/kura.(*Store).write (inline)
+         0     0%   100%     1.13ms 32.75%  github.com/mojura/kura.(*writer).collect
+         0     0%   100%     1.13ms 32.75%  github.com/mojura/kura.(*writer).run
+         0     0%   100%     1.20ms 34.73%  github.com/mojura/kura.(*writer).submit
+         0     0%   100%     1.20ms 34.73%  github.com/mojura/kura.benchmarkWriteRequest
+         0     0%   100%     1.20ms 34.73%  github.com/mojura/kura.benchmarkWriteRequests.func1
+         0     0%   100%     0.03ms  0.83%  runtime.allocm
+         0     0%   100%     1.20ms 34.73%  runtime.chansend
+         0     0%   100%     0.89ms 25.94%  runtime.chansend.func1
+         0     0%   100%     1.20ms 34.73%  runtime.chansend1
+         0     0%   100%     0.03ms  0.97%  runtime.findRunnable
+         0     0%   100%     0.49ms 14.19%  runtime.forEachP (inline)
+         0     0%   100%     0.49ms 14.19%  runtime.forEachP.func1
+         0     0%   100%     0.49ms 14.19%  runtime.forEachPInternal
+         0     0%   100%     0.49ms 14.19%  runtime.gcBgMarkWorker
+
+test
+ok  	github.com/mojura/kura	2.024s
+ok  	github.com/mojura/kura/internal/cache	0.621s
+ok  	github.com/mojura/kura/internal/disk	0.958s
+ok  	github.com/mojura/kura/internal/tree	0.906s
+ok  	github.com/mojura/kura/internal/valuelog	1.178s
+
+race
+ok  	github.com/mojura/kura	3.730s
+ok  	github.com/mojura/kura/internal/cache	1.610s
+ok  	github.com/mojura/kura/internal/disk	2.450s
+ok  	github.com/mojura/kura/internal/tree	1.300s
+ok  	github.com/mojura/kura/internal/valuelog	1.736s
+
+vet
+
+bbolt-tests
+ok  	github.com/mojura/kura	2.137s
+ok  	github.com/mojura/kura/internal/cache	0.832s
+ok  	github.com/mojura/kura/internal/disk	0.422s
+ok  	github.com/mojura/kura/internal/tree	0.903s
+ok  	github.com/mojura/kura/internal/valuelog	1.194s
+
+linux-arm64
+ok  	github.com/mojura/kura	0.002s
+ok  	github.com/mojura/kura/internal/cache	0.002s
+ok  	github.com/mojura/kura/internal/disk	0.002s
+ok  	github.com/mojura/kura/internal/tree	0.003s
+ok  	github.com/mojura/kura/internal/valuelog	0.003s
+
+linux-amd64
+ok  	github.com/mojura/kura	0.002s
+ok  	github.com/mojura/kura/internal/cache	0.002s
+ok  	github.com/mojura/kura/internal/disk	0.002s
+ok  	github.com/mojura/kura/internal/tree	0.002s
+ok  	github.com/mojura/kura/internal/valuelog	0.002s
+
+focused-race
+ok  	github.com/mojura/kura	5.706s
+ok  	github.com/mojura/kura/internal/cache	1.346s [no tests to run]
+ok  	github.com/mojura/kura/internal/disk	3.601s
+ok  	github.com/mojura/kura/internal/tree	1.657s [no tests to run]
+ok  	github.com/mojura/kura/internal/valuelog	3.583s
+
+writer-race-benchmark
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkWriteRequests/Concurrent/Batch16-8 	     128	   2039349 ns/op	         0.1250 commits/request	      2080 index-page-B/request	         0.5078 index-pages/request	         0.2500 index-syncs/request	         0.2500 index-writes/request	      4208 log-B/request	         0.1250 log-syncs/request	         8.000 log-writes/request	      7846 writes/s	   15144 B/op	      13 allocs/op
+PASS
+ok  	github.com/mojura/kura	1.555s

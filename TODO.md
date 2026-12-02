@@ -177,7 +177,9 @@ Three syncs dominate elapsed time for ordered durable batches. External record s
 
 ### KURA-09 — Reduce write request, batch and editor allocations
 
-- [ ] Task complete
+- [x] Task complete
+
+Apply each accepted request's mutations in order without a flat group copy. Eight concurrent 16-key callers allocated about 1 KiB less per request in the longer comparison, with overlapping throughput ranges. The six primary medians moved within 1% and file sizes matched. [KURA-09 report](benchmarks/performance/kura-09.md)
 
 - Trace copies from request acceptance through writer queue, editor and serialization. Remove intermediate allocations and repeated conversion/validation where correctness permits. Retain caller input ownership until the request is safely consumed; never rely on caller slices after the contract allows reuse.
 - Use existing bounded batch lifetimes to avoid duplicate temporary slices/maps/buffers. Do not add global pools or retain peak-sized storage indefinitely.
