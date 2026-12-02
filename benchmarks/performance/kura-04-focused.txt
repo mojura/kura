@@ -1,0 +1,352 @@
+Immutable tree offsets
+
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkScanIO/Small/Sequential/Layout100-8         	       1	       750.0 ns/op	         8.000 4KiB-reads/scan	       100.0 adjacent-%	      1027 first-pair-B/scan	   1204224 index-B	        25.86 leaf-pair-reads/scan	   4308992 log-B	     26300 log-B/scan	        50.00 max-run-records	        25.00 pair-reads/scan	        50.00 records/scan
+BenchmarkScanIO/Small/Sequential/Layout1000-8        	       1	       125.0 ns/op	        72.00 4KiB-reads/scan	       100.0 adjacent-%	      1038 first-pair-B/scan	   1204224 index-B	       258.6 leaf-pair-reads/scan	   4308992 log-B	    263000 log-B/scan	       500.0 max-run-records	       250.0 pair-reads/scan	       500.0 records/scan
+BenchmarkScanIO/Small/Shuffled/Layout100-8           	       1	       667.0 ns/op	        37.56 4KiB-reads/scan	        25.39 adjacent-%	       657.5 first-pair-B/scan	   2150400 index-B	        40.27 leaf-pair-reads/scan	   4308992 log-B	     26300 log-B/scan	         6.000 max-run-records	        40.11 pair-reads/scan	        50.00 records/scan
+BenchmarkScanIO/Small/Shuffled/Layout1000-8          	       1	        83.00 ns/op	       375.5 4KiB-reads/scan	        24.94 adjacent-%	       657.5 first-pair-B/scan	   2150400 index-B	       402.6 leaf-pair-reads/scan	   4308992 log-B	    263000 log-B/scan	         7.000 max-run-records	       400.7 pair-reads/scan	       500.0 records/scan
+BenchmarkScanIO/Small/Overwritten/Layout100-8        	       1	      1000 ns/op	        20.80 4KiB-reads/scan	        62.14 adjacent-%	       838.3 first-pair-B/scan	   2371584 index-B	        32.03 leaf-pair-reads/scan	   5399916 log-B	     26300 log-B/scan	        28.00 max-run-records	        31.64 pair-reads/scan	        50.00 records/scan
+BenchmarkScanIO/Small/Overwritten/Layout1000-8       	       1	       167.0 ns/op	       203.6 4KiB-reads/scan	        62.31 adjacent-%	       840.4 first-pair-B/scan	   2371584 index-B	       318.2 leaf-pair-reads/scan	   5399916 log-B	    263000 log-B/scan	        28.00 max-run-records	       314.4 pair-reads/scan	       500.0 records/scan
+BenchmarkScanIO/Small/Compacted/Layout100-8          	       1	       208.0 ns/op	         8.000 4KiB-reads/scan	       100.0 adjacent-%	        58.00 compact-ms	      1048 first-pair-B/scan	    593920 index-B	        25.46 leaf-pair-reads/scan	   4308992 log-B	     26300 log-B/scan	        50.00 max-run-records	        25.00 pair-reads/scan	        50.00 records/scan
+BenchmarkScanIO/Small/Compacted/Layout1000-8         	       1	        42.00 ns/op	        72.00 4KiB-reads/scan	       100.0 adjacent-%	        58.00 compact-ms	      1044 first-pair-B/scan	    593920 index-B	       250.4 leaf-pair-reads/scan	   4308992 log-B	    263000 log-B/scan	       500.0 max-run-records	       250.0 pair-reads/scan	       500.0 records/scan
+BenchmarkScanIO/Million/Sequential/Layout100-8       	       1	       458.0 ns/op	         8.000 4KiB-reads/scan	       100.0 adjacent-%	      1031 first-pair-B/scan	  74305536 index-B	        25.87 leaf-pair-reads/scan	 263000000 log-B	     26300 log-B/scan	        50.00 max-run-records	        25.00 pair-reads/scan	        50.00 records/scan
+BenchmarkScanIO/Million/Sequential/Layout1000-8      	       1	        84.00 ns/op	        72.00 4KiB-reads/scan	       100.0 adjacent-%	      1034 first-pair-B/scan	  74305536 index-B	       258.6 leaf-pair-reads/scan	 263000000 log-B	    263000 log-B/scan	       500.0 max-run-records	       250.0 pair-reads/scan	       500.0 records/scan
+BenchmarkScanIO/Million/Shuffled/Layout100-8         	       1	       250.0 ns/op	        49.82 4KiB-reads/scan	         0.3587 adjacent-%	       526.0 first-pair-B/scan	2705629184 index-B	        49.83 leaf-pair-reads/scan	 263000000 log-B	     26300 log-B/scan	         2.000 max-run-records	        49.82 pair-reads/scan	        50.00 records/scan
+BenchmarkScanIO/Million/Shuffled/Layout1000-8        	       1	        83.00 ns/op	       498.0 4KiB-reads/scan	         0.4047 adjacent-%	       530.1 first-pair-B/scan	2705629184 index-B	       498.0 leaf-pair-reads/scan	 263000000 log-B	    263000 log-B/scan	         3.000 max-run-records	       498.0 pair-reads/scan	       500.0 records/scan
+BenchmarkScanIO/Million/Overwritten/Layout100-8      	       1	       333.0 ns/op	        23.53 4KiB-reads/scan	        56.74 adjacent-%	       799.3 first-pair-B/scan	1030217728 index-B	        34.37 leaf-pair-reads/scan	 328705816 log-B	     26300 log-B/scan	        32.00 max-run-records	        34.08 pair-reads/scan	        50.00 records/scan
+BenchmarkScanIO/Million/Overwritten/Layout1000-8     	       1	       167.0 ns/op	       232.8 4KiB-reads/scan	        56.43 adjacent-%	       799.3 first-pair-B/scan	1030217728 index-B	       342.1 leaf-pair-reads/scan	 328705816 log-B	    263000 log-B/scan	        33.00 max-run-records	       338.9 pair-reads/scan	       500.0 records/scan
+BenchmarkScanIO/Million/Compacted/Layout100-8        	       1	       125.0 ns/op	         8.000 4KiB-reads/scan	       100.0 adjacent-%	      1199 compact-ms	      1044 first-pair-B/scan	  35500032 index-B	        25.44 leaf-pair-reads/scan	 263000000 log-B	     26300 log-B/scan	        50.00 max-run-records	        25.00 pair-reads/scan	        50.00 records/scan
+BenchmarkScanIO/Million/Compacted/Layout1000-8       	       1	       209.0 ns/op	        72.00 4KiB-reads/scan	       100.0 adjacent-%	      1199 compact-ms	      1042 first-pair-B/scan	  35500032 index-B	       250.5 leaf-pair-reads/scan	 263000000 log-B	    263000 log-B/scan	       500.0 max-run-records	       250.0 pair-reads/scan	       500.0 records/scan
+PASS
+ok  	github.com/mojura/kura	34.263s
+
+Verified scan timings
+
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkScanIO/Small/Sequential/Scan100-8 	     256	     48866 ns/op	   2046417 keys/s	   35472 B/op	     212 allocs/op
+BenchmarkScanIO/Small/Sequential/Scan100-8 	     256	     38604 ns/op	   2590416 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Small/Sequential/Scan100-8 	     256	     34255 ns/op	   2919306 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Small/Sequential/Scan1000-8         	     256	    269087 ns/op	   3716271 keys/s	  308803 B/op	    2007 allocs/op
+BenchmarkScanIO/Small/Sequential/Scan1000-8         	     256	    251793 ns/op	   3971519 keys/s	  308441 B/op	    2007 allocs/op
+BenchmarkScanIO/Small/Sequential/Scan1000-8         	     256	    251880 ns/op	   3970152 keys/s	  308442 B/op	    2007 allocs/op
+BenchmarkScanIO/Small/Shuffled/Scan100-8            	     256	     32866 ns/op	   3042684 keys/s	   34423 B/op	     210 allocs/op
+BenchmarkScanIO/Small/Shuffled/Scan100-8            	     256	     29132 ns/op	   3432632 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Small/Shuffled/Scan100-8            	     256	     28195 ns/op	   3546770 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Small/Shuffled/Scan1000-8           	     256	    257883 ns/op	   3877725 keys/s	  308671 B/op	    2007 allocs/op
+BenchmarkScanIO/Small/Shuffled/Scan1000-8           	     256	    253521 ns/op	   3944449 keys/s	  308442 B/op	    2007 allocs/op
+BenchmarkScanIO/Small/Shuffled/Scan1000-8           	     256	    253698 ns/op	   3941701 keys/s	  308441 B/op	    2007 allocs/op
+BenchmarkScanIO/Small/Overwritten/Scan100-8         	     256	     31917 ns/op	   3133143 keys/s	   35473 B/op	     212 allocs/op
+BenchmarkScanIO/Small/Overwritten/Scan100-8         	     256	     28798 ns/op	   3472481 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Small/Overwritten/Scan100-8         	     256	     28038 ns/op	   3566639 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Small/Overwritten/Scan1000-8        	     256	    257284 ns/op	   3886760 keys/s	  308801 B/op	    2007 allocs/op
+BenchmarkScanIO/Small/Overwritten/Scan1000-8        	     256	    253944 ns/op	   3937871 keys/s	  308440 B/op	    2007 allocs/op
+BenchmarkScanIO/Small/Overwritten/Scan1000-8        	     256	    254722 ns/op	   3925856 keys/s	  308440 B/op	    2007 allocs/op
+BenchmarkScanIO/Small/Compacted/Scan100-8           	     256	     30197 ns/op	   3311558 keys/s	   33309 B/op	     208 allocs/op
+BenchmarkScanIO/Small/Compacted/Scan100-8           	     256	     27525 ns/op	   3633095 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkScanIO/Small/Compacted/Scan100-8           	     256	     26564 ns/op	   3764522 keys/s	   31144 B/op	     206 allocs/op
+BenchmarkScanIO/Small/Compacted/Scan1000-8          	     256	    260597 ns/op	   3837345 keys/s	  308460 B/op	    2006 allocs/op
+BenchmarkScanIO/Small/Compacted/Scan1000-8          	     256	    260300 ns/op	   3841714 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkScanIO/Small/Compacted/Scan1000-8          	     256	    258480 ns/op	   3868776 keys/s	  308345 B/op	    2006 allocs/op
+BenchmarkScanIO/Million/Sequential/Scan100-8        	     256	     40046 ns/op	   2497155 keys/s	   44519 B/op	     222 allocs/op
+BenchmarkScanIO/Million/Sequential/Scan100-8        	     256	     30887 ns/op	   3237586 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Million/Sequential/Scan100-8        	     256	     28694 ns/op	   3485087 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Million/Sequential/Scan1000-8       	     256	    289123 ns/op	   3458737 keys/s	  371078 B/op	    2087 allocs/op
+BenchmarkScanIO/Million/Sequential/Scan1000-8       	     256	    284748 ns/op	   3511873 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkScanIO/Million/Sequential/Scan1000-8       	     256	    280077 ns/op	   3570445 keys/s	  361184 B/op	    2085 allocs/op
+BenchmarkScanIO/Million/Shuffled/Scan100-8          	     256	   2008999 ns/op	     49776 keys/s	   41700 B/op	     222 allocs/op
+BenchmarkScanIO/Million/Shuffled/Scan100-8          	     256	    146213 ns/op	    683936 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Million/Shuffled/Scan100-8          	     256	     33587 ns/op	   2977335 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Million/Shuffled/Scan1000-8         	     256	   2316230 ns/op	    431736 keys/s	  353633 B/op	    2074 allocs/op
+BenchmarkScanIO/Million/Shuffled/Scan1000-8         	     256	    348911 ns/op	   2866057 keys/s	  308440 B/op	    2007 allocs/op
+BenchmarkScanIO/Million/Shuffled/Scan1000-8         	     256	    322107 ns/op	   3104556 keys/s	  308440 B/op	    2007 allocs/op
+BenchmarkScanIO/Million/Overwritten/Scan100-8       	     256	     35392 ns/op	   2825529 keys/s	   44613 B/op	     226 allocs/op
+BenchmarkScanIO/Million/Overwritten/Scan100-8       	     256	     29248 ns/op	   3419070 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Million/Overwritten/Scan100-8       	     256	     28281 ns/op	   3535891 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Million/Overwritten/Scan1000-8      	     256	    308843 ns/op	   3237893 keys/s	  371338 B/op	    2100 allocs/op
+BenchmarkScanIO/Million/Overwritten/Scan1000-8      	     256	    300509 ns/op	   3327690 keys/s	  361185 B/op	    2085 allocs/op
+BenchmarkScanIO/Million/Overwritten/Scan1000-8      	     256	    305146 ns/op	   3277116 keys/s	  361185 B/op	    2085 allocs/op
+BenchmarkScanIO/Million/Compacted/Scan100-8         	     256	     30479 ns/op	   3280965 keys/s	   39657 B/op	     217 allocs/op
+BenchmarkScanIO/Million/Compacted/Scan100-8         	     256	     26866 ns/op	   3722148 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Million/Compacted/Scan100-8         	     256	     26991 ns/op	   3704954 keys/s	   31240 B/op	     207 allocs/op
+BenchmarkScanIO/Million/Compacted/Scan1000-8        	     256	    282651 ns/op	   3537938 keys/s	  340355 B/op	    2044 allocs/op
+BenchmarkScanIO/Million/Compacted/Scan1000-8        	     256	    274710 ns/op	   3640199 keys/s	  308440 B/op	    2007 allocs/op
+BenchmarkScanIO/Million/Compacted/Scan1000-8        	     256	    273368 ns/op	   3658068 keys/s	  308440 B/op	    2007 allocs/op
+PASS
+ok  	github.com/mojura/kura	37.212s
+
+Raw positioned pair timing
+
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura/internal/valuelog
+cpu: Apple M3
+BenchmarkLog_PositionedPair/Individual-8         	  200000	       800.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLog_PositionedPair/Individual-8         	  200000	       668.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLog_PositionedPair/Individual-8         	  200000	       661.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLog_PositionedPair/Individual-8         	  200000	       692.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLog_PositionedPair/Individual-8         	  200000	       672.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLog_PositionedPair/Contiguous-8         	  200000	       361.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLog_PositionedPair/Contiguous-8         	  200000	       361.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLog_PositionedPair/Contiguous-8         	  200000	       359.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLog_PositionedPair/Contiguous-8         	  200000	       363.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkLog_PositionedPair/Contiguous-8         	  200000	       361.0 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/mojura/kura/internal/valuelog	1.334s
+
+Sequential profile command result
+
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkReadStages/VerifiedScan-8         	    8192	    284958 ns/op	   3509292 keys/s
+PASS
+ok  	github.com/mojura/kura	7.904s
+
+Sequential profile, CPU
+
+File: scan.test
+Type: cpu
+Time: 2026-12-01 14:17:29 PST
+Duration: 7.56s, Total samples = 4.33s (57.25%)
+Active filters:
+   focus=benchmarkScanPath
+Showing nodes accounting for 1.83s, 42.26% of 4.33s total
+      flat  flat%   sum%        cum   cum%
+     1.83s 42.26% 42.26%      1.83s 42.26%  syscall.rawsyscalln
+         0     0% 42.26%      1.82s 42.03%  github.com/mojura/kura.(*Iterator).Next
+         0     0% 42.26%      0.01s  0.23%  github.com/mojura/kura.(*Store).Scan
+         0     0% 42.26%      1.74s 40.18%  github.com/mojura/kura.(*generation).readValue
+         0     0% 42.26%      1.83s 42.26%  github.com/mojura/kura.(*kuraBenchmarkStore).scan
+         0     0% 42.26%      1.83s 42.26%  github.com/mojura/kura.BenchmarkReadStages.func1
+         0     0% 42.26%      1.83s 42.26%  github.com/mojura/kura.benchmarkDataset.scan
+         0     0% 42.26%      1.83s 42.26%  github.com/mojura/kura.benchmarkScanPath
+         0     0% 42.26%      0.01s  0.23%  github.com/mojura/kura.newIterator
+         0     0% 42.26%      0.09s  2.08%  github.com/mojura/kura/internal/cache.(*Cache).Read
+         0     0% 42.26%      0.09s  2.08%  github.com/mojura/kura/internal/disk.(*File).Read
+         0     0% 42.26%      0.08s  1.85%  github.com/mojura/kura/internal/tree.(*Cursor).Next
+         0     0% 42.26%      0.09s  2.08%  github.com/mojura/kura/internal/tree.(*Cursor).descend
+         0     0% 42.26%      0.08s  1.85%  github.com/mojura/kura/internal/tree.(*Cursor).nextLeaf
+         0     0% 42.26%      0.01s  0.23%  github.com/mojura/kura/internal/tree.MakeCursor (inline)
+         0     0% 42.26%      0.09s  2.08%  github.com/mojura/kura/internal/tree.Reader.ReadNode
+         0     0% 42.26%      1.74s 40.18%  github.com/mojura/kura/internal/valuelog.(*Log).Read
+         0     0% 42.26%      1.74s 40.18%  github.com/mojura/kura/internal/valuelog.(*Log).readRecord
+         0     0% 42.26%      1.74s 40.18%  github.com/mojura/kura/internal/valuelog.(*Log).readSmallRecord
+         0     0% 42.26%      1.83s 42.26%  internal/poll.(*FD).Pread
+         0     0% 42.26%      1.83s 42.26%  internal/poll.(*FD).Pread.func1 (inline)
+         0     0% 42.26%      1.83s 42.26%  internal/poll.ignoringEINTR2[go.shape.int] (inline)
+         0     0% 42.26%      1.83s 42.26%  os.(*File).ReadAt
+         0     0% 42.26%      1.83s 42.26%  os.(*File).pread (inline)
+         0     0% 42.26%      1.83s 42.26%  syscall.Pread (inline)
+         0     0% 42.26%      1.83s 42.26%  syscall.pread
+         0     0% 42.26%      1.83s 42.26%  syscall.syscall6
+         0     0% 42.26%      1.83s 42.26%  syscall.syscalln
+         0     0% 42.26%      1.83s 42.26%  testing.(*B).launch
+         0     0% 42.26%      1.83s 42.26%  testing.(*B).runN
+
+Sequential profile, alloc_space
+
+File: scan.test
+Type: alloc_space
+Time: 2026-12-01 14:17:36 PST
+Active filters:
+   focus=benchmarkScanPath
+Showing nodes accounting for 2836.46MB, 76.86% of 3690.31MB total
+Dropped 9 nodes (cum <= 18.45MB)
+      flat  flat%   sum%        cum   cum%
+ 2222.22MB 60.22% 60.22%  2222.22MB 60.22%  github.com/mojura/kura/internal/valuelog.(*Log).readRecord
+  445.23MB 12.06% 72.28%   445.23MB 12.06%  github.com/mojura/kura/internal/disk.(*File).Read
+     129MB  3.50% 75.78%      129MB  3.50%  bytes.Clone (inline)
+   35.50MB  0.96% 76.74%  2806.82MB 76.06%  github.com/mojura/kura.(*Iterator).Next
+       2MB 0.054% 76.79%  2847.46MB 77.16%  github.com/mojura/kura.benchmarkDataset.scan
+       1MB 0.027% 76.82%    38.64MB  1.05%  github.com/mojura/kura.newIterator
+       1MB 0.027% 76.85%   457.74MB 12.40%  github.com/mojura/kura/internal/tree.(*Cursor).descend
+    0.50MB 0.014% 76.86%   456.74MB 12.38%  github.com/mojura/kura/internal/cache.(*Cache).Read
+         0     0% 76.86%    38.64MB  1.05%  github.com/mojura/kura.(*Store).Scan
+         0     0% 76.86%  2351.22MB 63.71%  github.com/mojura/kura.(*generation).readValue
+         0     0% 76.86%  2845.46MB 77.11%  github.com/mojura/kura.(*kuraBenchmarkStore).scan
+         0     0% 76.86%  2847.96MB 77.17%  github.com/mojura/kura.BenchmarkReadStages.func1
+         0     0% 76.86%  2847.96MB 77.17%  github.com/mojura/kura.benchmarkScanPath
+         0     0% 76.86%   420.10MB 11.38%  github.com/mojura/kura/internal/tree.(*Cursor).Next
+         0     0% 76.86%   420.10MB 11.38%  github.com/mojura/kura/internal/tree.(*Cursor).nextLeaf
+         0     0% 76.86%    37.64MB  1.02%  github.com/mojura/kura/internal/tree.MakeCursor (inline)
+         0     0% 76.86%   456.74MB 12.38%  github.com/mojura/kura/internal/tree.Reader.ReadNode
+         0     0% 76.86%  2222.22MB 60.22%  github.com/mojura/kura/internal/valuelog.(*Log).Read
+         0     0% 76.86%  2222.22MB 60.22%  github.com/mojura/kura/internal/valuelog.(*Log).readSmallRecord
+         0     0% 76.86%  2847.46MB 77.16%  testing.(*B).launch
+         0     0% 76.86%  2847.96MB 77.17%  testing.(*B).runN
+
+Sequential profile, alloc_objects
+
+File: scan.test
+Type: alloc_objects
+Time: 2026-12-01 14:17:36 PST
+Active filters:
+   focus=benchmarkScanPath
+Showing nodes accounting for 11248889, 95.64% of 11762180 total
+Dropped 4 nodes (cum <= 58810)
+      flat  flat%   sum%        cum   cum%
+   4227201 35.94% 35.94%    4227201 35.94%  bytes.Clone (inline)
+   4045428 34.39% 70.33%    4045428 34.39%  github.com/mojura/kura/internal/valuelog.(*Log).readRecord
+   2326563 19.78% 90.11%   11086477 94.26%  github.com/mojura/kura.(*Iterator).Next
+    152920  1.30% 91.41%     283997  2.41%  github.com/mojura/kura/internal/cache.(*Cache).insert
+    152918  1.30% 92.71%     152918  1.30%  github.com/mojura/kura/internal/cache.(*Cache).remove
+    131077  1.11% 93.83%     131077  1.11%  container/list.(*List).insertValue (inline)
+    113980  0.97% 94.80%     113980  0.97%  github.com/mojura/kura/internal/disk.(*File).Read
+     49153  0.42% 95.21%   11248889 95.64%  github.com/mojura/kura.benchmarkDataset.scan
+     21846  0.19% 95.40%     594586  5.06%  github.com/mojura/kura/internal/tree.(*Cursor).descend
+     21845  0.19% 95.59%     572740  4.87%  github.com/mojura/kura/internal/cache.(*Cache).Read
+      5958 0.051% 95.64%     113259  0.96%  github.com/mojura/kura.newIterator
+         0     0% 95.64%     131077  1.11%  container/list.(*List).PushFront (inline)
+         0     0% 95.64%     113259  0.96%  github.com/mojura/kura.(*Store).Scan
+         0     0% 95.64%    8272629 70.33%  github.com/mojura/kura.(*generation).readValue
+         0     0% 95.64%   11199736 95.22%  github.com/mojura/kura.(*kuraBenchmarkStore).scan
+         0     0% 95.64%   11248987 95.64%  github.com/mojura/kura.BenchmarkReadStages.func1
+         0     0% 95.64%   11248987 95.64%  github.com/mojura/kura.benchmarkScanPath
+         0     0% 95.64%     152918  1.30%  github.com/mojura/kura/internal/cache.(*Cache).evict
+         0     0% 95.64%     487285  4.14%  github.com/mojura/kura/internal/tree.(*Cursor).Next
+         0     0% 95.64%     487285  4.14%  github.com/mojura/kura/internal/tree.(*Cursor).nextLeaf
+         0     0% 95.64%     107301  0.91%  github.com/mojura/kura/internal/tree.MakeCursor (inline)
+         0     0% 95.64%     572740  4.87%  github.com/mojura/kura/internal/tree.Reader.ReadNode
+         0     0% 95.64%    4045428 34.39%  github.com/mojura/kura/internal/valuelog.(*Log).Read
+         0     0% 95.64%    4045428 34.39%  github.com/mojura/kura/internal/valuelog.(*Log).readSmallRecord
+         0     0% 95.64%   11248889 95.64%  testing.(*B).launch
+         0     0% 95.64%   11248987 95.64%  testing.(*B).runN
+
+Shuffled profile command result
+
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkScanIO/Million/Shuffled/Scan1000-8         	    8192	    469787 ns/op	   2128623 keys/s
+PASS
+
+Shuffled profile, CPU
+
+File: layout-profile.test
+Type: cpu
+Time: 2026-12-01 14:26:14 PST
+Duration: 15.11s, Total samples = 13.94s (92.28%)
+Active filters:
+   focus=benchmarkScanPath
+Showing nodes accounting for 2.20s, 15.78% of 13.94s total
+      flat  flat%   sum%        cum   cum%
+     2.20s 15.78% 15.78%      2.20s 15.78%  syscall.rawsyscalln
+         0     0% 15.78%      2.20s 15.78%  github.com/mojura/kura.(*Iterator).Next
+         0     0% 15.78%      2.20s 15.78%  github.com/mojura/kura.(*generation).readValue
+         0     0% 15.78%      2.20s 15.78%  github.com/mojura/kura.(*kuraBenchmarkStore).scan
+         0     0% 15.78%      2.20s 15.78%  github.com/mojura/kura.benchmarkDataset.scan
+         0     0% 15.78%      2.20s 15.78%  github.com/mojura/kura.benchmarkScanIO.func2
+         0     0% 15.78%      2.20s 15.78%  github.com/mojura/kura.benchmarkScanPath
+         0     0% 15.78%      2.20s 15.78%  github.com/mojura/kura/internal/valuelog.(*Log).Read
+         0     0% 15.78%      2.20s 15.78%  github.com/mojura/kura/internal/valuelog.(*Log).readRecord
+         0     0% 15.78%      2.20s 15.78%  github.com/mojura/kura/internal/valuelog.(*Log).readSmallRecord
+         0     0% 15.78%      2.20s 15.78%  internal/poll.(*FD).Pread
+         0     0% 15.78%      2.20s 15.78%  internal/poll.(*FD).Pread.func1 (inline)
+         0     0% 15.78%      2.20s 15.78%  internal/poll.ignoringEINTR2[go.shape.int] (inline)
+         0     0% 15.78%      2.20s 15.78%  os.(*File).ReadAt
+         0     0% 15.78%      2.20s 15.78%  os.(*File).pread (inline)
+         0     0% 15.78%      2.20s 15.78%  syscall.Pread (inline)
+         0     0% 15.78%      2.20s 15.78%  syscall.pread
+         0     0% 15.78%      2.20s 15.78%  syscall.syscall6
+         0     0% 15.78%      2.20s 15.78%  syscall.syscalln
+         0     0% 15.78%      2.20s 15.78%  testing.(*B).launch
+         0     0% 15.78%      2.20s 15.78%  testing.(*B).runN
+
+Overwritten profile command result
+
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkScanIO/Million/Overwritten/Scan1000-8         	    8192	    318191 ns/op	   3142770 keys/s
+PASS
+
+Overwritten profile, CPU
+
+File: layout-profile.test
+Type: cpu
+Time: 2026-12-01 14:26:29 PST
+Duration: 10.96s, Total samples = 7.65s (69.80%)
+Active filters:
+   focus=benchmarkScanPath
+Showing nodes accounting for 2.13s, 27.84% of 7.65s total
+      flat  flat%   sum%        cum   cum%
+     2.13s 27.84% 27.84%      2.13s 27.84%  syscall.rawsyscalln
+         0     0% 27.84%      2.10s 27.45%  github.com/mojura/kura.(*Iterator).Next
+         0     0% 27.84%      0.03s  0.39%  github.com/mojura/kura.(*Store).Scan
+         0     0% 27.84%         2s 26.14%  github.com/mojura/kura.(*generation).readValue
+         0     0% 27.84%      2.13s 27.84%  github.com/mojura/kura.(*kuraBenchmarkStore).scan
+         0     0% 27.84%      2.13s 27.84%  github.com/mojura/kura.benchmarkDataset.scan
+         0     0% 27.84%      2.13s 27.84%  github.com/mojura/kura.benchmarkScanIO.func2
+         0     0% 27.84%      2.13s 27.84%  github.com/mojura/kura.benchmarkScanPath
+         0     0% 27.84%      0.03s  0.39%  github.com/mojura/kura.newIterator
+         0     0% 27.84%      0.13s  1.70%  github.com/mojura/kura/internal/cache.(*Cache).Read
+         0     0% 27.84%      0.13s  1.70%  github.com/mojura/kura/internal/disk.(*File).Read
+         0     0% 27.84%      0.10s  1.31%  github.com/mojura/kura/internal/tree.(*Cursor).Next
+         0     0% 27.84%      0.13s  1.70%  github.com/mojura/kura/internal/tree.(*Cursor).descend
+         0     0% 27.84%      0.10s  1.31%  github.com/mojura/kura/internal/tree.(*Cursor).nextLeaf
+         0     0% 27.84%      0.03s  0.39%  github.com/mojura/kura/internal/tree.MakeCursor (inline)
+         0     0% 27.84%      0.13s  1.70%  github.com/mojura/kura/internal/tree.Reader.ReadNode
+         0     0% 27.84%         2s 26.14%  github.com/mojura/kura/internal/valuelog.(*Log).Read
+         0     0% 27.84%         2s 26.14%  github.com/mojura/kura/internal/valuelog.(*Log).readRecord
+         0     0% 27.84%         2s 26.14%  github.com/mojura/kura/internal/valuelog.(*Log).readSmallRecord
+         0     0% 27.84%      2.13s 27.84%  internal/poll.(*FD).Pread
+         0     0% 27.84%      2.13s 27.84%  internal/poll.(*FD).Pread.func1 (inline)
+         0     0% 27.84%      2.13s 27.84%  internal/poll.ignoringEINTR2[go.shape.int] (inline)
+         0     0% 27.84%      2.13s 27.84%  os.(*File).ReadAt
+         0     0% 27.84%      2.13s 27.84%  os.(*File).pread (inline)
+         0     0% 27.84%      2.13s 27.84%  syscall.Pread (inline)
+         0     0% 27.84%      2.13s 27.84%  syscall.pread
+         0     0% 27.84%      2.13s 27.84%  syscall.syscall6
+         0     0% 27.84%      2.13s 27.84%  syscall.syscalln
+         0     0% 27.84%      2.13s 27.84%  testing.(*B).launch
+         0     0% 27.84%      2.13s 27.84%  testing.(*B).runN
+
+Compacted profile command result
+
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkScanIO/Million/Compacted/Scan1000-8         	    8192	    281626 ns/op	   3550812 keys/s
+PASS
+
+Compacted profile, CPU
+
+File: layout-profile.test
+Type: cpu
+Time: 2026-12-01 14:26:40 PST
+Duration: 11.87s, Total samples = 8.37s (70.49%)
+Active filters:
+   focus=benchmarkScanPath
+Showing nodes accounting for 2.03s, 24.25% of 8.37s total
+      flat  flat%   sum%        cum   cum%
+     2.03s 24.25% 24.25%      2.03s 24.25%  syscall.rawsyscalln
+         0     0% 24.25%      2.03s 24.25%  github.com/mojura/kura.(*Iterator).Next
+         0     0% 24.25%      2.03s 24.25%  github.com/mojura/kura.(*generation).readValue
+         0     0% 24.25%      2.03s 24.25%  github.com/mojura/kura.(*kuraBenchmarkStore).scan
+         0     0% 24.25%      2.03s 24.25%  github.com/mojura/kura.benchmarkDataset.scan
+         0     0% 24.25%      2.03s 24.25%  github.com/mojura/kura.benchmarkScanIO.func2
+         0     0% 24.25%      2.03s 24.25%  github.com/mojura/kura.benchmarkScanPath
+         0     0% 24.25%      2.03s 24.25%  github.com/mojura/kura/internal/valuelog.(*Log).Read
+         0     0% 24.25%      2.03s 24.25%  github.com/mojura/kura/internal/valuelog.(*Log).readRecord
+         0     0% 24.25%      2.03s 24.25%  github.com/mojura/kura/internal/valuelog.(*Log).readSmallRecord
+         0     0% 24.25%      2.03s 24.25%  internal/poll.(*FD).Pread
+         0     0% 24.25%      2.03s 24.25%  internal/poll.(*FD).Pread.func1 (inline)
+         0     0% 24.25%      2.03s 24.25%  internal/poll.ignoringEINTR2[go.shape.int] (inline)
+         0     0% 24.25%      2.03s 24.25%  os.(*File).ReadAt
+         0     0% 24.25%      2.03s 24.25%  os.(*File).pread (inline)
+         0     0% 24.25%      2.03s 24.25%  syscall.Pread (inline)
+         0     0% 24.25%      2.03s 24.25%  syscall.pread
+         0     0% 24.25%      2.03s 24.25%  syscall.syscall6
+         0     0% 24.25%      2.03s 24.25%  syscall.syscalln
+         0     0% 24.25%      2.03s 24.25%  testing.(*B).launch
+         0     0% 24.25%      2.03s 24.25%  testing.(*B).runN

@@ -113,7 +113,9 @@ Read external records up to 1 KiB with one positioned call while preserving the 
 
 ### KURA-04 — Reduce per-entry scan I/O where locality permits
 
-- [ ] Task complete
+- [x] Task complete
+
+Kept one positioned read per small external result. Million-key offsets were fully adjacent after sequential writes and compaction, but only 0.4% adjacent after shuffled insertion. Batching ordered pairs would require lookahead and nearly double requested bytes when callers stop after the first external result. [KURA-04 report](benchmarks/performance/kura-04.md)
 
 - Re-profile mixed scans after KURA-02/03. Establish physical record adjacency in sequential, shuffled, overwritten and compacted data. Quantify the fraction of remaining time due to individual value-log reads.
 - Only if justified, evaluate a small bounded contiguous-read strategy using existing ownership/lifetime mechanisms. Avoid sorting logical results by physical offset, unbounded buffering, extra goroutines, speculative prefetch, or a second cache. Keep output order, error timing/semantics, bounds, snapshot isolation and owned results; validate every consumed record. Handle short reads and noncontiguous offsets via the simple existing path.
