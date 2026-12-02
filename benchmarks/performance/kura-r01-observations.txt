@@ -1,0 +1,126 @@
+KURA-R01 diagnostic observations, 2026-12-02
+Source e7e9572a4a6517166b590a7a26a075a719db091f; Apple M3; macOS 26.5.2/APFS; Go 1.27.2 darwin/arm64.
+ReadAt baseline and fixed-prefix mmap prototype. Third-party database figures are in kura-r00-million.txt.
+Every row is one fresh process. Pair 1 and 3 run readat→mapped; pair 2 runs mapped→readat.
+Warm rows list pass 2 after the same ordered Point, Scan100 and Scan1000 pass and file-hash priming.
+Columns: dataset pair arm Point p50/p99 ns, Scan100/Scan1000 scans/s,
+Point/Scan100/Scan1000 B/key and allocs/key; process RSS and footprint in MiB, reclaims, faults.
+
+Sequential  1 readat 1458/3333   31636/3741   3184.438/4.782 401.838/2.188 367.673/2.085 161.0/158.0 10496 0
+Sequential  1 mapped 1417/4084   91107/10482  3152.622/4.782 369.838/2.188 335.715/2.085 391.3/160.3 25240 0
+Sequential  2 readat 1500/3500   34069/3750   3184.440/4.782 401.837/2.188 367.673/2.085 160.7/157.6 10474 0
+Sequential  2 mapped 1375/3042   94708/10658  3152.701/4.782 369.837/2.188 335.673/2.085 391.5/160.5 25255 0
+Sequential  3 readat 1500/3458   35261/3743   3184.438/4.782 401.837/2.188 367.673/2.085 159.6/156.7 10409 0
+Sequential  3 mapped 1416/3167   95358/10654  3152.620/4.782 369.837/2.188 335.673/2.085 392.2/161.3 25303 0
+Shuffled    1 readat 1375/3167   24956/3144   2704.383/4.145 376.530/2.153 346.058/2.056 160.9/157.9 10486 10
+Shuffled    1 mapped 1292/2917   63741/7827   2672.563/4.145 344.529/2.153 314.058/2.056 414.7/161.5 26740 0
+Shuffled    2 readat 1416/3542   25096/3138   2704.381/4.145 376.530/2.153 346.058/2.056 161.8/158.8 10552 0
+Shuffled    2 mapped 1291/2792   52928/6499   2672.563/4.145 344.529/2.153 314.058/2.056 414.3/161.2 26717 0
+Shuffled    3 readat 1375/3291   25897/3108   2704.383/4.145 376.530/2.153 346.058/2.056 160.8/157.9 10484 0
+Shuffled    3 mapped 1334/4000   59611/7788   2672.563/4.145 344.529/2.153 314.058/2.056 416.3/163.1 26839 0
+Overwritten 1 readat 1459/3417   30973/3421   3184.220/4.778 401.802/2.186 367.658/2.084 162.0/159.0 10560 0
+Overwritten 1 mapped 1458/4333   61184/9528   3152.402/4.778 369.803/2.186 335.658/2.084 437.8/160.7 28221 0
+Overwritten 2 readat 1500/3459   32111/3443   3184.220/4.778 401.802/2.186 367.658/2.084 160.5/157.5 10466 0
+Overwritten 2 mapped 1416/4000   66268/9312   3152.402/4.778 369.802/2.186 335.658/2.084 437.8/160.5 28219 0
+Overwritten 3 readat 1459/3417   29517/3401   3184.220/4.778 401.802/2.186 367.679/2.084 160.4/157.4 10461 0
+Overwritten 3 mapped 1417/3500   79948/9589   3152.406/4.778 369.802/2.186 335.658/2.084 437.3/160.1 28185 0
+Compacted   1 readat 1291/2959   33435/3712   2204.362/3.512 353.080/2.124 329.817/2.035 164.7/161.7 10744 1
+Compacted   1 mapped  958/2625  108954/11567  2172.544/3.512 321.075/2.124 297.817/2.035 392.0/161.2 25285 2
+Compacted   2 readat 1250/2875   34004/3628   2204.362/3.512 353.075/2.124 329.817/2.035 163.6/160.6 10669 0
+Compacted   2 mapped  958/2667  106426/11695  2172.625/3.512 321.075/2.124 297.817/2.035 392.6/161.6 25322 0
+Compacted   3 readat 1333/4375   35957/3659   2204.362/3.512 353.075/2.124 329.817/2.035 164.6/161.6 10735 0
+Compacted   3 mapped  958/2584  107546/11785  2172.546/3.512 321.075/2.124 297.817/2.035 392.9/161.9 25340 0
+Inline      1 readat 1334/3000  115004/16648  3158.608/5.097 157.188/2.230 117.491/2.114 161.1/158.1 10499 0
+Inline      1 mapped 1333/2958  116456/16407  3158.606/5.097 157.188/2.230 117.491/2.114 160.6/157.7 10477 0
+Inline      2 readat 1333/2875   92430/17410  3158.608/5.097 157.188/2.230 117.491/2.114 161.2/158.3 10514 1
+Inline      2 mapped 1375/3250  142242/17605  3158.606/5.097 157.188/2.230 117.491/2.114 161.4/158.4 10528 0
+Inline      3 readat 1334/2875   82597/17864  3158.606/5.097 157.188/2.230 117.491/2.114 160.8/157.8 10489 0
+Inline      3 mapped 1334/3083  144830/16374  3158.606/5.097 157.188/2.230 117.491/2.114 161.2/158.3 10517 0
+External    1 readat 1916/3583   19749/2017   3049.011/4.246 649.839/2.155 618.050/2.056 166.8/163.8 10874 1
+External    1 mapped 1458/3084   72713/7473   2985.094/4.246 585.839/2.155 554.049/2.056 627.3/169.8 40349 0
+External    2 readat 1916/3625   19960/2016   3049.092/4.246 649.839/2.155 618.049/2.056 166.7/163.7 10868 1
+External    2 mapped 1417/3167   63006/7366   2985.173/4.247 585.840/2.155 554.050/2.056 624.7/166.9 40184 0
+External    3 readat 1875/3542   19543/2013   3049.011/4.246 649.839/2.155 618.049/2.056 166.4/163.4 10850 0
+External    3 mapped 1458/3167   62687/7338   2985.092/4.246 585.839/2.155 554.050/2.056 625.8/167.8 40251 0
+
+Sequential first-use Scan1000 only. Primed file cache, no public warm-up, fresh index cache/PTEs.
+Columns: pair arm scans/s, B/key / allocs/key, RSS MiB / footprint MiB, reclaims, faults.
+1 readat 3424 375.759/2.077 120.2/117.3 7885 0
+1 mapped 8701 343.738/2.077 177.5/116.6 11547 2
+2 readat 3452 375.738/2.077 120.8/117.8 7916 0
+2 mapped 8188 343.759/2.077 177.8/116.9 11570 0
+3 readat 3399 375.738/2.077 120.4/117.4 7895 0
+3 mapped 8400 343.738/2.077 180.3/119.4 11731 0
+
+Focused repeat. Each row is a process median [min–max] across passes after pass 1.
+Inline Scan100/s: 24 passes; overwritten point p99 ns: 8 passes.
+Inline      1 readat 240141 [206486–248483]
+Inline      1 mapped 244226 [216087–249442]
+Inline      2 readat 250173 [232428–253361]
+Inline      2 mapped 243336 [229803–249088]
+Inline      3 readat 249017 [233027–254568]
+Inline      3 mapped 244898 [231578–251299]
+Overwritten 1 readat 3500 [3292–4791]
+Overwritten 1 mapped 3125 [3000–3666]
+Overwritten 2 readat 3459 [3416–4000]
+Overwritten 2 mapped 3250 [3000–3625]
+Overwritten 3 readat 3708 [3583–4625]
+Overwritten 3 mapped 3208 [3000–3333]
+
+Warm 526-byte stage probe. Columns: ns/op from five repetitions, B/op, allocs/op.
+PositionedTransport  329.2, 338.2, 326.6, 329.7, 335.9        0 0
+MappedTransport      24.22, 24.35, 24.33, 24.34, 24.32        0 0
+Validation           41.08, 41.72, 40.92, 40.84, 40.98        0 0
+OwnedCopy            50.16, 51.49, 52.87, 51.65, 51.46        512 1
+PositionedFull       426.6, 426.7, 425.7, 428.5, 428.3        576 1
+MappedFull           95.37, 96.09, 96.06, 95.52, 97.35        512 1
+
+CPU profiles, separate from timed observations. Focus r01Scans (48 rounds each of 256 Scan1000 calls)
+or r01Points (24 rounds each of 65,536 Get calls). Representative filtered cumulative samples:
+Scan1000 readat
+  Duration: 3.76s, Total samples = 3860ms (102.59%)
+  Showing nodes accounting for 2960ms, 76.68% of 3860ms total
+  0     0% 76.68%     2780ms 72.02%  github.com/mojura/kura/internal/valuelog.(*Log).readRecord
+  0     0% 76.68%      190ms  4.92%  github.com/mojura/kura/internal/disk.(*File).Read
+Scan1000 mapped
+  Duration: 1.32s, Total samples = 2.01s (152.33%)
+  Showing nodes accounting for 0.96s, 47.76% of 2.01s total
+  0     0%     0%      0.94s 46.77%  github.com/mojura/kura/internal/disk.(*File).Read
+  0     0% 46.77%      0.02s     1%  github.com/mojura/kura/internal/valuelog.readMappedRecord
+Point readat
+  Duration: 2.75s, Total samples = 3.08s (112.13%)
+  Showing nodes accounting for 1.87s, 60.71% of 3.08s total
+  0     0% 60.39%      1.55s 50.32%  github.com/mojura/kura/internal/disk.(*File).Read
+  0     0% 60.39%      0.31s 10.06%  github.com/mojura/kura/internal/valuelog.(*Log).readRecord
+Point mapped
+  Duration: 2.44s, Total samples = 2.74s (112.39%)
+  Showing nodes accounting for 1.51s, 55.11% of 2.74s total
+  0     0% 54.74%      1.46s 53.28%  github.com/mojura/kura/internal/disk.(*File).Read
+
+Fixture checkpoint bytes and SHA-256; both files verified before every paired process.
+{"Layout":"Sequential","Generation":"gen-3805616240","Root":74301440,"IndexBytes":74305536,"LogBytes":263000000,"IndexSHA":"760b438415b28dcc013c7f9e7d64420d4c53a178f35d6d601a597d432cf9ec9f","LogSHA":"aaec320e796569e8e9628ee8c2f1df0ee110349feb805ef3f617850c9aa20284"}
+{"Layout":"Shuffled","Generation":"gen-3312431353","Root":2705625088,"IndexBytes":2705629184,"LogBytes":263000000,"IndexSHA":"bf59dccbe8cd5066eb020c77e4a34f9413f5ba3ed06f716061e316d5892e1462","LogSHA":"9c3e4ab1aeac5601ca70f20bea656491c0683b35953b6fafd044cd0c4887b8ae"}
+{"Layout":"Overwritten","Generation":"gen-4131121944","Root":1030213632,"IndexBytes":1030217728,"LogBytes":328705816,"IndexSHA":"5d17803fa526eb35b1e7e15809fcd4b9117aa483f98a1616c3332d983da9a1eb","LogSHA":"0ba8c29751da325bf943b505cfcb65ceb62f78e0b48c4717ff3d48f2bda2780a"}
+{"Layout":"Compacted","Generation":"gen-2022982059","Root":35495936,"IndexBytes":35500032,"LogBytes":263000000,"IndexSHA":"f7ed5899010ee74b1f361e7b3075db1fae02d22ce299375df93144794a4da984","LogSHA":"aaec320e796569e8e9628ee8c2f1df0ee110349feb805ef3f617850c9aa20284"}
+{"Layout":"Inline","Generation":"gen-4255023359","Root":94961664,"IndexBytes":94965760,"LogBytes":0,"IndexSHA":"805324b39d6146f481946eae20fddc70a071d2d99ec39a1983393396665faf26","LogSHA":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}
+{"Layout":"External","Generation":"gen-2012671125","Root":53424128,"IndexBytes":53428224,"LogBytes":526000000,"IndexSHA":"82abf045fb77d465fb49d86829920b961295af847b9a52e54c22b66f01a96d8d","LogSHA":"548c2771fec7452dafae9c3722449cee8d2d71c3b17f7046fccad611ed49afa0"}
+
+Measured binary SHA-256
+06d1475adf9da7aef0faabc661e3f3203a62c058f5505ee969912e86f14d3ce1  readat.test
+e95464954ae79542748c4a3b1c19882b7f1a8b603fca46ec1496debf482695f5  mapped.test
+
+Reproduction inputs SHA-256
+94bc88538cb2a23f9991e58d5cb5b06cd40241343a19732c21759d1330af04a7  hook-baseline.go
+cd3eb53fe42d93a0328e41352588d08b6aede269e1904a8998e4fd525647b99b  hook-mapped.go
+116c525ca8e55723a7fac0581a45419ee78cbe65a78f59c4a7672028df597f88  r01_harness_test.go
+117e28014c688121f6f1859811b86cac35c28083d18b0fbf0deb2c3983fec96c  r01_lifecycle_test.go
+c8ff08f3635bfa6aa5a48a790c1fb097f8dabb6461e38c012a62cd49ccd6b0ae  r01_stages_test.go
+c43263bc558c4129f60fcc5322390569ed08ff34e07e546f551a75ad811a4d27  r01_test.go
+c0b09373ab79d5bc9048c362b782b53c36d3fea7416acfd0e09191d727c5248b  compare.sh
+c2192f75793e42cf7e710c7125fca8476c0c4b299aa8326b931f51180e536197  followup.sh
+2004fe89b7941d9b0b8cfc7b032abad951ba36b311b1436de929f1cbe75408fe  profiles.sh
+05503a5d236dcd1869e95e2f0ff65744015dc3ee0d392ef5f1ae687a62f9b37c  repeat.sh
+f399df5076dddd78dc70dda772191b1f419ba15b0cd35997e31f6d8acf62914b  reproduce.sh
+f030c7b0b84122d8435db7d232d612dea534389edd49aeba226987c7d234174b  prime.py
+7a20881d4c40863d82358d2d0b4a73cb3b6e313e1e07411f10bc2719f4356dc6  summarize.py
+dfb02032bea9b3bed2331a80e532de72a5989ff5a4853fddc2b0d4cba9d053ac  mapping.patch

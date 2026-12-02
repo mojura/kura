@@ -91,7 +91,7 @@ Round 2 explicitly authorizes **bounded, reversible experiments** with read-only
 
 ### KURA-R01 — Eliminate per-record read overhead: read-only mmap feasibility
 
-- [ ] Investigation concluded
+- [x] Investigation concluded. [Diagnostic report](benchmarks/performance/kura-r01.md) and scratch prototype are ready for design review. Production mmap approval is pending.
 
 Test whether explicit positioned file reads, rather than checksumming/copying, are the dominant avoidable cost. Measure record read, validation, materialization, and full public Get/Scan separately; compare existing `ReadAt` with a bounded read-only mapping prototype. Prioritize the external value log independently from the index.
 
