@@ -17,10 +17,14 @@ The historical ordered footprint was 337.3 MB for Kura and 588.8 MB for bbolt. T
 
 ## Phase gates
 
-| Phase | Status at KURA-R00 |
+| Phase | Status after KURA-R01 |
 |---|---|
 | R0 · Baseline | Diagnostic-only. Baseline and hotspot measurements recorded. |
 | R · Read | Gate thresholds are unmet. |
 | W · Durable writes | Write work waits for read-gate acceptance. The ordered-write threshold is currently unmet and the shuffled advantage is 2.00×. |
 
 Point medians need to fall 13.9% and 40.9% to reach the paired ceilings of 1.615 and 3.178 µs. Individual paired p99 ratios ranged from 1.16× to 2.28× as bbolt's p99 varied. The scans need 2.73× and 2.60× their current throughput, or about 94,443 and 9,316 scans/s. That corresponds to reducing median scan time from 28.94 to 10.59 µs and from 279.49 to 107.34 µs. Ordered writes need 9.4% more throughput to reach the 90% gate (about 260,274 writes/s).
+
+## KURA-R01 diagnostic checkpoint
+
+Three matched prototype pairs across each of six layouts found sequential mixed medians of 94,708 Scan100/s and 10,654 Scan1000/s, up 2.78× and 2.85× from the corresponding ReadAt arms. Peak process RSS increased by 231 MiB on that fixture, and point p99 varied. The prototype ran on verified disposable files under a different warm-up protocol. The accepted production metrics above still come from R00. The next decision is whether to investigate a bounded compaction-only design under the existing error guarantees and a measured memory budget. [KURA-R01 report](kura-r01.md) · [Raw observations](kura-r01-observations.txt)
