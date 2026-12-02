@@ -99,11 +99,14 @@ func (v *Log) Read(key []byte, ref Ref) (value []byte, err error) {
 	}
 
 	var payload = make([]byte, int(payloadSize))
+	// Checksum the lengths in the payload buffer so the header stays on the stack.
+	var lengthBytes = copy(payload, header[4:])
+	var checksum = crc32.ChecksumIEEE(payload[:lengthBytes])
 	if _, err = v.file.ReadAt(payload, int64(ref.Offset)+HeaderSize); err != nil {
 		return nil, fmt.Errorf("read value payload at offset %d: %w", ref.Offset, err)
 	}
 
-	var checksum = crc32.Update(crc32.ChecksumIEEE(header[4:]), crc32.IEEETable, payload)
+	checksum = crc32.Update(checksum, crc32.IEEETable, payload)
 	if checksum != binary.LittleEndian.Uint32(header[:4]) || !bytes.Equal(key, payload[:len(key)]) {
 		return nil, ErrInvalidRecord
 	}
