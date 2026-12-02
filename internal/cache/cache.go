@@ -8,8 +8,6 @@ import (
 	"sync/atomic"
 )
 
-type cacheBucket []*cacheFrame
-
 // NewCache wraps a reader of immutable pages with a bounded SIEVE cache.
 func NewCache(load func(uint64) (*disk.Page, error), capacity int) (c *Cache) {
 	return &Cache{load: load, buckets: make([]atomic.Pointer[cacheBucket], max(0, capacity))}
@@ -80,14 +78,15 @@ func (c *Cache) lookup(offset uint64) (f *cacheFrame) {
 
 func (c *Cache) insert(f *cacheFrame) {
 	b := c.bucket(f.offset)
-	var frames cacheBucket
-	if previous := b.Load(); previous != nil {
-		frames = make(cacheBucket, 0, len(*previous)+1)
-		frames = append(frames, (*previous)...)
+	var previous cacheBucket
+	if current := b.Load(); current != nil {
+		previous = *current
 	}
 
-	frames = append(frames, f)
-	b.Store(&frames)
+	var frames = newCacheBucket(len(previous) + 1)
+	copy(*frames, previous)
+	(*frames)[len(previous)] = f
+	b.Store(frames)
 	c.order.PushFront(f)
 }
 
@@ -99,14 +98,16 @@ func (c *Cache) remove(f *cacheFrame) {
 		return
 	}
 
-	var frames = make(cacheBucket, 0, len(previous)-1)
+	var frames = newCacheBucket(len(previous) - 1)
+	var i int
 	for _, entry := range previous {
 		if entry != f {
-			frames = append(frames, entry)
+			(*frames)[i] = entry
+			i++
 		}
 	}
 
-	b.Store(&frames)
+	b.Store(frames)
 }
 
 func (c *Cache) evict() (evicted bool) {

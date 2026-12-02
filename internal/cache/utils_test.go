@@ -7,7 +7,7 @@ import (
 	"github.com/mojura/kura/internal/disk"
 )
 
-func makeCacheTestDisk(t *testing.T, count int) (d *disk.File) {
+func makeCacheTestDisk(t testing.TB, count int) (d *disk.File) {
 	t.Helper()
 	var err error
 	if d, err = disk.NewFile(filepath.Join(t.TempDir(), "index"), true); err != nil {
@@ -28,6 +28,14 @@ func makeCacheTestDisk(t *testing.T, count int) (d *disk.File) {
 	}
 
 	return d
+}
+
+func checkBenchmarkPage(b *testing.B, read func(uint64) (*disk.Page, error), i int) {
+	p, err := read(uint64(disk.DataStart + i*disk.PageSize))
+	if err != nil || p[0] != byte(i+1) {
+		b.Helper()
+		b.Errorf("read page %d: %v", i, err)
+	}
 }
 
 func readCacheTestPage(t *testing.T, c *Cache, index int) (p *disk.Page) {
