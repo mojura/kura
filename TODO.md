@@ -8,7 +8,7 @@ This roadmap supersedes the unfinished portion of the original optimization road
 
 ## Transition from Round 1
 
-- [ ] KURA-R00: Establish the verified Round 2 starting point.
+- [x] KURA-R00: Establish the verified Round 2 starting point. [Diagnostic report](benchmarks/performance/kura-r00.md)
 
 The maintainer reports that Round 1 is currently on KURA-11 (page encoding and durable I/O). Let that task finish safely; do not start KURA-12 or KURA-13. If it has already advanced, preserve the actual completed work and document the transition. Never reset, discard, merge, squash, or rewrite existing branches/PRs. If KURA-11 is incomplete and cannot be safely finalized, preserve a checkpoint and ask the maintainer before adopting incomplete code as a baseline.
 
