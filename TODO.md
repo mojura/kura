@@ -125,7 +125,9 @@ Kept one positioned read per small external result. Million-key offsets were ful
 
 ### KURA-05 — Simplify cached page access and decoding
 
-- [ ] Task complete
+- [x] Task complete
+
+Packed singleton buckets into one allocation. The million-key Get workload saved 36,565 allocations at the same byte count, and 4,096 resident pages occupied the same heap size with 1,355 fewer live objects. The comparison and read controls showed no repeatable timing shift. [KURA-05 report](benchmarks/performance/kura-05.md)
 
 - Profile cache hits/misses, cache lock contention, tree page parsing and disk reads. Determine whether immutable cached pages are copied, decoded or validated repeatedly and why.
 - Remove only demonstrably redundant work. Reuse validated immutable state only with a proof that its backing storage cannot change or be reused within a live snapshot. Preserve corruption detection at the correct boundary, generation isolation, cache bounds and safe eviction.
