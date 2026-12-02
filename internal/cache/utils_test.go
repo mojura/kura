@@ -31,9 +31,9 @@ func makeCacheTestDisk(t testing.TB, count int) (d *disk.File) {
 }
 
 func checkBenchmarkPage(b *testing.B, read func(uint64) (*disk.Page, error), i int) {
-	b.Helper()
 	p, err := read(uint64(disk.DataStart + i*disk.PageSize))
 	if err != nil || p[0] != byte(i+1) {
+		b.Helper()
 		b.Errorf("read page %d: %v", i, err)
 	}
 }
