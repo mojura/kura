@@ -134,3 +134,16 @@ func decodeValue(body []byte) (value []byte, ref valuelog.Ref, err error) {
 		return nil, ref, errInvalidNode
 	}
 }
+
+func decodeChild(body []byte) (offset uint64, err error) {
+	if len(body) != childSize {
+		return 0, errInvalidNode
+	}
+
+	offset = binary.LittleEndian.Uint64(body)
+	if !disk.ValidOffset(offset) {
+		return 0, errInvalidNode
+	}
+
+	return offset, nil
+}

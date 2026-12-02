@@ -137,7 +137,9 @@ Packed singleton buckets into one allocation. The million-key Get workload saved
 
 ### KURA-06 — Shorten point lookup and snapshot lifecycle paths
 
-- [ ] Task complete
+- [x] Task complete
+
+Direct branch reference decoding reduced cache-fitting tree lookup time by 4.6% and public misses by 8.3%. The full paired Kura timing medians stayed within 2.3%, and the existing generation reference protocol passed the pinned Get lifecycle stress test. [KURA-06 report](benchmarks/performance/kura-06.md)
 
 - Profile `Store.Get`, snapshot acquisition/release, root traversal, key comparison/search, synchronization, interface calls and escapes after prior passes.
 - Remove avoidable locks, allocations, repeated state checks or indirection only when ownership and atomic publication remain provably safe. Do not weaken generation pinning, introduce lock-free reclamation, or bypass snapshot isolation. Prefer existing synchronization over clever fast paths.

@@ -71,16 +71,8 @@ func (c cell) encode(kind nodeType, dst []byte) {
 
 func (c *cell) decode(kind nodeType, body []byte) (err error) {
 	if kind == nodeBranch {
-		if len(body) != childSize {
-			return errInvalidNode
-		}
-
-		c.child = binary.LittleEndian.Uint64(body)
-		if !disk.ValidOffset(c.child) {
-			return errInvalidNode
-		}
-
-		return nil
+		c.child, err = decodeChild(body)
+		return err
 	}
 
 	c.value, c.ref, err = decodeValue(body)

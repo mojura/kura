@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mojura/kura/internal/disk"
@@ -201,4 +202,96 @@ func Test_Store_CommitSkipsUnreachableEdits(t *testing.T) {
 		t.Fatalf("unexpected metadata for one batched leaf: %+v", g.index.Metadata())
 	}
 	assertStoreContents(t, s, map[string][]byte{"kept": big, "updated": []byte("inline")})
+}
+
+func Test_Store_GetDuringGenerationChanges(t *testing.T) {
+	s := openTestStore(t, t.TempDir())
+	var (
+		key    = []byte("key")
+		before = bytes.Repeat([]byte{'a'}, 512)
+		after  = bytes.Repeat([]byte{'b'}, 65)
+		err    error
+	)
+
+	if err = s.Put(key, before); err != nil {
+		t.Fatal(err)
+	}
+	var it *Iterator
+	if it, err = s.Scan(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if closeErr := it.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	}()
+
+	var (
+		old     = s.live.Load().generation
+		read    = old.read
+		block   atomic.Bool
+		started = make(chan struct{})
+		resume  = make(chan struct{})
+		done    = make(chan struct{})
+		value   []byte
+		readErr error
+	)
+
+	block.Store(true)
+	old.read = func(offset uint64) (*disk.Page, error) {
+		if block.CompareAndSwap(true, false) {
+			close(started)
+			<-resume
+		}
+		return read(offset)
+	}
+	go func() {
+		defer close(done)
+		value, readErr = s.Get(key)
+	}()
+	defer func() {
+		close(resume)
+		<-done
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatalf("Get exited before reading its snapshot: %v", readErr)
+	}
+
+	if err = s.Put(key, after); err != nil {
+		t.Fatal(err)
+	}
+	assertStoreValue(t, s, key, after)
+	if err = s.Compact(); err != nil {
+		t.Fatal(err)
+	}
+	if live := s.live.Load().generation; live == old {
+		t.Fatal("compaction did not publish a new generation")
+	}
+	assertStoreValue(t, s, key, after)
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Get(key); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Get on closed store returned %v", err)
+	}
+	if refs := old.refs.Load(); refs != 2 {
+		t.Fatalf("retired generation has %d references, want Get and iterator", refs)
+	}
+
+	resume <- struct{}{}
+	<-done
+	if readErr != nil || !bytes.Equal(value, before) {
+		t.Fatalf("pinned Get returned %q, %v", value, readErr)
+	}
+	if refs := old.refs.Load(); refs != 1 {
+		t.Fatalf("retired generation has %d references, want iterator only", refs)
+	}
+	if !it.Next() || !bytes.Equal(it.Key(), key) || !bytes.Equal(it.Value(), before) {
+		t.Fatalf("pinned iterator lost the original value: %v", it.Err())
+	}
+	if it.Next() || it.Err() != nil || old.refs.Load() != 0 {
+		t.Fatalf("iterator did not exhaust and release the generation: %v", it.Err())
+	}
 }
