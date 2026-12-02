@@ -46,6 +46,100 @@ func Test_Store_GroupCommit(t *testing.T) {
 	}
 }
 
+func Test_Writer_CommitAppliesRequestsInOrder(t *testing.T) {
+	dir := t.TempDir()
+	s := openTestStore(t, dir)
+	if err := s.write([]tree.Mutation{
+		{Key: []byte("removed"), Value: []byte("original")},
+		{Key: []byte("shared"), Value: []byte("original")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	it, err := s.Scan([]byte("shared"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := it.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	var (
+		key   = []byte("shared")
+		want  = bytes.Repeat([]byte{1}, 512)
+		value = bytes.Clone(want)
+		batch = []writeRequest{
+			{mutations: []tree.Mutation{
+				{Key: key, Value: []byte("first update")},
+				{Key: []byte("removed"), Value: []byte("first update")},
+			}, result: make(chan error, 1)},
+			{result: make(chan error, 1)},
+			{mutations: []tree.Mutation{
+				{Key: key, Remove: true},
+				{Key: []byte("removed"), Remove: true},
+			}, result: make(chan error, 1)},
+			{mutations: []tree.Mutation{{Key: key, Value: value}}, result: make(chan error, 1)},
+		}
+		before = s.live.Load().generation.index.Metadata().TxID
+	)
+
+	// Call the writer commit directly to exercise a fixed group with the queue idle.
+	s.writer.commit(s, batch)
+	for i, req := range batch {
+		if err = <-req.result; err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+	}
+
+	clear(key)
+	clear(value)
+	if got := s.live.Load().generation.index.Metadata().TxID; got != before+1 {
+		t.Fatalf("group transaction ID = %d, want %d", got, before+1)
+	}
+	if !it.Next() || string(it.Key()) != "shared" || string(it.Value()) != "original" {
+		t.Fatalf("pinned snapshot lost the original entry: %v", it.Err())
+	}
+	if it.Next() || it.Err() != nil {
+		t.Fatalf("pinned snapshot did not exhaust cleanly: %v", it.Err())
+	}
+	var contents = map[string][]byte{"shared": want}
+	assertStoreContents(t, s, contents)
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	assertStoreContents(t, openTestStore(t, dir), contents)
+}
+
+func Test_Writer_CommitRejectsWholeGroup(t *testing.T) {
+	s := openTestStore(t, t.TempDir())
+	var key = []byte("shared")
+	if err := s.Put(key, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		before = s.live.Load()
+		batch  = []writeRequest{
+			{mutations: []tree.Mutation{{Key: key, Value: []byte("staged")}}, result: make(chan error, 1)},
+			{mutations: []tree.Mutation{{Key: bytes.Repeat([]byte{'k'}, tree.MaxKeySize+1), Value: []byte("invalid")}}, result: make(chan error, 1)},
+		}
+	)
+
+	// Submit the invalid mutation directly so the group reaches tree validation.
+	s.writer.commit(s, batch)
+	var first, second = <-batch[0].result, <-batch[1].result
+	if first == nil || first != second || s.live.Load() != before {
+		t.Fatalf("failed group published a root or returned different errors: %v, %v", first, second)
+	}
+	assertStoreContents(t, s, map[string][]byte{"shared": []byte("original")})
+	if err := s.Put(key, []byte("next")); err != nil {
+		t.Fatal(err)
+	}
+	assertStoreValue(t, s, key, []byte("next"))
+}
+
 func Test_Store_CloseDrainsAcceptedWrites(t *testing.T) {
 	dir := t.TempDir()
 	s := openTestStore(t, dir)
