@@ -201,7 +201,9 @@ Checking branch size only when a child split adds a fence cut ordered edit time 
 
 ### KURA-11 — Simplify page encoding and durable I/O
 
-- [ ] Task complete
+- [x] Task complete
+
+Bounded batch-local value-log encoding reduced a full ordered group's positioned log writes from 2,048 to 67 at the same bytes and sync count. Matched sequential and shuffled throughput rose 8.83% and 6.06%, and exact file lengths and partial-write recovery held. [KURA-11 report](benchmarks/performance/kura-11.md)
 
 - Profile tree encoding, value-log append, index writes and commit operations. Remove temporary encodings, repeated copying and avoidable small writes using existing batch boundaries, only if measured.
 - Prefer contiguous encoding/writes and bounded batch-local memory where appropriate; verify partial writes and all error paths. Preserve existing sync ordering, alternating superblocks, recovery guarantees and acknowledgement semantics; no reduced fsync frequency or weakened durability merely for speed.

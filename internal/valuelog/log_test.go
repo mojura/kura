@@ -213,3 +213,34 @@ func Test_Log_ReadDuringAppend(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func Test_Log_WriteFailurePreservesKnownExtent(t *testing.T) {
+	var path = filepath.Join(t.TempDir(), "values.log")
+	v, err := NewLog(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := v.Close(); closeErr != nil && !errors.Is(closeErr, os.ErrClosed) {
+			t.Error(closeErr)
+		}
+	})
+	var value = bytes.Repeat([]byte{1}, InlineLimit+1)
+	if _, err = v.Append(nil, value); err != nil {
+		t.Fatal(err)
+	}
+
+	// Keep the known floor even if the observed extent is smaller.
+	var known = v.Size() + 1
+	if err = v.loadSize(known); err != nil || v.Size() != known {
+		t.Fatalf("reconcile extent: size=%d, want %d, err=%v", v.Size(), known, err)
+	}
+	if err = v.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = v.Append(nil, value)
+	if !errors.Is(err, os.ErrClosed) || !strings.Contains(err.Error(), "append value at offset") ||
+		!strings.Contains(err.Error(), "stat value log") || v.Size() != known {
+		t.Fatalf("failed write and Stat: size=%d, want %d, err=%v", v.Size(), known, err)
+	}
+}

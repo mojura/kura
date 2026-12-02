@@ -30,7 +30,7 @@ func NewLog(path string, create bool) (v *Log, err error) {
 		return nil, fmt.Errorf("open value log %q: %w", path, err)
 	}
 
-	if err = v.loadSize(); err != nil {
+	if err = v.loadSize(0); err != nil {
 		return nil, errors.Join(err, v.Close())
 	}
 
@@ -43,13 +43,13 @@ type Log struct {
 	size atomic.Uint64
 }
 
-func (v *Log) loadSize() (err error) {
+func (v *Log) loadSize(known uint64) (err error) {
 	var info os.FileInfo
 	if info, err = v.file.Stat(); err != nil {
 		return fmt.Errorf("stat value log: %w", err)
 	}
 
-	v.size.Store(uint64(info.Size()))
+	v.size.Store(max(known, uint64(info.Size())))
 	return nil
 }
 
@@ -61,26 +61,36 @@ func (v *Log) Size() (size uint64) {
 // Append writes a checksum-protected record and returns its reference.
 func (v *Log) Append(key, value []byte) (ref Ref, err error) {
 	var offset = v.Size()
-	var length = HeaderSize + uint64(len(key)) + uint64(len(value))
-	if len(key) > math.MaxUint16 || len(value) <= InlineLimit || length > math.MaxInt || uint64(len(value)) > math.MaxUint32 || length > math.MaxInt64-offset {
-		return ref, ErrInvalidRecord
+	var length int
+	if length, err = recordLength(offset, key, value); err != nil {
+		return ref, err
 	}
 
-	var record = make([]byte, int(length))
-	binary.LittleEndian.PutUint16(record[4:6], uint16(len(key)))
-	binary.LittleEndian.PutUint32(record[6:HeaderSize], uint32(len(value)))
-	copy(record[HeaderSize:], key)
-	copy(record[HeaderSize+len(key):], value)
-	binary.LittleEndian.PutUint32(record[:4], crc32.ChecksumIEEE(record[4:]))
-	var n int
-	n, err = v.file.WriteAt(record, int64(offset))
-	// Preserve any bytes written before a partial write failed.
-	v.size.Store(offset + uint64(n))
-	if err != nil {
-		return ref, fmt.Errorf("append value at offset %d: %w", offset, err)
+	return v.appendRecord(offset, length, key, value)
+}
+
+func (v *Log) appendRecord(offset uint64, length int, key, value []byte) (ref Ref, err error) {
+	var record = make([]byte, length)
+	encodeRecord(record, key, value)
+	if err = v.writeRecords(offset, record); err != nil {
+		return ref, err
 	}
 
 	return Ref{Offset: offset, Length: uint32(len(value))}, nil
+}
+
+func (v *Log) writeRecords(offset uint64, records []byte) (err error) {
+	var n int
+	n, err = v.file.WriteAt(records, int64(offset))
+	// Preserve any bytes written before a partial write failed.
+	var known = offset + uint64(n)
+	v.size.Store(known)
+	if err != nil {
+		// A failed WriteAt can extend the file without reporting every byte.
+		return errors.Join(fmt.Errorf("append value at offset %d: %w", offset, err), v.loadSize(known))
+	}
+
+	return nil
 }
 
 // Read validates a record and returns a caller-owned value.

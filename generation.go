@@ -84,11 +84,15 @@ func (g *generation) commit(edit *tree.Editor) (root uint64, err error) {
 		logged bool
 	)
 
-	if root, pages, logged, err = edit.Encode(g.index.NextOffset(), g.values.Append); err != nil {
+	var batch = valuelog.MakeBatch(g.values)
+	if root, pages, logged, err = edit.Encode(g.index.NextOffset(), batch.Append); err != nil {
 		return 0, err
 	}
 
 	if logged {
+		if err = batch.Flush(); err != nil {
+			return 0, err
+		}
 		if err = g.values.Sync(); err != nil {
 			return 0, err
 		}

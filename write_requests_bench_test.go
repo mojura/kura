@@ -106,7 +106,7 @@ func benchmarkWriteRequests(b *testing.B, mutations []tree.Mutation, seed *bench
 	b.ReportMetric(float64(2*commits)/requests, "index-writes/request")
 	b.ReportMetric(float64(2*commits)/requests, "index-syncs/request")
 	b.ReportMetric(float64(logBytes)/requests, "log-B/request")
-	b.ReportMetric(float64(records)/requests, "log-writes/request")
+	b.ReportMetric(float64(records)/requests, "log-records/request")
 	switch {
 	case concurrent && width > 1:
 		// Every 16-key request has external records.
