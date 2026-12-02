@@ -177,3 +177,44 @@ func BenchmarkWriterCollection(b *testing.B) {
 		b.ReportMetric(float64(collected)/float64(b.N), "requests/group")
 	})
 }
+
+// BenchmarkWriterDelivery isolates assembly and acknowledgement on the
+// writer's closed-store path, which has no tree or file work.
+func BenchmarkWriterDelivery(b *testing.B) {
+	var d = makeReadBenchmarkDataset(benchmarkBatchSize, "Mixed")
+	var tests = []struct {
+		name     string
+		keys     int
+		requests int
+	}{
+		{name: "One128", keys: 128, requests: 1},
+		{name: "Eight128", keys: 128, requests: 8},
+		{name: "One4096", keys: benchmarkBatchSize, requests: 1},
+		{name: "Eight4096", keys: benchmarkBatchSize, requests: 8},
+	}
+
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			var w writer
+			var s Store
+			var batch = make([]writeRequest, tt.requests)
+			var width = tt.keys / tt.requests
+			for i := range batch {
+				batch[i] = writeRequest{
+					mutations: d.mutations[i*width : (i+1)*width],
+					result:    make(chan error, 1),
+				}
+			}
+
+			b.ResetTimer()
+			for range b.N {
+				w.commit(&s, batch)
+				for _, req := range batch {
+					if err := <-req.result; err != ErrClosed {
+						b.Fatalf("acknowledged %v, want %v", err, ErrClosed)
+					}
+				}
+			}
+		})
+	}
+}
