@@ -93,20 +93,7 @@ func (w *writer) collect(requests <-chan writeRequest, batch *[groupLimit]writeR
 }
 
 func (w *writer) commit(s *Store, batch []writeRequest) {
-	var mutations = batch[0].mutations
-	if len(batch) > 1 {
-		var count int
-		for _, req := range batch {
-			count += len(req.mutations)
-		}
-
-		mutations = make([]tree.Mutation, 0, count)
-		for _, req := range batch {
-			mutations = append(mutations, req.mutations...)
-		}
-	}
-
-	err := s.commit(mutations)
+	err := s.commit(batch)
 	for _, req := range batch {
 		req.result <- err
 	}

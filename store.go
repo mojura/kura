@@ -153,17 +153,19 @@ func (s *Store) writable() (view *snapshot, err error) {
 	return view, nil
 }
 
-// commit applies one writer's mutations and publishes their final root together.
-func (s *Store) commit(mutations []tree.Mutation) (err error) {
+// commit applies accepted requests in order and publishes their final root together.
+func (s *Store) commit(batch []writeRequest) (err error) {
 	var view *snapshot
 	if view, err = s.writable(); err != nil {
 		return err
 	}
 
 	var edit = tree.MakeEditor(view.generation.read, view.root)
-	for _, m := range mutations {
-		if err = edit.Apply(m); err != nil {
-			return err
+	for _, req := range batch {
+		for _, m := range req.mutations {
+			if err = edit.Apply(m); err != nil {
+				return err
+			}
 		}
 	}
 

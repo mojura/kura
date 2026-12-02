@@ -20,7 +20,9 @@ func BenchmarkWriteStages(b *testing.B) {
 	})
 	b.Run("Commit", func(b *testing.B) {
 		var s = openWriteStageStore(b)
-		benchmarkWriteBatches(b, d, s.commit)
+		benchmarkWriteBatches(b, d, func(mutations []tree.Mutation) error {
+			return s.commit([]writeRequest{{mutations: mutations}})
+		})
 	})
 	b.Run("Stages", func(b *testing.B) {
 		var s = openWriteStageStore(b)
