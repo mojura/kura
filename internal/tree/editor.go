@@ -67,6 +67,7 @@ func (t *Editor) edit(offset uint64, m Mutation) (left, right cell, changed bool
 		return left, right, false, err
 	}
 
+	var count = len(n.cells)
 	switch n.kind {
 	case nodeBranch:
 		changed, err = t.editBranch(&n, m)
@@ -77,7 +78,8 @@ func (t *Editor) edit(offset uint64, m Mutation) (left, right cell, changed bool
 		return left, right, changed, err
 	}
 
-	if nodeSize(n.kind, n.cells) > disk.PageSize {
+	// A branch grows only when a child split adds a fence.
+	if (n.kind == nodeLeaf || len(n.cells) > count) && nodeSize(n.kind, n.cells) > disk.PageSize {
 		if right, err = t.split(&n); err != nil {
 			return left, right, false, err
 		}

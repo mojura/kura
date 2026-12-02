@@ -204,6 +204,98 @@ func Test_Store_CommitSkipsUnreachableEdits(t *testing.T) {
 	assertStoreContents(t, s, map[string][]byte{"kept": big, "updated": []byte("inline")})
 }
 
+func Test_Store_BranchGrowthAndCollapse(t *testing.T) {
+	dir := t.TempDir()
+	s := openTestStore(t, dir)
+	var (
+		keys    [5][]byte
+		inline  = bytes.Repeat([]byte{1}, valuelog.InlineLimit)
+		initial [4]tree.Mutation
+	)
+
+	for i := range keys {
+		keys[i] = bytes.Repeat([]byte{byte('a' + i)}, tree.MaxKeySize)
+	}
+
+	for i := range initial {
+		initial[i] = tree.Mutation{Key: keys[i], Value: inline}
+	}
+
+	if err := s.write(initial[:]); err != nil {
+		t.Fatal(err)
+	}
+	var before = s.live.Load()
+	root, err := before.generation.read.ReadNode(before.root)
+	if err != nil || !root.IsBranch() || root.Count() != 3 {
+		t.Fatalf("initial root = %d children, branch=%t, err=%v", root.Count(), root.IsBranch(), err)
+	}
+	it, err := s.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := it.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	var external = bytes.Repeat([]byte{2}, 512)
+	// Update an existing child, split the rightmost leaf and its parent, then
+	// remove the first child of the left branch while keeping the new root.
+	if err = s.write([]tree.Mutation{
+		{Key: keys[1], Value: external},
+		{Key: keys[4], Value: inline},
+		{Key: keys[0], Remove: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var after = s.live.Load()
+	if root, err = after.generation.read.ReadNode(after.root); err != nil || !root.IsBranch() || root.Count() != 2 {
+		t.Fatalf("split root = %d children, branch=%t, err=%v", root.Count(), root.IsBranch(), err)
+	}
+	left, err := root.Child(0, after.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch, err := after.generation.read.ReadNode(left)
+	if err != nil || !branch.IsBranch() || branch.Count() != 1 {
+		t.Fatalf("pruned branch = %d children, branch=%t, err=%v", branch.Count(), branch.IsBranch(), err)
+	}
+
+	for i, key := range keys[:len(initial)] {
+		if !it.Next() || !bytes.Equal(it.Key(), key) || !bytes.Equal(it.Value(), inline) {
+			t.Fatalf("snapshot entry %d changed after the branch edit: %v", i, it.Err())
+		}
+	}
+
+	if it.Next() || it.Err() != nil {
+		t.Fatalf("snapshot did not exhaust at the original end: %v", it.Err())
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTestStore(t, dir)
+	assertStoreContents(t, s, map[string][]byte{
+		string(keys[1]): external,
+		string(keys[2]): inline,
+		string(keys[3]): inline,
+		string(keys[4]): inline,
+	})
+
+	if err = s.write([]tree.Mutation{
+		{Key: keys[3], Remove: true},
+		{Key: keys[1], Remove: true},
+		{Key: keys[2], Remove: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var last = s.live.Load()
+	if root, err = last.generation.read.ReadNode(last.root); err != nil || root.IsBranch() || root.Count() != 1 {
+		t.Fatalf("collapsed root = %d entries, branch=%t, err=%v", root.Count(), root.IsBranch(), err)
+	}
+	assertStoreContents(t, s, map[string][]byte{string(keys[4]): inline})
+}
+
 func Test_Store_GetDuringGenerationChanges(t *testing.T) {
 	s := openTestStore(t, t.TempDir())
 	var (
