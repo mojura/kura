@@ -1,6 +1,8 @@
 package kura
 
 import (
+	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,6 +25,16 @@ func BenchmarkWriteStages(b *testing.B) {
 	b.Run("Stages", func(b *testing.B) {
 		var s = openWriteStageStore(b)
 		benchmarkCommitStages(b, d, s.live.Load().generation)
+	})
+	b.Run("ShuffledStages", func(b *testing.B) {
+		var shuffled = d
+		shuffled.mutations = slices.Clone(d.mutations)
+		rng := rand.New(rand.NewSource(benchmarkSeed))
+		rng.Shuffle(len(shuffled.mutations), func(i, j int) {
+			shuffled.mutations[i], shuffled.mutations[j] = shuffled.mutations[j], shuffled.mutations[i]
+		})
+		var s = openWriteStageStore(b)
+		benchmarkCommitStages(b, shuffled, s.live.Load().generation)
 	})
 }
 
@@ -57,11 +69,15 @@ func benchmarkCommitStages(b *testing.B, d benchmarkDataset, g *generation) {
 	var (
 		editTime, encodeTime, appendTime, logSyncTime, indexCommitTime time.Duration
 		indexBytes, appendCalls                                        uint64
+		indexCommits, logSyncs, pageLoads                              int
 	)
 
 	benchmarkWriteBatches(b, d, func(mutations []tree.Mutation) (err error) {
 		start := time.Now()
-		edit := tree.MakeEditor(g.read, g.index.Metadata().Root)
+		var edit = tree.MakeEditor(func(offset uint64) (*disk.Page, error) {
+			pageLoads++
+			return g.read(offset)
+		}, g.index.Metadata().Root)
 		for _, m := range mutations {
 			if err = edit.Apply(m); err != nil {
 				return err
@@ -90,6 +106,7 @@ func benchmarkCommitStages(b *testing.B, d benchmarkDataset, g *generation) {
 			return err
 		}
 
+		logSyncs++
 		logSyncTime += time.Since(start)
 		start = time.Now()
 		if err = g.index.Commit(root, pages); err != nil {
@@ -98,6 +115,7 @@ func benchmarkCommitStages(b *testing.B, d benchmarkDataset, g *generation) {
 
 		indexCommitTime += time.Since(start)
 		indexBytes += uint64(len(pages))
+		indexCommits++
 		return nil
 	})
 
@@ -109,6 +127,10 @@ func benchmarkCommitStages(b *testing.B, d benchmarkDataset, g *generation) {
 	b.ReportMetric(float64(indexCommitTime.Nanoseconds())/batches, "index-commit-ns/batch")
 	b.ReportMetric(float64(indexBytes)/batches, "index-page-B/batch")
 	b.ReportMetric(float64(indexBytes/disk.PageSize)/batches, "index-pages/batch")
+	b.ReportMetric(float64(pageLoads)/batches, "editor-page-loads/batch")
+	b.ReportMetric(float64(indexCommits*2)/batches, "index-writes/batch")
+	b.ReportMetric(float64(indexCommits*2)/batches, "index-syncs/batch")
 	b.ReportMetric(float64(g.values.Size())/batches, "log-B/batch")
 	b.ReportMetric(float64(appendCalls)/batches, "log-appends/batch")
+	b.ReportMetric(float64(logSyncs)/batches, "log-syncs/batch")
 }
