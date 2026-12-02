@@ -1,0 +1,128 @@
+Exact benchmark source 20b92544c7fb3f51eef30e58f5af299ffbf2ba46
+Serial fresh processes under Darwin /usr/bin/time -l
+
+/usr/bin/time -l paired -test.run ^$ -test.bench ^Benchmark(Store|Bolt)Million$ -test.benchtime 1x -test.benchmem
+
+Run 1
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkBoltMillion/SequentialWrite-8         	       1	3525472292 ns/op	 588759040 index-B	       213.3 index/raw-%	         0 log-B	 276000000 raw-B	 588759040 total-B	    283650 writes/s	525439696 B/op	 4248772 allocs/op
+BenchmarkBoltMillion/RandomWrite-8             	       1	19495226500 ns/op	 496877568 index-B	       180.0 index/raw-%	         0 log-B	 276000000 raw-B	 496877568 total-B	     51295 writes/s	7547236104 B/op	 8344087 allocs/op
+BenchmarkBoltMillion/Read/Point-8              	       1	 102810416 ns/op	      1292 p50-ns	      2542 p99-ns	55485264 B/op	  655361 allocs/op
+BenchmarkBoltMillion/Read/Scan100-8            	       1	   2187249 ns/op	  11704200 keys/s	    117042 scans/s	 7344128 B/op	   54272 allocs/op
+BenchmarkBoltMillion/Read/Scan1000-8           	       1	  22290792 ns/op	  11484563 keys/s	     11485 scans/s	71856144 B/op	  515072 allocs/op
+BenchmarkStoreMillion/SequentialWrite-8        	       1	4244854125 ns/op	  74305536 index-B	        26.92 index/raw-%	 263000000 log-B	 276000000 raw-B	 337305536 total-B	    235579 writes/s	536913752 B/op	   22287 allocs/op
+BenchmarkStoreMillion/RandomWrite-8            	       1	9910803792 ns/op	2705629184 index-B	       980.3 index/raw-%	 263000000 log-B	 276000000 raw-B	2968629184 total-B	    100900 writes/s	25104769816 B/op	 4459442 allocs/op
+BenchmarkStoreMillion/Read/Point-8             	       1	 147486584 ns/op	      1916 p50-ns	      5792 p99-ns	236517408 B/op	  346474 allocs/op
+BenchmarkStoreMillion/Read/Scan100-8           	       1	   7406167 ns/op	   3456579 keys/s	     34566 scans/s	10299712 B/op	   56019 allocs/op
+BenchmarkStoreMillion/Read/Scan1000-8          	       1	  71322042 ns/op	   3589353 keys/s	      3589 scans/s	94204648 B/op	  533807 allocs/op
+PASS
+       45.72 real        18.07 user         8.76 sys
+           811466752  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              117541  page reclaims
+                 204  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                4722  signals received
+              622572  voluntary context switches
+               64339  involuntary context switches
+        292807643163  instructions retired
+         89845375700  cycles elapsed
+           307757872  peak memory footprint
+
+Run 2
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkBoltMillion/SequentialWrite-8         	       1	3457893333 ns/op	 588759040 index-B	       213.3 index/raw-%	         0 log-B	 276000000 raw-B	 588759040 total-B	    289193 writes/s	525344184 B/op	 4248727 allocs/op
+BenchmarkBoltMillion/RandomWrite-8             	       1	19389988583 ns/op	 496877568 index-B	       180.0 index/raw-%	         0 log-B	 276000000 raw-B	 496877568 total-B	     51573 writes/s	7546866672 B/op	 8344056 allocs/op
+BenchmarkBoltMillion/Read/Point-8              	       1	 101140999 ns/op	      1291 p50-ns	      2500 p99-ns	55485264 B/op	  655361 allocs/op
+BenchmarkBoltMillion/Read/Scan100-8            	       1	   2168501 ns/op	  11805390 keys/s	    118054 scans/s	 7344128 B/op	   54272 allocs/op
+BenchmarkBoltMillion/Read/Scan1000-8           	       1	  20247208 ns/op	  12643719 keys/s	     12644 scans/s	71856144 B/op	  515072 allocs/op
+BenchmarkStoreMillion/SequentialWrite-8        	       1	4157798875 ns/op	  74305536 index-B	        26.92 index/raw-%	 263000000 log-B	 276000000 raw-B	 337305536 total-B	    240512 writes/s	536914200 B/op	   22291 allocs/op
+BenchmarkStoreMillion/RandomWrite-8            	       1	9730312625 ns/op	2705629184 index-B	       980.3 index/raw-%	 263000000 log-B	 276000000 raw-B	2968629184 total-B	    102772 writes/s	25104774208 B/op	 4459438 allocs/op
+BenchmarkStoreMillion/Read/Point-8             	       1	 140069333 ns/op	      1834 p50-ns	      4917 p99-ns	236517408 B/op	  346474 allocs/op
+BenchmarkStoreMillion/Read/Scan100-8           	       1	   7408459 ns/op	   3455509 keys/s	     34555 scans/s	10299712 B/op	   56019 allocs/op
+BenchmarkStoreMillion/Read/Scan1000-8          	       1	  71547250 ns/op	   3578055 keys/s	      3578 scans/s	94204648 B/op	  533807 allocs/op
+PASS
+       45.17 real        17.95 user         8.46 sys
+           814366720  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              114405  page reclaims
+                   3  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                4835  signals received
+              622467  voluntary context switches
+               59207  involuntary context switches
+        291361067564  instructions retired
+         88505525379  cycles elapsed
+           308904680  peak memory footprint
+
+Run 3
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkBoltMillion/SequentialWrite-8         	       1	3441044834 ns/op	 588759040 index-B	       213.3 index/raw-%	         0 log-B	 276000000 raw-B	 588759040 total-B	    290609 writes/s	525387456 B/op	 4248730 allocs/op
+BenchmarkBoltMillion/RandomWrite-8             	       1	19499551500 ns/op	 496877568 index-B	       180.0 index/raw-%	         0 log-B	 276000000 raw-B	 496877568 total-B	     51283 writes/s	7547852232 B/op	 8344123 allocs/op
+BenchmarkBoltMillion/Read/Point-8              	       1	 145845874 ns/op	      1417 p50-ns	      4625 p99-ns	55485264 B/op	  655361 allocs/op
+BenchmarkBoltMillion/Read/Scan100-8            	       1	   2165667 ns/op	  11820839 keys/s	    118208 scans/s	 7344128 B/op	   54272 allocs/op
+BenchmarkBoltMillion/Read/Scan1000-8           	       1	  21984417 ns/op	  11644612 keys/s	     11645 scans/s	71856144 B/op	  515072 allocs/op
+BenchmarkStoreMillion/SequentialWrite-8        	       1	4205016250 ns/op	  74305536 index-B	        26.92 index/raw-%	 263000000 log-B	 276000000 raw-B	 337305536 total-B	    237811 writes/s	536913880 B/op	   22289 allocs/op
+BenchmarkStoreMillion/RandomWrite-8            	       1	9744002792 ns/op	2705629184 index-B	       980.3 index/raw-%	 263000000 log-B	 276000000 raw-B	2968629184 total-B	    102627 writes/s	25104769448 B/op	 4459437 allocs/op
+BenchmarkStoreMillion/Read/Point-8             	       1	 143571250 ns/op	      1875 p50-ns	      5375 p99-ns	236517408 B/op	  346474 allocs/op
+BenchmarkStoreMillion/Read/Scan100-8           	       1	   7481459 ns/op	   3421792 keys/s	     34218 scans/s	10299712 B/op	   56019 allocs/op
+BenchmarkStoreMillion/Read/Scan1000-8          	       1	  75392417 ns/op	   3395567 keys/s	      3396 scans/s	94204632 B/op	  533807 allocs/op
+PASS
+       45.37 real        18.07 user         8.49 sys
+           812564480  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              113369  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                4710  signals received
+              622402  voluntary context switches
+               62776  involuntary context switches
+        293223976475  instructions retired
+         89209300655  cycles elapsed
+           302973696  peak memory footprint
+
+Screening run with incomplete resource output (excluded)
+goos: darwin
+goarch: arm64
+pkg: github.com/mojura/kura
+cpu: Apple M3
+BenchmarkBoltMillion/SequentialWrite-8         	       1	3484087208 ns/op	 588759040 index-B	       213.3 index/raw-%	         0 log-B	 276000000 raw-B	 588759040 total-B	    287019 writes/s	525394512 B/op	 4248773 allocs/op
+BenchmarkBoltMillion/RandomWrite-8             	       1	19521863417 ns/op	 496877568 index-B	       180.0 index/raw-%	         0 log-B	 276000000 raw-B	 496877568 total-B	     51225 writes/s	7548303792 B/op	 8344254 allocs/op
+BenchmarkBoltMillion/Read/Point-8              	       1	 103570916 ns/op	      1333 p50-ns	      2667 p99-ns	55485264 B/op	  655361 allocs/op
+BenchmarkBoltMillion/Read/Scan100-8            	       1	   2224333 ns/op	  11509068 keys/s	    115091 scans/s	 7344128 B/op	   54272 allocs/op
+BenchmarkBoltMillion/Read/Scan1000-8           	       1	  21979083 ns/op	  11647438 keys/s	     11647 scans/s	71856144 B/op	  515072 allocs/op
+BenchmarkStoreMillion/SequentialWrite-8        	       1	4306938542 ns/op	  74305536 index-B	        26.92 index/raw-%	 263000000 log-B	 276000000 raw-B	 337305536 total-B	    232183 writes/s	536914568 B/op	   22296 allocs/op
+BenchmarkStoreMillion/RandomWrite-8            	       1	10090759001 ns/op	2705629184 index-B	       980.3 index/raw-%	 263000000 log-B	 276000000 raw-B	2968629184 total-B	     99101 writes/s	25104767912 B/op	 4459424 allocs/op
+BenchmarkStoreMillion/Read/Point-8             	       1	 139196584 ns/op	      1833 p50-ns	      4625 p99-ns	236517408 B/op	  346474 allocs/op
+BenchmarkStoreMillion/Read/Scan100-8           	       1	   7464001 ns/op	   3429796 keys/s	     34298 scans/s	10299712 B/op	   56019 allocs/op
+BenchmarkStoreMillion/Read/Scan1000-8          	       1	  71612375 ns/op	   3574801 keys/s	      3575 scans/s	94204648 B/op	  533807 allocs/op
+PASS
+       46.38 real        18.06 user         8.73 sys
+time: sysctl kern.clockrate: Operation not permitted
