@@ -189,7 +189,9 @@ Apply each accepted request's mutations in order without a flat group copy. Eigh
 
 ### KURA-10 — Eliminate redundant COW work for ordered inserts
 
-- [ ] Task complete
+- [x] Task complete
+
+Checking branch size only when a child split adds a fence cut ordered edit time from 2.25 to 1.50 ms per 4,096-mutation batch. Paired sequential throughput rose 3.65% with the same page work and file sizes. [KURA-10 report](benchmarks/performance/kura-10.md)
 
 - Inspect repeated tree descents, node edits, split/encode work, page occupancy and dirty-page tracking for ascending keys. Determine whether existing editor state already amortizes these operations.
 - Prefer reusing already-dirty nodes and simple batch-local traversal state when proven valid. Avoid a second write engine or bulk-load path that only benefits the benchmark. Do not reorder mutations across observable boundaries or change duplicate-key/delete semantics. Fall back correctly for nonascending or overlapping updates.
