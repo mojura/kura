@@ -69,9 +69,9 @@ func benchmarkWriteBatches(b *testing.B, d benchmarkDataset, commit func([]tree.
 
 func benchmarkCommitStages(b *testing.B, d benchmarkDataset, g *generation) {
 	var (
-		editTime, encodeTime, appendTime, logSyncTime, indexCommitTime time.Duration
-		indexBytes, appendCalls                                        uint64
-		indexCommits, logSyncs, pageLoads                              int
+		editTime, encodeTime, appendTime, flushTime, logSyncTime, indexCommitTime time.Duration
+		indexBytes, appendCalls                                                   uint64
+		indexCommits, logSyncs, logWrites, pageLoads                              int
 	)
 
 	benchmarkWriteBatches(b, d, func(mutations []tree.Mutation) (err error) {
@@ -87,12 +87,18 @@ func benchmarkCommitStages(b *testing.B, d benchmarkDataset, g *generation) {
 		}
 
 		editTime += time.Since(start)
+		var batch = valuelog.MakeBatch(g.values)
 		start = time.Now()
 		root, pages, logged, err := edit.Encode(g.index.NextOffset(), func(k, v []byte) (ref valuelog.Ref, appendErr error) {
+			var before = g.values.Size()
 			begin := time.Now()
-			ref, appendErr = g.values.Append(k, v)
+			ref, appendErr = batch.Append(k, v)
 			appendTime += time.Since(begin)
 			appendCalls++
+			// This fixture's 512-byte values can flush at most once per append.
+			if g.values.Size() > before {
+				logWrites++
+			}
 			return ref, appendErr
 		})
 		encodeTime += time.Since(start)
@@ -101,6 +107,16 @@ func benchmarkCommitStages(b *testing.B, d benchmarkDataset, g *generation) {
 		}
 		if !logged {
 			b.Fatal("mixed write batch did not append external values")
+		}
+
+		var before = g.values.Size()
+		start = time.Now()
+		if err = batch.Flush(); err != nil {
+			return err
+		}
+		flushTime += time.Since(start)
+		if g.values.Size() > before {
+			logWrites++
 		}
 
 		start = time.Now()
@@ -124,7 +140,7 @@ func benchmarkCommitStages(b *testing.B, d benchmarkDataset, g *generation) {
 	var batches = float64(b.N)
 	b.ReportMetric(float64(editTime.Nanoseconds())/batches, "edit-ns/batch")
 	b.ReportMetric(float64((encodeTime-appendTime).Nanoseconds())/batches, "encode-ns/batch")
-	b.ReportMetric(float64(appendTime.Nanoseconds())/batches, "log-append-ns/batch")
+	b.ReportMetric(float64((appendTime+flushTime).Nanoseconds())/batches, "log-append-ns/batch")
 	b.ReportMetric(float64(logSyncTime.Nanoseconds())/batches, "log-sync-ns/batch")
 	b.ReportMetric(float64(indexCommitTime.Nanoseconds())/batches, "index-commit-ns/batch")
 	b.ReportMetric(float64(indexBytes)/batches, "index-page-B/batch")
@@ -134,5 +150,6 @@ func benchmarkCommitStages(b *testing.B, d benchmarkDataset, g *generation) {
 	b.ReportMetric(float64(indexCommits*2)/batches, "index-syncs/batch")
 	b.ReportMetric(float64(g.values.Size())/batches, "log-B/batch")
 	b.ReportMetric(float64(appendCalls)/batches, "log-appends/batch")
+	b.ReportMetric(float64(logWrites)/batches, "log-writes/batch")
 	b.ReportMetric(float64(logSyncs)/batches, "log-syncs/batch")
 }
