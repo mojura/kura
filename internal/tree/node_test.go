@@ -203,3 +203,39 @@ func Test_Node_cellInvalidData(t *testing.T) {
 		})
 	}
 }
+
+func Test_Node_Child(t *testing.T) {
+	var p disk.Page
+	const child = disk.DataStart
+	const parent = child + disk.PageSize
+	n := packTestNode(t, &p, nodeBranch, []cell{{child: child}})
+
+	if offset, err := n.Child(0, parent); offset != child || err != nil {
+		t.Fatalf("Child returned %d, %v, want %d", offset, err, child)
+	}
+	if _, err := n.Child(1, parent); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("Child outside slots returned %v", err)
+	}
+	_, body, err := n.parts(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []uint64{0, disk.PageSize, child + 1, parent, parent + disk.PageSize} {
+		binary.LittleEndian.PutUint64(body, offset)
+		if got, childErr := n.Child(0, parent); got != 0 || !errors.Is(childErr, errInvalidNode) {
+			t.Errorf("Child for invalid offset %d returned %d, %v", offset, got, childErr)
+		}
+	}
+
+	n = packTestNode(t, &p, nodeLeaf, []cell{{}})
+	if _, err = n.Child(0, parent); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("Child on a leaf returned %v", err)
+	}
+	p[0] = byte(nodeBranch)
+	if n, err = makeNode(&p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = n.Child(0, parent); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("Child with a short reference returned %v", err)
+	}
+}

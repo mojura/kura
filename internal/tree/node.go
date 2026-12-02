@@ -129,17 +129,21 @@ func (n Node) childIndex(key []byte) (i int, err error) {
 
 // Child returns the child at slot i and rejects forward or cyclic references.
 func (n Node) Child(i int, parent uint64) (offset uint64, err error) {
-	var c cell
-	if c, err = n.cell(i); err != nil {
+	if n.kind != nodeBranch {
+		return 0, errInvalidNode
+	}
+
+	var body []byte
+	if _, body, err = n.parts(i); err != nil {
 		return 0, err
 	}
 
 	// Appending children before their parents prevents cycles in traversal.
-	if c.child == 0 || c.child >= parent {
+	if offset, err = decodeChild(body); err != nil || offset >= parent {
 		return 0, errInvalidNode
 	}
 
-	return c.child, nil
+	return offset, nil
 }
 
 // entry decodes a leaf slot directly for tree reads.
