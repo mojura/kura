@@ -149,7 +149,9 @@ Direct branch reference decoding reduced cache-fitting tree lookup time by 4.6% 
 
 ### KURA-07 — Read optimization convergence and phase gate
 
-- [ ] Task complete
+- [x] Task complete
+
+The read gate passed. In the fresh paired comparison against KURA-00, Kura's 100-key and 1,000-key scan throughput improved 70.0% and 72.7%, and point p50/p99 fell 6.4% and 10.6%. Write and storage guardrails held. Positioned index and value-log reads explain the remaining gap. [KURA-07 report](benchmarks/performance/kura-07.md)
 
 - Repeat paired Kura/bbolt benchmarks and profiles against KURA-00 and the preceding task. Review cumulative changes for opportunities to remove now-redundant code and ensure ownership, durability and memory guarantees still hold.
 - Recheck the read matrix (inline/external/mixed, seek/scan, hit/miss, cache states, concurrency, shuffled and compacted layouts) plus write/storage guardrails.
