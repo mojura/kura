@@ -428,3 +428,236 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refs.Load(), itClose.Err())
 	}
 }
+
+func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
+	const (
+		seedCount = 4600
+		growCount = 2400
+		keyBytes  = 1800
+	)
+
+	var (
+		dir   = t.TempDir()
+		s     = openTestStore(t, dir)
+		want  = make(map[string][]byte, seedCount+growCount)
+		seed  = make([]tree.Mutation, 0, seedCount)
+		value = bytes.Repeat([]byte{0x42}, valuelog.InlineLimit)
+	)
+
+	for i := range seedCount {
+		var prefix = fmt.Sprintf("idx-seed-%05d-", i)
+		var key = append([]byte(prefix), bytes.Repeat([]byte{'s'}, keyBytes-len(prefix))...)
+		var v = bytes.Clone(value)
+		v[0] = byte(i + 1)
+		seed = append(seed, tree.Mutation{Key: key, Value: v})
+		want[string(key)] = v
+	}
+
+	for start := 0; start < len(seed); start += 512 {
+		if err := s.write(seed[start:min(start+512, len(seed))]); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var initialView = s.live.Load()
+	var old = initialView.generation
+	if bytesCount := old.index.Metadata().PageCount * disk.PageSize; bytesCount <= 8<<20 {
+		t.Fatalf("initial multi-segment index size = %d, want > 8 MiB", bytesCount)
+	}
+	if _, ok := old.index.ReadMapped(disk.DataStart); !ok {
+		t.Fatal("initial index segment 0 is not mapped")
+	}
+	if _, ok := old.index.ReadMapped(initialView.root); ok {
+		t.Fatalf("initial root %d unexpectedly mapped instead of unmapped tail", initialView.root)
+	}
+
+	// Verify caller ownership of inline values and keys on mapped index pages.
+	gotInline, err := s.Get(seed[0].Key)
+	if err != nil || !bytes.Equal(gotInline, seed[0].Value) {
+		t.Fatalf("Get mapped inline value: len=%d, err=%v", len(gotInline), err)
+	}
+	gotInline[0] ^= 0xff
+	assertStoreValue(t, s, seed[0].Key, seed[0].Value)
+
+	// Pin two iterators across multi-segment index growth, compaction, and Close.
+	itCompact, err := s.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := itCompact.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	itClose, err := s.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := itClose.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	// Grow the index past 12 MiB (3+ segments) while concurrent readers perform Gets.
+	var (
+		stop    = make(chan struct{})
+		wg      sync.WaitGroup
+		writeCh = make(chan error, 1)
+	)
+
+	for r := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+					var idx = (i*13 + id) % seedCount
+					var got, getErr = s.Get(seed[idx].Key)
+					if getErr != nil || !bytes.Equal(got, seed[idx].Value) {
+						t.Errorf("concurrent Get(%d): len=%d, err=%v", idx, len(got), getErr)
+						return
+					}
+				}
+			}
+		}(r)
+	}
+
+	go func() {
+		var growErr error
+		for batchStart := 0; batchStart < growCount; batchStart += 256 {
+			var batch = make([]tree.Mutation, 0, 256)
+			for j := batchStart; j < min(batchStart+256, growCount); j++ {
+				var prefix = fmt.Sprintf("idx-grow-%05d-", j)
+				var key = append([]byte(prefix), bytes.Repeat([]byte{'g'}, keyBytes-len(prefix))...)
+				var v = bytes.Clone(value)
+				v[0] = byte(j + 17)
+				batch = append(batch, tree.Mutation{Key: key, Value: v})
+			}
+
+			if growErr = s.write(batch); growErr != nil {
+				break
+			}
+		}
+
+		writeCh <- growErr
+	}()
+
+	err = <-writeCh
+	close(stop)
+	wg.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range growCount {
+		var prefix = fmt.Sprintf("idx-grow-%05d-", i)
+		var key = append([]byte(prefix), bytes.Repeat([]byte{'g'}, keyBytes-len(prefix))...)
+		var v = bytes.Clone(value)
+		v[0] = byte(i + 17)
+		want[string(key)] = v
+	}
+
+	if bytesCount := old.index.Metadata().PageCount * disk.PageSize; bytesCount <= 12<<20 {
+		t.Fatalf("grown multi-segment index size = %d, want > 12 MiB", bytesCount)
+	}
+
+	// Compact while concurrent Gets run and old iterators keep old generation pinned.
+	var updates = make([]tree.Mutation, 0, 1200)
+	for i := 0; i < 1200; i++ {
+		updates = append(updates, tree.Mutation{Key: seed[i].Key, Remove: true})
+		delete(want, string(seed[i].Key))
+	}
+
+	if err = s.write(updates); err != nil {
+		t.Fatal(err)
+	}
+
+	stop = make(chan struct{})
+	for r := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+					var idx = 1200 + (i*17+id)%(seedCount-1200)
+					var got, getErr = s.Get(seed[idx].Key)
+					if getErr != nil || !bytes.Equal(got, want[string(seed[idx].Key)]) {
+						t.Errorf("compaction Get(%d): len=%d, err=%v", idx, len(got), getErr)
+						return
+					}
+				}
+			}
+		}(r)
+	}
+
+	err = s.Compact()
+	close(stop)
+	wg.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(old.dir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("obsolete generation remains after Compact: %v", statErr)
+	}
+	if old.refs.Load() != 2 {
+		t.Fatalf("old generation refs = %d, want 2 pinned iterators", old.refs.Load())
+	}
+
+	var compactedGen = s.live.Load().generation
+	if bytesCount := compactedGen.index.Metadata().PageCount * disk.PageSize; bytesCount <= 8<<20 {
+		t.Fatalf("compacted index size = %d, want > 8 MiB", bytesCount)
+	}
+	if _, ok := compactedGen.index.ReadMapped(disk.DataStart); !ok {
+		t.Fatal("compacted multi-segment index did not map segment 0")
+	}
+
+	for i, entry := range seed {
+		if !itCompact.Next() || !bytes.Equal(itCompact.Key(), entry.Key) || !bytes.Equal(itCompact.Value(), entry.Value) {
+			t.Fatalf("pinned iterator across index compaction entry %d: %v", i, itCompact.Err())
+		}
+		if i == 0 {
+			// Verify caller-owned slices from mapped index iterator.
+			var k, v = itCompact.Key(), itCompact.Value()
+			k[0] ^= 0xff
+			v[0] ^= 0xff
+			assertStoreValue(t, s, seed[1200].Key, want[string(seed[1200].Key)])
+		}
+	}
+
+	if itCompact.Next() || itCompact.Err() != nil || old.refs.Load() != 1 {
+		t.Fatalf("itCompact did not release cleanly: refs=%d, err=%v", old.refs.Load(), itCompact.Err())
+	}
+
+	// Close store while itClose still pins unlinked multi-segment generation.
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if old.refs.Load() != 1 {
+		t.Fatalf("old generation refs after Close = %d, want 1", old.refs.Load())
+	}
+
+	reopened := openTestStore(t, dir)
+	if err = reopened.Put([]byte("after-reopen-idx"), bytes.Repeat([]byte{0xbb}, valuelog.InlineLimit)); err != nil {
+		t.Fatal(err)
+	}
+	assertStoreValue(t, reopened, seed[1200].Key, want[string(seed[1200].Key)])
+	assertStoreValue(t, reopened, []byte("after-reopen-idx"), bytes.Repeat([]byte{0xbb}, valuelog.InlineLimit))
+
+	for i, entry := range seed {
+		if !itClose.Next() || !bytes.Equal(itClose.Key(), entry.Key) || !bytes.Equal(itClose.Value(), entry.Value) {
+			t.Fatalf("pinned iterator after Close/reopen entry %d: %v", i, itClose.Err())
+		}
+	}
+
+	if itClose.Next() || itClose.Err() != nil || old.refs.Load() != 0 {
+		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refs.Load(), itClose.Err())
+	}
+}

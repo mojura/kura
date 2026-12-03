@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/mojura/kura/internal/cache"
+	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/tree"
 	"github.com/mojura/kura/internal/valuelog"
 )
@@ -134,5 +138,78 @@ func writeAfterPartialLogFlush(t *testing.T, dir string, value []byte, retry boo
 	}
 	if size := g.values.Size(); size != logLimit+uint64(valuelog.HeaderSize+len(next)+len(value)) {
 		t.Fatalf("next append: size=%d, want append after %d", size, logLimit)
+	}
+}
+
+func Test_Generation_MappedAndTailCacheRead(t *testing.T) {
+	const count = 2400
+	var dir = t.TempDir()
+	var s = openTestStore(t, dir)
+	var value = bytes.Repeat([]byte{0x3c}, valuelog.InlineLimit)
+	var batch = make([]tree.Mutation, 0, count)
+	for i := range count {
+		var prefix = fmt.Sprintf("idx-%04d-", i)
+		var key = append([]byte(prefix), bytes.Repeat([]byte{'k'}, 1800-len(prefix))...)
+		batch = append(batch, tree.Mutation{Key: key, Value: value})
+	}
+
+	if err := s.write(batch); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened := openTestStore(t, dir)
+	var view = reopened.live.Load()
+	var g = view.generation
+	if got := g.index.Metadata().PageCount * disk.PageSize; got <= 4<<20 {
+		t.Fatalf("index bytes = %d, want > 4 MiB", got)
+	}
+
+	mappedPtr, ok := g.index.ReadMapped(disk.DataStart)
+	if !ok {
+		t.Fatal("DataStart was not served from mapped segment 0")
+	}
+	if _, tailMapped := g.index.ReadMapped(view.root); tailMapped {
+		t.Fatalf("root offset %d unexpectedly mapped instead of unmapped tail", view.root)
+	}
+
+	var loads atomic.Int64
+	g.pages = cache.NewCache(func(offset uint64) (*disk.Page, error) {
+		loads.Add(1)
+		return g.index.Read(offset)
+	}, cachePages)
+
+	for range 8 {
+		p, err := g.read(disk.DataStart)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p != mappedPtr {
+			t.Fatal("mapped read did not return direct mmap page pointer")
+		}
+	}
+
+	if loads.Load() != 0 {
+		t.Fatalf("mapped segment reads invoked tail cache loader %d times, want 0", loads.Load())
+	}
+
+	firstTail, err := g.read(view.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 7 {
+		p, readErr := g.read(view.root)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if p != firstTail {
+			t.Fatal("tail read did not hit cached tail page")
+		}
+	}
+
+	if loads.Load() != 1 {
+		t.Fatalf("repeated tail reads invoked loader %d times, want 1", loads.Load())
 	}
 }

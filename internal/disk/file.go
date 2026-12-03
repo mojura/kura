@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"sync"
+	"sync/atomic"
 )
 
 var (
@@ -17,6 +19,7 @@ var (
 // NewFile creates an exclusive index or recovers an existing one.
 func NewFile(path string, create bool) (d *File, err error) {
 	d = &File{}
+	d.nextMapSize.Store(segmentSize)
 	if d.file, err = os.OpenFile(path, openFlags(create), 0o600); err != nil {
 		return nil, fmt.Errorf("open index %q: %w", path, err)
 	}
@@ -30,11 +33,18 @@ func NewFile(path string, create bool) (d *File, err error) {
 
 // File serves concurrent immutable page reads. The writer owns its commit state.
 type File struct {
-	file       *os.File
-	meta       Metadata
-	metaOffset uint64
-	nextOffset uint64
-	writeErr   error
+	file        *os.File
+	meta        Metadata
+	metaOffset  uint64
+	nextOffset  uint64
+	written     uint64
+	writeErr    error
+	nextMapSize atomic.Uint64
+	segments    atomic.Pointer[segmentTable]
+	mapMu       sync.Mutex
+	mapDisabled bool
+	closed      bool
+	mapFn       func(offset int64, length int) ([]byte, error)
 }
 
 // Metadata returns the current commit state for the writer or opener.
@@ -81,6 +91,7 @@ func (d *File) initialize() (err error) {
 	}
 
 	d.nextOffset = DataStart
+	d.written = DataStart
 	return nil
 }
 
@@ -90,12 +101,15 @@ func (d *File) recover() (err error) {
 		return fmt.Errorf("stat index for recovery: %w", err)
 	}
 
-	var size = uint64(info.Size())
-	if size < DataStart {
+	if info.Size() < DataStart {
 		return errInvalidSuperblocks
 	}
 
-	var found bool
+	var (
+		size  = uint64(info.Size())
+		found bool
+	)
+
 	for offset := uint64(0); offset < DataStart; offset += PageSize {
 		var p Page
 		if _, err = d.file.ReadAt(p[:], int64(offset)); err != nil {
@@ -116,11 +130,40 @@ func (d *File) recover() (err error) {
 
 	// Preserve orphaned tail pages and leave a partial tail page unused.
 	d.nextOffset = (size + PageSize - 1) / PageSize * PageSize
+	d.written = size
+	if size >= d.nextMapSize.Load() {
+		d.mapSegments(size)
+	}
+
 	return nil
+}
+
+// ReadMapped returns a direct view into a mapped 4 MiB index segment when
+// available. Callers must not mutate the page or retain it after Close.
+func (d *File) ReadMapped(offset uint64) (p *Page, ok bool) {
+	if !ValidOffset(offset) {
+		return nil, false
+	}
+
+	var table = d.segments.Load()
+	if table == nil {
+		return nil, false
+	}
+
+	var segIdx = offset >> segmentShift
+	if segIdx >= uint64(len(*table)) {
+		return nil, false
+	}
+
+	var segOff = offset & segmentMask
+	return (*Page)((*table)[segIdx][segOff : segOff+PageSize]), true
 }
 
 // Read loads one immutable page at an aligned data offset.
 func (d *File) Read(offset uint64) (p *Page, err error) {
+	if p, ok := d.ReadMapped(offset); ok {
+		return p, nil
+	}
 	if !ValidOffset(offset) {
 		return nil, errInvalidPageOffset
 	}
@@ -182,7 +225,12 @@ func (d *File) CommitBuilt(root, end uint64) (err error) {
 
 // WritePages writes an append range before publishing its root.
 func (d *File) WritePages(offset uint64, pages []byte) (err error) {
-	if _, err = d.file.WriteAt(pages, int64(offset)); err != nil {
+	var n int
+	n, err = d.file.WriteAt(pages, int64(offset))
+	if n > 0 && offset <= math.MaxUint64-uint64(n) {
+		d.written = max(d.written, offset+uint64(n))
+	}
+	if err != nil {
 		return fmt.Errorf("append index pages at %d: %w", offset, err)
 	}
 
@@ -200,7 +248,100 @@ func (d *File) publish(m Metadata, end uint64) (err error) {
 	d.meta = m
 	d.metaOffset = metaOffset
 	d.nextOffset = end
+	if end >= d.nextMapSize.Load() {
+		d.mapCommitted(end)
+	}
+
 	return nil
+}
+
+func (d *File) mapCommitted(end uint64) {
+	if end > d.written {
+		if info, err := d.file.Stat(); err == nil && info.Size() > 0 {
+			d.written = max(d.written, uint64(info.Size()))
+		}
+	}
+
+	if target := min(end, d.written); target >= d.nextMapSize.Load() {
+		d.mapSegments(target)
+	}
+}
+
+func (d *File) mapSegments(target uint64) {
+	d.mapMu.Lock()
+	defer d.mapMu.Unlock()
+
+	if d.closed || d.mapDisabled {
+		return
+	}
+
+	if target > math.MaxInt64 {
+		target = math.MaxInt64
+	}
+
+	var shifted = target >> segmentShift
+	if shifted > uint64(math.MaxInt) {
+		shifted = uint64(math.MaxInt)
+	}
+
+	var (
+		targetCount = int(shifted)
+		cur         = d.segments.Load()
+		curCount    int
+	)
+
+	if cur != nil {
+		curCount = len(*cur)
+	}
+	if targetCount <= curCount {
+		d.updateNextMapSize(curCount)
+		return
+	}
+
+	var next = make(segmentTable, curCount, targetCount)
+	if cur != nil {
+		copy(next, *cur)
+	}
+
+	for i := curCount; i < targetCount; i++ {
+		var (
+			seg []byte
+			err error
+		)
+
+		if seg, err = d.mapSegment(int64(i)*segmentSize, segmentSize); err != nil {
+			d.mapDisabled = true
+			d.nextMapSize.Store(math.MaxUint64)
+			break
+		}
+
+		next = append(next, seg)
+	}
+
+	if len(next) > curCount {
+		d.segments.Store(&next)
+	}
+	if !d.mapDisabled {
+		d.updateNextMapSize(len(next))
+	}
+}
+
+func (d *File) mapSegment(offset int64, length int) (data []byte, err error) {
+	if d.mapFn != nil {
+		return d.mapFn(offset, length)
+	}
+
+	return mapFileSegment(d.file, offset, length)
+}
+
+func (d *File) updateNextMapSize(mappedCount int) {
+	var next = uint64(mappedCount) + 1
+	if next > math.MaxUint64>>segmentShift {
+		d.nextMapSize.Store(math.MaxUint64)
+		return
+	}
+
+	d.nextMapSize.Store(next << segmentShift)
 }
 
 func (d *File) flush(m Metadata, metaOffset uint64) (err error) {
@@ -221,11 +362,20 @@ func (d *File) flush(m Metadata, metaOffset uint64) (err error) {
 	return nil
 }
 
-// Close releases the index file after its last reader finishes.
+// Close releases the index file and its mapped segments after its last reader finishes.
 func (d *File) Close() (err error) {
-	if err = d.file.Close(); err != nil {
-		return fmt.Errorf("close index: %w", err)
+	d.mapMu.Lock()
+	d.closed = true
+	d.nextMapSize.Store(math.MaxUint64)
+	var table = d.segments.Swap(nil)
+	d.mapMu.Unlock()
+
+	if table != nil {
+		err = unmapSegments(*table)
+	}
+	if closeErr := d.file.Close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("close index: %w", closeErr))
 	}
 
-	return nil
+	return err
 }
