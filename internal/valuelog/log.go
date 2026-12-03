@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"math"
 	"os"
 	"sync"
@@ -236,6 +237,117 @@ func (v *Log) ReadEntry(key []byte, ref Ref, verifyChecksum bool) (outKey, value
 	return outKey, value, nil
 }
 
+// ReadMappedView validates a mapped record's bounds, header lengths, and key
+// association and returns a direct read-only view into the mapped segment.
+// It reports ok=false when the record is not covered by a mapped segment.
+func (v *Log) ReadMappedView(key []byte, ref Ref, verifyChecksum bool) (value []byte, ok bool, err error) {
+	var recordSize uint64
+	if _, recordSize, err = v.validateReadBounds(key, ref); err != nil {
+		return nil, false, err
+	}
+
+	var record []byte
+	if record, ok = v.mappedRecord(ref.Offset, recordSize); !ok {
+		return nil, false, nil
+	}
+
+	if err = validateMappedRecord(record, key, ref.Length, verifyChecksum); err != nil {
+		return nil, false, err
+	}
+
+	return record[HeaderSize+len(key) : len(record) : len(record)], true, nil
+}
+
+// ReadView validates a record's bounds, header lengths, and key association
+// and returns a read-only view of the value. For mapped records, the slice
+// aliases the mapped segment with zero allocations. For unmapped or
+// cross-segment records, it reads into scratch (growing it as needed).
+func (v *Log) ReadView(key []byte, ref Ref, scratch *[]byte, verifyChecksum bool) (value []byte, err error) {
+	var (
+		payloadSize uint64
+		recordSize  uint64
+	)
+
+	if payloadSize, recordSize, err = v.validateReadBounds(key, ref); err != nil {
+		return nil, err
+	}
+
+	if record, ok := v.mappedRecord(ref.Offset, recordSize); ok {
+		if err = validateMappedRecord(record, key, ref.Length, verifyChecksum); err != nil {
+			return nil, err
+		}
+
+		return record[HeaderSize+len(key) : len(record) : len(record)], nil
+	}
+
+	var payload []byte
+	if payload, err = v.readPayloadInto(key, ref, int(payloadSize), scratch, verifyChecksum); err != nil {
+		return nil, err
+	}
+
+	return payload[len(key):len(payload):len(payload)], nil
+}
+
+// OpenValueSection validates a record and returns either a direct mapped slice
+// or an io.SectionReader over the value payload region of the log file.
+func (v *Log) OpenValueSection(key []byte, ref Ref, verifyChecksum bool) (mapped []byte, section *io.SectionReader, err error) {
+	var recordSize uint64
+	if _, recordSize, err = v.validateReadBounds(key, ref); err != nil {
+		return nil, nil, err
+	}
+
+	if record, ok := v.mappedRecord(ref.Offset, recordSize); ok {
+		if err = validateMappedRecord(record, key, ref.Length, verifyChecksum); err != nil {
+			return nil, nil, err
+		}
+
+		return record[HeaderSize+len(key) : len(record) : len(record)], nil, nil
+	}
+
+	var (
+		header [HeaderSize]byte
+		n      int
+	)
+
+	n, err = v.file.ReadAt(header[:], int64(ref.Offset))
+	if n < HeaderSize {
+		return nil, nil, fmt.Errorf("read value header at offset %d: %w", ref.Offset, err)
+	}
+	if binary.LittleEndian.Uint16(header[4:6]) != uint16(len(key)) || binary.LittleEndian.Uint32(header[6:]) != ref.Length {
+		return nil, nil, ErrInvalidRecord
+	}
+
+	var (
+		keyStack [2048]byte
+		keyBuf   []byte
+	)
+
+	switch {
+	case len(key) <= len(keyStack):
+		keyBuf = keyStack[:len(key)]
+	default:
+		keyBuf = make([]byte, len(key))
+	}
+
+	if len(keyBuf) > 0 {
+		if _, err = v.file.ReadAt(keyBuf, int64(ref.Offset)+HeaderSize); err != nil {
+			return nil, nil, fmt.Errorf("read value payload at offset %d: %w", ref.Offset, err)
+		}
+		if !bytes.Equal(key, keyBuf) {
+			return nil, nil, ErrInvalidRecord
+		}
+	}
+
+	var valueOffset = int64(ref.Offset) + HeaderSize + int64(len(key))
+	if verifyChecksum {
+		if err = v.verifySectionChecksum(header[:], keyBuf, ref.Offset, valueOffset, int64(ref.Length)); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	return nil, io.NewSectionReader(v.file, valueOffset, int64(ref.Length)), nil
+}
+
 func (v *Log) validateReadBounds(key []byte, ref Ref) (payloadSize, recordSize uint64, err error) {
 	var size = v.Size()
 	payloadSize = uint64(len(key)) + uint64(ref.Length)
@@ -326,6 +438,100 @@ func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte, v
 	}
 
 	return payload, nil
+}
+
+func (v *Log) readPayloadInto(key []byte, ref Ref, payloadSize int, scratch *[]byte, verifyChecksum bool) (payload []byte, err error) {
+	var recordSize = HeaderSize + payloadSize
+	if recordSize <= maxSingleReadSize {
+		var (
+			buf = growScratch(scratch, recordSize)
+			n   int
+		)
+
+		n, err = v.file.ReadAt(buf, int64(ref.Offset))
+		if n < HeaderSize {
+			return nil, fmt.Errorf("read value header at offset %d: %w", ref.Offset, err)
+		}
+
+		var header = buf[:HeaderSize]
+		if binary.LittleEndian.Uint16(header[4:6]) != uint16(len(key)) || binary.LittleEndian.Uint32(header[6:]) != ref.Length {
+			return nil, ErrInvalidRecord
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read value payload at offset %d: %w", ref.Offset, err)
+		}
+
+		if verifyChecksum && crc32.Checksum(buf[4:], castagnoliTable) != binary.LittleEndian.Uint32(header[:4]) {
+			return nil, ErrInvalidRecord
+		}
+		if !bytes.Equal(key, buf[HeaderSize:HeaderSize+len(key)]) {
+			return nil, ErrInvalidRecord
+		}
+
+		return buf[HeaderSize:recordSize:recordSize], nil
+	}
+
+	var (
+		header [HeaderSize]byte
+		n      int
+	)
+
+	n, err = v.file.ReadAt(header[:], int64(ref.Offset))
+	if n < HeaderSize {
+		return nil, fmt.Errorf("read value header at offset %d: %w", ref.Offset, err)
+	}
+	if binary.LittleEndian.Uint16(header[4:6]) != uint16(len(key)) || binary.LittleEndian.Uint32(header[6:]) != ref.Length {
+		return nil, ErrInvalidRecord
+	}
+
+	payload = growScratch(scratch, payloadSize)
+	if _, err = v.file.ReadAt(payload, int64(ref.Offset)+HeaderSize); err != nil {
+		return nil, fmt.Errorf("read value payload at offset %d: %w", ref.Offset, err)
+	}
+
+	if verifyChecksum {
+		var checksum = crc32.Checksum(header[4:], castagnoliTable)
+		checksum = crc32.Update(checksum, castagnoliTable, payload)
+		if checksum != binary.LittleEndian.Uint32(header[:4]) {
+			return nil, ErrInvalidRecord
+		}
+	}
+	if !bytes.Equal(key, payload[:len(key)]) {
+		return nil, ErrInvalidRecord
+	}
+
+	return payload[:payloadSize:payloadSize], nil
+}
+
+func (v *Log) verifySectionChecksum(header, key []byte, recordOffset uint64, valueOffset, valueLength int64) (err error) {
+	var (
+		checksum = crc32.Checksum(header[4:], castagnoliTable)
+		buf      [32 << 10]byte
+		pos      = valueOffset
+		rem      = valueLength
+	)
+
+	checksum = crc32.Update(checksum, castagnoliTable, key)
+	for rem > 0 {
+		var chunk = int64(len(buf))
+		if chunk > rem {
+			chunk = rem
+		}
+
+		if _, err = v.file.ReadAt(buf[:chunk], pos); err != nil {
+			return fmt.Errorf("read value payload at offset %d: %w", recordOffset, err)
+		}
+
+		checksum = crc32.Update(checksum, castagnoliTable, buf[:chunk])
+		pos += chunk
+		rem -= chunk
+	}
+
+	if checksum != binary.LittleEndian.Uint32(header[:4]) {
+		return ErrInvalidRecord
+	}
+
+	return nil
 }
 
 // Sync makes appended records durable before the index publishes references.

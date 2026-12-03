@@ -872,3 +872,122 @@ func Test_Log_SyncError(t *testing.T) {
 		t.Fatalf("Sync error = %v, want wrapped %v", err, errSync)
 	}
 }
+
+func Test_Log_ReadViewAndSection(t *testing.T) {
+	var tests = []struct {
+		name      string
+		key       []byte
+		valueSize int
+		mapped    bool
+		crossSeg  bool
+	}{
+		{name: "unmapped_small", key: []byte("small-key"), valueSize: 512},
+		{name: "unmapped_empty_key", key: nil, valueSize: 512},
+		{name: "unmapped_large", key: []byte("large-key"), valueSize: maxSingleReadSize + 512},
+		{name: "mapped_small", key: []byte("mapped-key"), valueSize: 512, mapped: true},
+		{name: "mapped_empty_key", key: nil, valueSize: 512, mapped: true},
+		{name: "oversized_in_mapped_seg", key: []byte("over-key"), valueSize: maxMappedRecordSize + 128, mapped: true},
+		{name: "cross_segment", key: []byte("cross-key"), valueSize: 512, mapped: true, crossSeg: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				v       = openTestLog(t)
+				value   = make([]byte, tt.valueSize)
+				scratch []byte
+			)
+
+			for i := range value {
+				value[i] = byte(i%251 + 1)
+			}
+
+			if tt.crossSeg {
+				padLogTo(t, v, segmentSize-17)
+			}
+
+			ref, err := v.Append(tt.key, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if tt.mapped {
+				var target = uint64(segmentSize)
+				if tt.crossSeg {
+					target = 2 * segmentSize
+				}
+				if v.Size() < target {
+					padLogTo(t, v, target)
+				}
+			}
+
+			var wantMapped = tt.mapped && !tt.crossSeg && HeaderSize+len(tt.key)+tt.valueSize <= maxMappedRecordSize
+			for _, verify := range []bool{false, true} {
+				gotMapped, ok, err := v.ReadMappedView(tt.key, ref, verify)
+				if err != nil {
+					t.Fatalf("ReadMappedView(verify=%t) error: %v", verify, err)
+				}
+				if ok != wantMapped {
+					t.Fatalf("ReadMappedView(verify=%t) ok=%t, want %t", verify, ok, wantMapped)
+				}
+				if ok && (!bytes.Equal(gotMapped, value) || cap(gotMapped) != len(gotMapped)) {
+					t.Fatalf("ReadMappedView(verify=%t) mismatch or uncapped slice", verify)
+				}
+
+				gotView, err := v.ReadView(tt.key, ref, &scratch, verify)
+				if err != nil {
+					t.Fatalf("ReadView(verify=%t) error: %v", verify, err)
+				}
+				if !bytes.Equal(gotView, value) || cap(gotView) != len(gotView) {
+					t.Fatalf("ReadView(verify=%t) mismatch or uncapped slice", verify)
+				}
+
+				gotNilScratch, err := v.ReadView(tt.key, ref, nil, verify)
+				if err != nil || !bytes.Equal(gotNilScratch, value) {
+					t.Fatalf("ReadView(nil scratch, verify=%t) failed: %v", verify, err)
+				}
+
+				mappedSlice, section, err := v.OpenValueSection(tt.key, ref, verify)
+				if err != nil {
+					t.Fatalf("OpenValueSection(verify=%t) error: %v", verify, err)
+				}
+				switch wantMapped {
+				case true:
+					if section != nil || !bytes.Equal(mappedSlice, value) {
+						t.Fatalf("OpenValueSection(verify=%t) expected mapped slice", verify)
+					}
+				default:
+					if mappedSlice != nil || section == nil {
+						t.Fatalf("OpenValueSection(verify=%t) expected section reader", verify)
+					}
+
+					data, readErr := io.ReadAll(section)
+					if readErr != nil || !bytes.Equal(data, value) {
+						t.Fatalf("SectionReader ReadAll(verify=%t) len=%d, err=%v", verify, len(data), readErr)
+					}
+				}
+			}
+
+			// Corrupt value payload byte: verified rejects, unverified succeeds.
+			var valueOffset = int64(ref.Offset) + HeaderSize + int64(len(tt.key))
+			if _, err = v.file.WriteAt([]byte{value[0] ^ 0xff}, valueOffset); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = v.ReadView(tt.key, ref, &scratch, true); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("verified ReadView on corrupted value = %v, want ErrInvalidRecord", err)
+			}
+			if _, _, err = v.OpenValueSection(tt.key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("verified OpenValueSection on corrupted value = %v, want ErrInvalidRecord", err)
+			}
+
+			// Mismatched key must be rejected in both modes.
+			var wrongKey = append(bytes.Clone(tt.key), 'x')
+			if _, err = v.ReadView(wrongKey, ref, &scratch, false); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("ReadView with wrong key = %v, want ErrInvalidRecord", err)
+			}
+			if _, _, err = v.OpenValueSection(wrongKey, ref, false); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("OpenValueSection with wrong key = %v, want ErrInvalidRecord", err)
+			}
+		})
+	}
+}

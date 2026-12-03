@@ -113,3 +113,14 @@ func splitPayload(payload []byte, keyLen int) (key, value []byte) {
 
 	return payload[:keyLen:keyLen], payload[keyLen:len(payload):len(payload)]
 }
+
+func growScratch(scratch *[]byte, size int) (buf []byte) {
+	if scratch == nil {
+		return make([]byte, size)
+	}
+	if cap(*scratch) < size {
+		*scratch = make([]byte, size)
+	}
+
+	return (*scratch)[:size]
+}
