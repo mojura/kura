@@ -122,11 +122,15 @@ Choose which of these residual costs is worth investigating after R01/R02. If mm
 
 ### KURA-R04+ — Adaptive read passes
 
-- [ ] At least one fresh residual-cost review completed
+- [x] At least one fresh residual-cost review completed
 
 After each accepted change, recompute hotspot rankings, attainable end-to-end gain, and next simplest experiment. Create numbered tasks (`KURA-R04`, `KURA-R05`, etc.) as evidence warrants, one PR each. Investigations may include result allocation/copy efficiency, checksum cost without reduced integrity, page decoding, cache-miss behavior, or another newly dominant cost. Avoid revisiting cheap operations or failed hypotheses without new evidence. Do not implement a predetermined list merely to finish it.
 
 Use a review checkpoint after two consecutive rejected/marginal passes or three adaptive investigations without meeting the read gate: report the remaining gap and best alternatives; stop for maintainer direction if no credible high-impact work remains. Do not loop endlessly, and do not silently proceed to writes.
+
+#### KURA-R04 — Reassess small external reads and point cache misses
+
+- [x] Investigation concluded. Reading directly into an owned record slowed complete ordered scans and raised retained bytes near allocation size boundaries. The point probe quantified the cost of a leaf cache miss. [Diagnostic report](benchmarks/performance/kura-r04.md)
 
 ### KURA-R-GATE — Read convergence and acceptance
 
