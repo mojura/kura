@@ -45,6 +45,7 @@ type File struct {
 	mapDisabled bool
 	closed      bool
 	mapFn       func(offset int64, length int) ([]byte, error)
+	syncFn      func() error
 }
 
 // Metadata returns the current commit state for the writer or opener.
@@ -179,12 +180,24 @@ func (d *File) Read(offset uint64) (p *Page, err error) {
 // Commit publishes root after durably appending packed pages at NextOffset.
 // Callers must first make any referenced external values durable.
 func (d *File) Commit(root uint64, pages []byte) (err error) {
+	var pending PendingCommit
+	if pending, err = d.StageCommit(root, pages); err != nil {
+		return err
+	}
+
+	return d.PublishCommit(pending)
+}
+
+// StageCommit validates, appends, and syncs index data pages without writing
+// the superblock. Callers must invoke PublishCommit only after external
+// dependencies are also durable.
+func (d *File) StageCommit(root uint64, pages []byte) (pending PendingCommit, err error) {
 	if d.writeErr != nil {
-		return d.writeErr
+		return pending, d.writeErr
 	}
 
 	if len(pages)%PageSize != 0 || d.nextOffset > math.MaxInt64 || uint64(len(pages)) > math.MaxInt64-d.nextOffset || d.meta.TxID == math.MaxUint64 {
-		return ErrInvalidCommit
+		return pending, ErrInvalidCommit
 	}
 
 	var end = d.nextOffset + uint64(len(pages))
@@ -195,26 +208,56 @@ func (d *File) Commit(root uint64, pages []byte) (err error) {
 
 	var m = Metadata{TxID: d.meta.TxID + 1, Root: root, PageCount: count}
 	if !m.valid(end/PageSize) || root >= d.meta.PageCount*PageSize && root < d.nextOffset {
-		return ErrInvalidCommit
+		return pending, ErrInvalidCommit
 	}
 
 	if len(pages) != 0 {
 		if err = d.WritePages(d.nextOffset, pages); err != nil {
 			d.writeErr = err
-			return err
+			return pending, err
+		}
+		if err = d.syncData(); err != nil {
+			d.writeErr = err
+			return pending, err
 		}
 	}
 
-	return d.publish(m, end)
+	pending.meta = m
+	pending.end = end
+	pending.staged = true
+	return pending, nil
+}
+
+// PublishCommit writes and syncs the next superblock for a staged commit and
+// exposes any newly completed segments.
+func (d *File) PublishCommit(pending PendingCommit) (err error) {
+	if d.writeErr != nil {
+		return d.writeErr
+	}
+	if !pending.staged || pending.meta.TxID != d.meta.TxID+1 || pending.end < d.nextOffset || pending.end%PageSize != 0 || !pending.meta.valid(pending.end/PageSize) {
+		return ErrInvalidCommit
+	}
+
+	return d.publish(pending.meta, pending.end)
 }
 
 // CommitBuilt publishes pages streamed to a fresh, unpublished index.
 func (d *File) CommitBuilt(root, end uint64) (err error) {
+	if d.writeErr != nil {
+		return d.writeErr
+	}
+
 	var m = Metadata{TxID: 1, Root: root, PageCount: end / PageSize}
 	if d.nextOffset != DataStart || d.meta.TxID != 0 || end%PageSize != 0 || end > math.MaxInt64 || !m.valid(m.PageCount) {
 		return ErrInvalidCommit
 	}
 
+	if end > DataStart {
+		if err = d.syncData(); err != nil {
+			d.writeErr = err
+			return err
+		}
+	}
 	if err = d.publish(m, end); err != nil {
 		return err
 	}
@@ -239,7 +282,7 @@ func (d *File) WritePages(offset uint64, pages []byte) (err error) {
 
 func (d *File) publish(m Metadata, end uint64) (err error) {
 	var metaOffset = PageSize - d.metaOffset
-	if err = d.flush(m, metaOffset); err != nil {
+	if err = d.writeAndSyncSuperblock(m, metaOffset); err != nil {
 		// A failed sync can leave either superblock durable. Reopen to recover.
 		d.writeErr = err
 		return err
@@ -344,22 +387,34 @@ func (d *File) updateNextMapSize(mappedCount int) {
 	d.nextMapSize.Store(next << segmentShift)
 }
 
-func (d *File) flush(m Metadata, metaOffset uint64) (err error) {
-	if err = d.file.Sync(); err != nil {
+func (d *File) syncData() (err error) {
+	if err = d.sync(); err != nil {
 		return fmt.Errorf("sync index pages: %w", err)
 	}
 
+	return nil
+}
+
+func (d *File) writeAndSyncSuperblock(m Metadata, metaOffset uint64) (err error) {
 	var p Page
 	m.encode(&p)
 	if _, err = d.file.WriteAt(p[:], int64(metaOffset)); err != nil {
 		return fmt.Errorf("write index superblock at %d: %w", metaOffset, err)
 	}
 
-	if err = d.file.Sync(); err != nil {
+	if err = d.sync(); err != nil {
 		return fmt.Errorf("sync index superblock at %d: %w", metaOffset, err)
 	}
 
 	return nil
+}
+
+func (d *File) sync() (err error) {
+	if d.syncFn != nil {
+		return d.syncFn()
+	}
+
+	return d.file.Sync()
 }
 
 // Close releases the index file and its mapped segments after its last reader finishes.

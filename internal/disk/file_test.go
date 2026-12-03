@@ -489,3 +489,279 @@ func Test_File_ConcurrentReadersMultiSegmentGrowth(t *testing.T) {
 	assertDiskPage(t, d, 3*segmentSize-PageSize, true)
 	assertDiskPage(t, d, 3*segmentSize, false)
 }
+
+func Test_File_StageAndPublishCommit(t *testing.T) {
+	var (
+		path = filepath.Join(t.TempDir(), "index")
+		d    = openTestDisk(t, path, true)
+	)
+
+	t.Cleanup(func() {
+		closeTestDisk(t, d)
+	})
+
+	var syncCalls int
+	d.syncFn = func() error {
+		syncCalls++
+		return d.file.Sync()
+	}
+
+	var beforeSuperblocks = readDiskSuperblocks(t, path)
+	var count = int((segmentSize - DataStart) / PageSize)
+	var pages = makePatternPages(DataStart, count)
+	pending, err := d.StageCommit(segmentSize-PageSize, pages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if syncCalls != 1 {
+		t.Fatalf("StageCommit sync calls = %d, want 1", syncCalls)
+	}
+	if d.Metadata() != (Metadata{PageCount: 2}) || d.metaOffset != 0 || d.NextOffset() != DataStart {
+		t.Fatalf("StageCommit mutated metadata state: meta=%+v, metaOffset=%d, nextOffset=%d", d.Metadata(), d.metaOffset, d.NextOffset())
+	}
+	if d.written != segmentSize || segmentCount(d) != 0 {
+		t.Fatalf("StageCommit mapping state: written=%d, segments=%d", d.written, segmentCount(d))
+	}
+	if got := readDiskSuperblocks(t, path); !bytes.Equal(got, beforeSuperblocks) {
+		t.Fatal("StageCommit modified on-disk superblocks before PublishCommit")
+	}
+
+	if err = d.PublishCommit(pending); err != nil {
+		t.Fatal(err)
+	}
+	if syncCalls != 2 {
+		t.Fatalf("total sync calls after PublishCommit = %d, want 2", syncCalls)
+	}
+	if d.Metadata() != (Metadata{TxID: 1, Root: segmentSize - PageSize, PageCount: segmentSize / PageSize}) ||
+		d.metaOffset != PageSize || d.NextOffset() != segmentSize || segmentCount(d) != 1 {
+		t.Fatalf("PublishCommit state mismatch: meta=%+v, metaOffset=%d, nextOffset=%d, segments=%d",
+			d.Metadata(), d.metaOffset, d.NextOffset(), segmentCount(d))
+	}
+	assertDiskPage(t, d, DataStart, true)
+	assertDiskPage(t, d, segmentSize-PageSize, true)
+
+	// Empty-page commit (e.g., deleting all entries to root=0) skips data sync.
+	syncCalls = 0
+	pending, err = d.StageCommit(0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if syncCalls != 0 {
+		t.Fatalf("empty-page StageCommit sync calls = %d, want 0", syncCalls)
+	}
+	if err = d.PublishCommit(pending); err != nil {
+		t.Fatal(err)
+	}
+	if syncCalls != 1 {
+		t.Fatalf("empty-page PublishCommit sync calls = %d, want 1", syncCalls)
+	}
+
+	if err = d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestDisk(t, path, false)
+	if reopened.Metadata() != (Metadata{TxID: 2, Root: 0, PageCount: segmentSize / PageSize}) {
+		closeTestDisk(t, reopened)
+		t.Fatalf("reopened metadata = %+v", reopened.Metadata())
+	}
+	d = reopened
+}
+
+func Test_File_StageCommitFailure(t *testing.T) {
+	t.Run("data sync failure", func(t *testing.T) {
+		var (
+			path        = filepath.Join(t.TempDir(), "index")
+			d           = openTestDisk(t, path, true)
+			errDataSync = errors.New("injected index data sync failure")
+		)
+
+		commitPagesTo(t, d, DataStart+PageSize)
+		var (
+			wantSuperblocks = readDiskSuperblocks(t, path)
+			wantMeta        = d.Metadata()
+			wantMetaOffset  = d.metaOffset
+			wantNextOffset  = d.NextOffset()
+		)
+
+		d.syncFn = func() error {
+			return errDataSync
+		}
+
+		var pages = makePatternPages(wantNextOffset, int((segmentSize-wantNextOffset)/PageSize))
+		pending, err := d.StageCommit(segmentSize-PageSize, pages)
+		if !errors.Is(err, errDataSync) || !errors.Is(d.WriteError(), errDataSync) {
+			closeTestDisk(t, d)
+			t.Fatalf("StageCommit error=%v, WriteError=%v, want %v", err, d.WriteError(), errDataSync)
+		}
+		if d.Metadata() != wantMeta || d.metaOffset != wantMetaOffset || d.NextOffset() != wantNextOffset || segmentCount(d) != 0 {
+			closeTestDisk(t, d)
+			t.Fatalf("failed StageCommit altered commit state: meta=%+v, metaOffset=%d, nextOffset=%d, segments=%d",
+				d.Metadata(), d.metaOffset, d.NextOffset(), segmentCount(d))
+		}
+		if got := readDiskSuperblocks(t, path); !bytes.Equal(got, wantSuperblocks) {
+			closeTestDisk(t, d)
+			t.Fatal("failed StageCommit modified superblocks on disk")
+		}
+		if pubErr := d.PublishCommit(pending); !errors.Is(pubErr, errDataSync) {
+			closeTestDisk(t, d)
+			t.Fatalf("PublishCommit after failed stage = %v, want %v", pubErr, errDataSync)
+		}
+
+		closeTestDisk(t, d)
+		reopened := openTestDisk(t, path, false)
+		defer closeTestDisk(t, reopened)
+		if reopened.Metadata() != wantMeta || reopened.NextOffset() != segmentSize {
+			t.Fatalf("reopened meta=%+v, nextOffset=%d, want meta=%+v, nextOffset=%d",
+				reopened.Metadata(), reopened.NextOffset(), wantMeta, segmentSize)
+		}
+		// Physical EOF reached segmentSize before data sync failed, so segment 0 maps safely below NextOffset.
+		assertDiskPage(t, reopened, DataStart, true)
+		commitPagesTo(t, reopened, segmentSize+PageSize)
+	})
+
+	t.Run("aborted before publish preserves superblock and allows recovery or reuse", func(t *testing.T) {
+		var (
+			path = filepath.Join(t.TempDir(), "index")
+			d    = openTestDisk(t, path, true)
+		)
+
+		commitPagesTo(t, d, DataStart+PageSize)
+		var (
+			wantSuperblocks = readDiskSuperblocks(t, path)
+			wantMeta        = d.Metadata()
+			wantMetaOffset  = d.metaOffset
+			wantNextOffset  = d.NextOffset()
+		)
+
+		// Stage a multi-page commit crossing segment 0, then abort before PublishCommit.
+		var pages = makePatternPages(wantNextOffset, int((segmentSize+PageSize-wantNextOffset)/PageSize))
+		if _, err := d.StageCommit(segmentSize, pages); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if d.Metadata() != wantMeta || d.metaOffset != wantMetaOffset || d.NextOffset() != wantNextOffset || d.WriteError() != nil || segmentCount(d) != 0 {
+			closeTestDisk(t, d)
+			t.Fatalf("aborted StageCommit altered state: meta=%+v, metaOffset=%d, nextOffset=%d, writeErr=%v, segments=%d",
+				d.Metadata(), d.metaOffset, d.NextOffset(), d.WriteError(), segmentCount(d))
+		}
+		if got := readDiskSuperblocks(t, path); !bytes.Equal(got, wantSuperblocks) {
+			closeTestDisk(t, d)
+			t.Fatal("aborted StageCommit touched superblocks")
+		}
+
+		// Retry on the open File across segment 0 boundary, then reopen.
+		var retryPages = makePatternPages(wantNextOffset, int((segmentSize-wantNextOffset)/PageSize))
+		if err := d.Commit(segmentSize-PageSize, retryPages); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if segmentCount(d) != 1 {
+			closeTestDisk(t, d)
+			t.Fatalf("segment count after retry = %d, want 1", segmentCount(d))
+		}
+		assertDiskPage(t, d, DataStart, true)
+		assertDiskPage(t, d, segmentSize-PageSize, true)
+
+		closeTestDisk(t, d)
+		reopened := openTestDisk(t, path, false)
+		defer closeTestDisk(t, reopened)
+		if reopened.Metadata() != (Metadata{TxID: 2, Root: segmentSize - PageSize, PageCount: segmentSize / PageSize}) {
+			t.Fatalf("reopened metadata after retry = %+v", reopened.Metadata())
+		}
+		assertDiskPage(t, reopened, DataStart, true)
+		assertDiskPage(t, reopened, segmentSize-PageSize, true)
+	})
+
+	t.Run("publish superblock sync failure", func(t *testing.T) {
+		var (
+			path        = filepath.Join(t.TempDir(), "index")
+			d           = openTestDisk(t, path, true)
+			errMetaSync = errors.New("injected superblock sync failure")
+			calls       int
+		)
+
+		commitPagesTo(t, d, DataStart+PageSize)
+		var (
+			wantMeta       = d.Metadata()
+			wantMetaOffset = d.metaOffset
+			wantNextOffset = d.NextOffset()
+		)
+
+		d.syncFn = func() error {
+			calls++
+			if calls == 2 {
+				return errMetaSync
+			}
+			return d.file.Sync()
+		}
+
+		var pages = makePatternPages(wantNextOffset, int((segmentSize-wantNextOffset)/PageSize))
+		pending, err := d.StageCommit(segmentSize-PageSize, pages)
+		if err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if err = d.PublishCommit(pending); !errors.Is(err, errMetaSync) || !errors.Is(d.WriteError(), errMetaSync) {
+			closeTestDisk(t, d)
+			t.Fatalf("PublishCommit error=%v, WriteError=%v, want %v", err, d.WriteError(), errMetaSync)
+		}
+		if d.Metadata() != wantMeta || d.metaOffset != wantMetaOffset || d.NextOffset() != wantNextOffset || segmentCount(d) != 0 {
+			closeTestDisk(t, d)
+			t.Fatalf("failed PublishCommit mutated memory state: meta=%+v, metaOffset=%d, nextOffset=%d, segments=%d",
+				d.Metadata(), d.metaOffset, d.NextOffset(), segmentCount(d))
+		}
+
+		closeTestDisk(t, d)
+		reopened := openTestDisk(t, path, false)
+		defer closeTestDisk(t, reopened)
+		if reopened.Metadata().TxID != 1 && reopened.Metadata().TxID != 2 {
+			t.Fatalf("reopened TxID = %d, want 1 or 2", reopened.Metadata().TxID)
+		}
+		assertDiskPage(t, reopened, reopened.Metadata().Root, true)
+	})
+
+	t.Run("rejects invalid and stale pending commits", func(t *testing.T) {
+		var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+		defer closeTestDisk(t, d)
+
+		if err := d.PublishCommit(PendingCommit{}); !errors.Is(err, ErrInvalidCommit) {
+			t.Fatalf("zero PendingCommit error = %v, want %v", err, ErrInvalidCommit)
+		}
+
+		var pages [PageSize]byte
+		pending, err := d.StageCommit(DataStart, pages[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = d.PublishCommit(pending); err != nil {
+			t.Fatal(err)
+		}
+		if err = d.PublishCommit(pending); !errors.Is(err, ErrInvalidCommit) {
+			t.Fatalf("stale PendingCommit error = %v, want %v", err, ErrInvalidCommit)
+		}
+	})
+}
+
+func readDiskSuperblocks(t *testing.T, path string) (data []byte) {
+	t.Helper()
+	var (
+		f   *os.File
+		err error
+	)
+
+	if f, err = os.Open(path); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	}()
+
+	data = make([]byte, DataStart)
+	if _, err = io.ReadFull(f, data); err != nil {
+		t.Fatal(err)
+	}
+
+	return data
+}

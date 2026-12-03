@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	"github.com/mojura/kura/internal/cache"
@@ -41,12 +42,14 @@ func newGeneration(dir string, create bool) (g *generation, err error) {
 // A store owns one reference to its active generation. Each reader pins the
 // generation so the index and value log stay open for its entire snapshot.
 type generation struct {
-	dir    string
-	index  *disk.File
-	values *valuelog.Log
-	pages  *cache.Cache
-	read   tree.Reader
-	refs   atomic.Int64
+	dir        string
+	index      *disk.File
+	values     *valuelog.Log
+	pages      *cache.Cache
+	read       tree.Reader
+	refs       atomic.Int64
+	syncValues func() error
+	stageIndex func(uint64, []byte) (disk.PendingCommit, error)
 }
 
 func (g *generation) retain() (ok bool) {
@@ -102,17 +105,78 @@ func (g *generation) commit(edit *tree.Editor) (root uint64, err error) {
 		if err = batch.Flush(); err != nil {
 			return 0, err
 		}
-		if err = g.values.Sync(); err != nil {
-			return 0, err
-		}
 	}
-	if root != g.index.Metadata().Root {
-		if err = g.index.Commit(root, pages); err != nil {
-			return 0, err
-		}
+
+	var indexChanged = root != g.index.Metadata().Root
+	switch {
+	case !logged && !indexChanged:
+		return root, nil
+	case !logged:
+		return g.commitIndexOnly(root, pages)
+	case !indexChanged:
+		return root, g.syncValueLog()
+	}
+
+	var pending disk.PendingCommit
+	if pending, err = g.syncDataBarrier(root, pages); err != nil {
+		return 0, err
+	}
+
+	if err = g.index.PublishCommit(pending); err != nil {
+		return 0, err
 	}
 
 	return root, nil
+}
+
+func (g *generation) commitIndexOnly(root uint64, pages []byte) (out uint64, err error) {
+	var pending disk.PendingCommit
+	if pending, err = g.stageIndexCommit(root, pages); err != nil {
+		return 0, err
+	}
+	if err = g.index.PublishCommit(pending); err != nil {
+		return 0, err
+	}
+
+	return root, nil
+}
+
+func (g *generation) syncDataBarrier(root uint64, pages []byte) (pending disk.PendingCommit, err error) {
+	var (
+		wg        sync.WaitGroup
+		valuesErr error
+		indexErr  error
+	)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		valuesErr = g.syncValueLog()
+	}()
+
+	pending, indexErr = g.stageIndexCommit(root, pages)
+	wg.Wait()
+	if err = errors.Join(valuesErr, indexErr); err != nil {
+		return disk.PendingCommit{}, err
+	}
+
+	return pending, nil
+}
+
+func (g *generation) syncValueLog() (err error) {
+	if g.syncValues != nil {
+		return g.syncValues()
+	}
+
+	return g.values.Sync()
+}
+
+func (g *generation) stageIndexCommit(root uint64, pages []byte) (pending disk.PendingCommit, err error) {
+	if g.stageIndex != nil {
+		return g.stageIndex(root, pages)
+	}
+
+	return g.index.StageCommit(root, pages)
 }
 
 func (g *generation) rebuild(it *Iterator) (root uint64, err error) {
