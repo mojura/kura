@@ -53,3 +53,7 @@ worktree: clean at the verified PR head before this checkpoint, with production 
 scratch: /private/tmp/kura-r-gate.J5M6hm
 next: obtain the maintainer decision. On an explicit read-gate exception, branch KURA-W00 from the final verified gate tip. Otherwise retain the read thresholds and evaluate the approved production design scope.
 ```
+
+## KURA-AUDIT-01 evidence
+
+The audit inspected `c657bf1e80e92818e10d5662a42ca72770652006`. The report was introduced at `190399e5f552d28691d4ef7b77efa2a54dd31b36`. The warmed legacy trace accounts for 2,793 B/Get in page-body allocations. The four-group probe distinguishes page reuse on changed paths from repeated decoding on absent-key deletes. The audit identified the versioned checksum, committed extent and generation-retirement requirements for mapped reads. Both the original paired metrics and the failed legacy read gate remain the comparator for future measurements. [Audit, validation and open test gaps](kura-audit-01.md) · [Legacy gate observations](kura-r-gate-million.txt)
