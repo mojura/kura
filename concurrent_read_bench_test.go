@@ -37,6 +37,39 @@ func BenchmarkKuraConcurrentPointRead(b *testing.B) {
 	}
 }
 
+// BenchmarkKuraConcurrentViewPointRead measures Kura Store.View throughput at 1, 4, and 8 readers.
+func BenchmarkKuraConcurrentViewPointRead(b *testing.B) {
+	var (
+		d = makeReadBenchmarkDataset(benchmarkKeyCount, "Mixed")
+		s = populateReadBenchmark(b, d, openKuraBenchmark).(*kuraBenchmarkStore)
+	)
+
+	for _, goroutines := range []int{1, 4, 8} {
+		b.Run(fmt.Sprintf("%d", goroutines), func(b *testing.B) {
+			benchmarkConcurrentPointRead(b, d, goroutines, func(workerID int) (func(ops int, trace []int) error, func(), error) {
+				var offset = workerID * (benchmarkPointCount / goroutines)
+				return func(ops int, trace []int) error {
+					for i := range ops {
+						var mutation = d.mutations[trace[(offset+i)%len(trace)]]
+						err := s.View(mutation.Key, func(value []byte) error {
+							if !bytes.Equal(value, mutation.Value) {
+								return fmt.Errorf("view key %x: length %d", mutation.Key, len(value))
+							}
+
+							return nil
+						})
+						if err != nil {
+							return err
+						}
+					}
+
+					return nil
+				}, nil, nil
+			})
+		})
+	}
+}
+
 func makeBenchmarkPointTrace(size, count int) (trace []int) {
 	rng := rand.New(rand.NewSource(benchmarkSeed))
 	trace = make([]int, count)

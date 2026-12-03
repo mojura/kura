@@ -26,15 +26,21 @@ type Iterator struct {
 	generation     *generation
 	cursor         tree.Cursor
 	end            []byte
+	keyView        []byte
+	valueView      []byte
 	key            []byte
 	value          []byte
+	scratch        []byte
 	err            error
 	verifyChecksum bool
+	copied         bool
 }
 
 // Next advances to the next entry. Check Err after it returns false.
 func (it *Iterator) Next() (ok bool) {
+	it.keyView, it.valueView = nil, nil
 	it.key, it.value = nil, nil
+	it.copied = false
 	if it.generation == nil {
 		return false
 	}
@@ -47,20 +53,46 @@ func (it *Iterator) Next() (ok bool) {
 		return it.stop(nil)
 	}
 
-	if it.key, it.value, err = it.generation.readEntry(entry, it.verifyChecksum); err != nil {
+	if it.keyView, it.valueView, err = it.generation.readEntryView(entry, &it.scratch, it.verifyChecksum); err != nil {
 		return it.stop(err)
 	}
 
 	return true
 }
 
+// KeyView returns a read-only view of the key at the current entry. The slice
+// is valid until the next call to Next or Close and must not be modified.
+func (it *Iterator) KeyView() (key []byte) {
+	return it.keyView
+}
+
+// ValueView returns a read-only view of the value at the current entry. The
+// slice is valid until the next call to Next or Close and must not be modified.
+func (it *Iterator) ValueView() (value []byte) {
+	return it.valueView
+}
+
 // Key returns a caller-owned copy of the key at the current entry.
 func (it *Iterator) Key() (key []byte) {
+	if it.keyView == nil && it.valueView == nil {
+		return nil
+	}
+	if !it.copied {
+		it.materialize()
+	}
+
 	return it.key
 }
 
 // Value returns a caller-owned copy of the value at the current entry.
 func (it *Iterator) Value() (value []byte) {
+	if it.keyView == nil && it.valueView == nil {
+		return nil
+	}
+	if !it.copied {
+		it.materialize()
+	}
+
 	return it.value
 }
 
@@ -78,8 +110,35 @@ func (it *Iterator) Close() (err error) {
 	err = it.generation.release()
 	it.generation = nil
 	it.cursor = tree.Cursor{}
-	it.end, it.key, it.value = nil, nil, nil
+	it.end, it.keyView, it.valueView = nil, nil, nil
+	it.key, it.value, it.scratch = nil, nil, nil
+	it.copied = false
 	return err
+}
+
+func (it *Iterator) materialize() {
+	var (
+		klen = len(it.keyView)
+		vlen = len(it.valueView)
+	)
+
+	it.copied = true
+	if klen == 0 && vlen == 0 {
+		it.key, it.value = []byte{}, []byte{}
+		return
+	}
+
+	var buf = make([]byte, klen+vlen)
+	copy(buf, it.keyView)
+	copy(buf[klen:], it.valueView)
+	switch {
+	case klen == 0:
+		it.key, it.value = []byte{}, buf
+	case vlen == 0:
+		it.key, it.value = buf, []byte{}
+	default:
+		it.key, it.value = buf[:klen:klen], buf[klen:klen+vlen:klen+vlen]
+	}
 }
 
 func (it *Iterator) stop(err error) (ok bool) {
