@@ -69,3 +69,121 @@ func Test_Batch_AppendRecords(t *testing.T) {
 		t.Fatal("batched bytes differ from individual records")
 	}
 }
+
+func Test_Batch_ResetReusesBuffer(t *testing.T) {
+	var (
+		first  = openTestLog(t)
+		second = openTestLog(t)
+		batch  = MakeBatch(first)
+		key    = []byte("k")
+		large  = bytes.Repeat([]byte("a"), 4096)
+		small  = bytes.Repeat([]byte("b"), 512)
+	)
+
+	if _, err := batch.Append(key, large); err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		firstSize = first.Size()
+		wantCap   = cap(batch.records)
+		wantPtr   = &batch.records[:1][0]
+	)
+
+	if _, err := batch.Append(key, small); err != nil {
+		t.Fatal(err)
+	}
+	batch.Reset(second)
+	if first.Size() != firstSize || len(batch.records) != 0 {
+		t.Fatalf("reset leaked staged bytes: firstSize=%d, len=%d", first.Size(), len(batch.records))
+	}
+
+	var (
+		ref Ref
+		err error
+	)
+
+	if ref, err = batch.Append(key, small); err != nil {
+		t.Fatal(err)
+	}
+	if err = batch.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if cap(batch.records) != wantCap || &batch.records[:1][0] != wantPtr {
+		t.Fatalf("reset did not reuse buffer: cap=%d (want %d)", cap(batch.records), wantCap)
+	}
+
+	var got []byte
+	if got, err = second.Read(key, ref, true); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, small) {
+		t.Fatalf("read after reset mismatch: got %d bytes, want %d", len(got), len(small))
+	}
+
+	batch.Reset(nil)
+	if batch.log != nil || len(batch.records) != 0 || cap(batch.records) != wantCap {
+		t.Fatalf("reset(nil) left unexpected state: log=%v, len=%d, cap=%d", batch.log, len(batch.records), cap(batch.records))
+	}
+}
+
+func Test_Batch_LargeBatchMultiFlush(t *testing.T) {
+	var (
+		log     = openTestLog(t)
+		direct  = openTestLog(t)
+		batch   = MakeBatch(log)
+		value   = bytes.Repeat([]byte("v"), 256)
+		key     = []byte("0000")
+		flushes int
+		last    uint64
+	)
+
+	for i := 0; i < 4096; i++ {
+		key[0] = byte('a' + (i>>12)&0x0f)
+		key[1] = byte('a' + (i>>8)&0x0f)
+		key[2] = byte('a' + (i>>4)&0x0f)
+		key[3] = byte('a' + i&0x0f)
+
+		want, err := direct.Append(key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := batch.Append(key, value)
+		if err != nil || got != want {
+			t.Fatalf("append %d: ref=%+v, want %+v, err=%v", i, got, want, err)
+		}
+		if size := log.Size(); size != last {
+			flushes++
+			last = size
+		}
+	}
+
+	if flushes != 1 {
+		t.Fatalf("mid-batch flushes = %d, want 1", flushes)
+	}
+	if err := batch.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if log.Size() != direct.Size() {
+		t.Fatalf("final size = %d, want %d", log.Size(), direct.Size())
+	}
+
+	var (
+		got  []byte
+		want []byte
+		err  error
+	)
+
+	if got, err = os.ReadFile(log.file.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if want, err = os.ReadFile(direct.file.Name()); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("large batch bytes differ from direct appends")
+	}
+}

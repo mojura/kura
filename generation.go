@@ -117,13 +117,12 @@ func (g *generation) readEntry(entry tree.Entry, verifyChecksum bool) (key, valu
 	}
 }
 
-func (g *generation) commit(edit *tree.Editor) (root uint64, err error) {
+func (g *generation) commit(edit *tree.Editor, batch *valuelog.Batch) (root uint64, err error) {
 	var (
 		pages  []byte
 		logged bool
 	)
 
-	var batch = valuelog.MakeBatch(g.values)
 	if root, pages, logged, err = edit.Encode(g.index.NextOffset(), batch.Append); err != nil {
 		return 0, err
 	}

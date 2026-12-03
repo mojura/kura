@@ -1,6 +1,6 @@
 package valuelog
 
-const maxBatchBytes = 16 * 1024
+const maxBatchBytes = 1 << 20
 
 // MakeBatch starts a batch for the log's single writer.
 func MakeBatch(log *Log) (b Batch) {
@@ -9,10 +9,17 @@ func MakeBatch(log *Log) (b Batch) {
 }
 
 // Batch groups adjacent value records from one commit. Flush and sync the log
-// before publishing its references. Discard the batch after an error.
+// before publishing its references. Call Reset before reusing the batch,
+// including after an error.
 type Batch struct {
 	log     *Log
 	records []byte
+}
+
+// Reset prepares the batch for a new commit while reusing its buffer.
+func (b *Batch) Reset(log *Log) {
+	b.log = log
+	b.records = b.records[:0]
 }
 
 // Append stages a record and returns its eventual location in the log.
