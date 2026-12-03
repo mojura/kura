@@ -17,3 +17,21 @@ worktree: clean at the verified PR head before this checkpoint, with production 
 scratch: /private/tmp/kura-r03.4HEuwgLi (run/ logs and repro/ bundle)
 next: branch KURA-R04 from the final verified PR #23 tip and measure residual read costs
 ```
+
+```yaml
+task: KURA-R04
+outcome: diagnostic-only
+agent_id: /root/kura_r04
+model_and_effort: gpt-6.2-sol / medium
+parent_sha: 698194dc9c85495a3f8bec5bbc053baf7dfc4e24
+head_sha: 604806402b06fde11bbf221065fe7d47d513144f
+branch: perf/kura-r04-read-materialization
+pr: https://github.com/mojura/kura/pull/24 (open, verified base perf/kura-r03-scan-io)
+results: direct-owned prototype cut isolated 526 B record latency 6.5%, but complete ordered scan throughput fell 9.3% and 6.6%, with size-class retention costs
+validation: Darwin go test passed for stock and scratch. Scratch race, vet, Linux amd64/arm64 test compilation and clean replay passed. GitHub reported no check runs.
+report: benchmarks/performance/kura-r04.md
+pending_approval: R01 production mmap remains deferred
+worktree: clean at the verified PR head before this checkpoint, with production source at the verified parent
+scratch: /private/tmp/kura-r04.vDgOzT
+next: branch KURA-R-GATE from the final verified PR #24 tip and run the fresh paired read gate
+```
