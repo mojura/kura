@@ -17,7 +17,7 @@ The historical ordered footprint was 337.3 MB for Kura and 588.8 MB for bbolt. T
 
 ## Phase gates
 
-| Phase | Status after KURA-R01 |
+| Phase | Status after KURA-R02 |
 |---|---|
 | R0 · Baseline | Diagnostic-only. Baseline and hotspot measurements recorded. |
 | R · Read | Gate thresholds are unmet. |
@@ -27,4 +27,8 @@ Point medians need to fall 13.9% and 40.9% to reach the paired ceilings of 1.615
 
 ## KURA-R01 diagnostic checkpoint
 
-Three matched prototype pairs across each of six layouts found sequential mixed medians of 94,708 Scan100/s and 10,654 Scan1000/s, up 2.78× and 2.85× from the corresponding ReadAt arms. Peak process RSS increased by 231 MiB on that fixture, and point p99 varied. The prototype ran on verified disposable files under a different warm-up protocol. The accepted production metrics above still come from R00. The next decision is whether to investigate a bounded compaction-only design under the existing error guarantees and a measured memory budget. [KURA-R01 report](kura-r01.md) · [Raw observations](kura-r01-observations.txt)
+Three matched prototype pairs across each of six layouts found sequential mixed medians of 94,708 Scan100/s and 10,654 Scan1000/s, up 2.78× and 2.85× from the corresponding ReadAt arms. Peak process RSS increased by 231 MiB on that fixture, and point p99 varied. The prototype ran on verified disposable files under a different warm-up protocol. The maintainer chose to proceed to KURA-R02 with positioned reads. [KURA-R01 report](kura-r01.md) · [Raw observations](kura-r01-observations.txt)
+
+## KURA-R02 diagnostic checkpoint
+
+The checked inline threshold screen covered 64, 128, 256, 512 and 1,024 B. Three matched confirmation runs per insert layout used the final prototype and a varied million-key fixture. At 128 B, Scan1000 throughput rose 11–12%, shuffled writes fell 7.8%, and the pre-compaction shuffled footprint grew 14%. At 512 B, Scan1000 throughput rose 32–35%, shuffled writes fell 8.7%, and the footprint grew 40%. Larger inline cells require an encoding older readers reject on access. The production policy stays at 64 B and 4 KiB pages. The accepted production figures and paired bbolt results above come from R00. [KURA-R02 report](kura-r02.md) · [Normalized observations](kura-r02-observations.tsv)
