@@ -788,6 +788,75 @@ func assertLogRead(t *testing.T, v *Log, key []byte, ref Ref, want []byte) {
 	}
 }
 
+func Test_Log_ReadEntry(t *testing.T) {
+	var tests = []struct {
+		name      string
+		key       []byte
+		valueSize int
+		mapped    bool
+	}{
+		{name: "unmapped_small", key: []byte("small-key"), valueSize: 512},
+		{name: "unmapped_small_empty_key", key: nil, valueSize: 512},
+		{name: "unmapped_large", key: []byte("large-key"), valueSize: maxSingleReadSize + 1},
+		{name: "mapped_small", key: []byte("mapped-key"), valueSize: 512, mapped: true},
+		{name: "mapped_empty_key", key: nil, valueSize: 512, mapped: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				v     = openTestLog(t)
+				value = bytes.Repeat([]byte{'v'}, tt.valueSize)
+			)
+
+			ref, err := v.Append(tt.key, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.mapped {
+				padLogTo(t, v, segmentSize)
+				if segmentCount(v) < 1 {
+					t.Fatalf("expected mapped segment, got %d", segmentCount(v))
+				}
+			}
+
+			for _, verify := range []bool{false, true} {
+				gotKey, gotVal, err := v.ReadEntry(tt.key, ref, verify)
+				if err != nil {
+					t.Fatalf("ReadEntry(verify=%t) error: %v", verify, err)
+				}
+				if gotKey == nil || gotVal == nil {
+					t.Fatalf("ReadEntry(verify=%t) returned nil slice: key=%v val=%v", verify, gotKey == nil, gotVal == nil)
+				}
+				if !bytes.Equal(gotKey, tt.key) || !bytes.Equal(gotVal, value) {
+					t.Fatalf("ReadEntry(verify=%t) mismatch", verify)
+				}
+				if cap(gotKey) != len(gotKey) || cap(gotVal) != len(gotVal) {
+					t.Fatalf("ReadEntry(verify=%t) caps = (%d, %d), want (%d, %d)", verify, cap(gotKey), cap(gotVal), len(gotKey), len(gotVal))
+				}
+
+				extKey, extVal := append(gotKey, 'k'), append(gotVal, 'x')
+				if !bytes.Equal(gotKey, tt.key) || !bytes.Equal(gotVal, value) || extKey[len(gotKey)] != 'k' || extVal[len(gotVal)] != 'x' {
+					t.Fatalf("ReadEntry(verify=%t) append aliased sibling slice", verify)
+				}
+			}
+
+			// Corrupt value payload byte: verified rejects, unverified returns mutated byte.
+			var valueOffset = int64(ref.Offset) + HeaderSize + int64(len(tt.key))
+			if _, err = v.file.WriteAt([]byte{'z'}, valueOffset); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err = v.ReadEntry(tt.key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("verified ReadEntry on corrupted value = %v, want ErrInvalidRecord", err)
+			}
+			gotKey, gotVal, err := v.ReadEntry(tt.key, ref, false)
+			if err != nil || !bytes.Equal(gotKey, tt.key) || gotVal[0] != 'z' {
+				t.Fatalf("unverified ReadEntry on corrupted value returned len=%d, err=%v", len(gotVal), err)
+			}
+		})
+	}
+}
+
 func Test_Log_SyncError(t *testing.T) {
 	var (
 		v       = openTestLog(t)

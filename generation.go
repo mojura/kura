@@ -90,6 +90,33 @@ func (g *generation) readValue(entry tree.Entry, verifyChecksum bool) (value []b
 	return g.values.Read(entry.Key, entry.Ref, verifyChecksum)
 }
 
+func (g *generation) readEntry(entry tree.Entry, verifyChecksum bool) (key, value []byte, err error) {
+	if entry.Ref.Length != 0 {
+		return g.values.ReadEntry(entry.Key, entry.Ref, verifyChecksum)
+	}
+
+	var (
+		klen = len(entry.Key)
+		vlen = len(entry.Value)
+	)
+
+	if klen == 0 && vlen == 0 {
+		return []byte{}, []byte{}, nil
+	}
+
+	var buf = make([]byte, klen+vlen)
+	copy(buf, entry.Key)
+	copy(buf[klen:], entry.Value)
+	switch {
+	case klen == 0:
+		return []byte{}, buf, nil
+	case vlen == 0:
+		return buf, []byte{}, nil
+	default:
+		return buf[:klen:klen], buf[klen : klen+vlen : klen+vlen], nil
+	}
+}
+
 func (g *generation) commit(edit *tree.Editor) (root uint64, err error) {
 	var (
 		pages  []byte

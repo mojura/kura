@@ -47,12 +47,10 @@ func (it *Iterator) Next() (ok bool) {
 		return it.stop(nil)
 	}
 
-	if it.value, err = it.generation.readValue(entry, it.verifyChecksum); err != nil {
+	if it.key, it.value, err = it.generation.readEntry(entry, it.verifyChecksum); err != nil {
 		return it.stop(err)
 	}
-	// Allocate the exact key length to avoid append's capacity rounding.
-	it.key = make([]byte, len(entry.Key))
-	copy(it.key, entry.Key)
+
 	return true
 }
 

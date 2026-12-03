@@ -189,43 +189,104 @@ func (v *Log) updateNextMapSize(mappedCount int) {
 // the record's CRC32C checksum.
 func (v *Log) Read(key []byte, ref Ref, verifyChecksum bool) (value []byte, err error) {
 	var (
-		size        = v.Size()
-		payloadSize = uint64(len(key)) + uint64(ref.Length)
-		recordSize  = HeaderSize + payloadSize
+		payloadSize uint64
+		recordSize  uint64
 	)
 
+	if payloadSize, recordSize, err = v.validateReadBounds(key, ref); err != nil {
+		return nil, err
+	}
+
+	if record, ok := v.mappedRecord(ref.Offset, recordSize); ok {
+		return readMappedRecord(record, key, ref.Length, verifyChecksum)
+	}
+
+	var payload []byte
+	if payload, err = v.readPayload(key, ref, int(payloadSize), verifyChecksum); err != nil {
+		return nil, err
+	}
+
+	return payload[len(key):], nil
+}
+
+// ReadEntry validates a record's bounds, header lengths, and key association
+// and returns caller-owned copies of both key and value backed by a single
+// allocation. When verifyChecksum is true, it also verifies the record's
+// CRC32C checksum.
+func (v *Log) ReadEntry(key []byte, ref Ref, verifyChecksum bool) (outKey, value []byte, err error) {
+	var (
+		payloadSize uint64
+		recordSize  uint64
+	)
+
+	if payloadSize, recordSize, err = v.validateReadBounds(key, ref); err != nil {
+		return nil, nil, err
+	}
+
+	if record, ok := v.mappedRecord(ref.Offset, recordSize); ok {
+		return readMappedEntry(record, key, ref.Length, verifyChecksum)
+	}
+
+	var payload []byte
+	if payload, err = v.readPayload(key, ref, int(payloadSize), verifyChecksum); err != nil {
+		return nil, nil, err
+	}
+
+	outKey, value = splitPayload(payload, len(key))
+	return outKey, value, nil
+}
+
+func (v *Log) validateReadBounds(key []byte, ref Ref) (payloadSize, recordSize uint64, err error) {
+	var size = v.Size()
+	payloadSize = uint64(len(key)) + uint64(ref.Length)
+	recordSize = HeaderSize + payloadSize
 	if len(key) > math.MaxUint16 || ref.Length <= InlineLimit || recordSize > math.MaxInt || ref.Offset > size || recordSize > size-ref.Offset {
-		return nil, ErrInvalidRecord
+		return 0, 0, ErrInvalidRecord
 	}
 
-	if recordSize <= maxMappedRecordSize {
-		if table := v.segments.Load(); table != nil {
-			var segIdx = ref.Offset >> segmentShift
-			if segIdx < uint64(len(*table)) {
-				var segOff = ref.Offset & segmentMask
-				if recordSize <= segmentSize-segOff {
-					return readMappedRecord((*table)[segIdx][segOff:segOff+recordSize], key, ref.Length, verifyChecksum)
-				}
-			}
-		}
+	return payloadSize, recordSize, nil
+}
+
+func (v *Log) mappedRecord(offset, recordSize uint64) (record []byte, ok bool) {
+	if recordSize > maxMappedRecordSize {
+		return nil, false
 	}
 
-	if recordSize <= maxSingleReadSize {
-		return v.readSmallRecord(key, ref, int(payloadSize), verifyChecksum)
+	var table = v.segments.Load()
+	if table == nil {
+		return nil, false
+	}
+
+	var segIdx = offset >> segmentShift
+	if segIdx >= uint64(len(*table)) {
+		return nil, false
+	}
+
+	var segOff = offset & segmentMask
+	if recordSize > segmentSize-segOff {
+		return nil, false
+	}
+
+	return (*table)[segIdx][segOff : segOff+recordSize], true
+}
+
+func (v *Log) readPayload(key []byte, ref Ref, payloadSize int, verifyChecksum bool) (payload []byte, err error) {
+	if HeaderSize+payloadSize <= maxSingleReadSize {
+		return v.readSmallRecord(key, ref, payloadSize, verifyChecksum)
 	}
 
 	var header [HeaderSize]byte
-	return v.readRecord(key, ref, int(payloadSize), header[:], verifyChecksum)
+	return v.readRecord(key, ref, payloadSize, header[:], verifyChecksum)
 }
 
-func (v *Log) readSmallRecord(key []byte, ref Ref, payloadSize int, verifyChecksum bool) (value []byte, err error) {
+func (v *Log) readSmallRecord(key []byte, ref Ref, payloadSize int, verifyChecksum bool) (payload []byte, err error) {
 	// Keep the staged record on the stack so owned values retain the same allocation size.
 	var record [maxSingleReadSize]byte
 	return v.readRecord(key, ref, payloadSize, record[:HeaderSize+payloadSize], verifyChecksum)
 }
 
 // readRecord first reads either the header or the entire record into scratch.
-func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte, verifyChecksum bool) (value []byte, err error) {
+func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte, verifyChecksum bool) (payload []byte, err error) {
 	var n int
 	n, err = v.file.ReadAt(scratch, int64(ref.Offset))
 	if n < HeaderSize {
@@ -237,7 +298,7 @@ func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte, v
 		return nil, ErrInvalidRecord
 	}
 
-	var payload = make([]byte, payloadSize)
+	payload = make([]byte, payloadSize)
 	var checksum uint32
 	if verifyChecksum {
 		// Checksum the lengths in the payload buffer so scratch stays on the stack.
@@ -264,7 +325,7 @@ func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte, v
 		return nil, ErrInvalidRecord
 	}
 
-	return payload[len(key):], nil
+	return payload, nil
 }
 
 // Sync makes appended records durable before the index publishes references.
