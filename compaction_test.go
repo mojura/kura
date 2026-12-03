@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/mojura/kura/internal/disk"
@@ -210,5 +211,220 @@ func Test_Store_CompactRequiresKnownCommit(t *testing.T) {
 	view.generation.index.BlockWrites(uncertain)
 	if err := s.Compact(); !errors.Is(err, uncertain) || s.live.Load() != view {
 		t.Fatalf("compact after uncertain commit: %v", err)
+	}
+}
+
+func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
+	const (
+		seedCount  = 280
+		growCount  = 160
+		valueBytes = 32 << 10
+	)
+
+	var (
+		dir  = t.TempDir()
+		want = make(map[string][]byte, seedCount+growCount)
+	)
+
+	s, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := s.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	var seed = make([]tree.Mutation, 0, seedCount)
+	for i := range seedCount {
+		var key = []byte(fmt.Sprintf("seed-%04d", i))
+		var value = bytes.Repeat([]byte{byte(i + 1)}, valueBytes)
+		seed = append(seed, tree.Mutation{Key: key, Value: value})
+		want[string(key)] = value
+	}
+
+	if err = s.write(seed); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pin two iterators on the initial multi-segment generation (> 8 MiB).
+	itCompact, err := s.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := itCompact.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	itClose, err := s.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := itClose.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	var old = s.live.Load().generation
+	if old.values.Size() <= 8<<20 {
+		t.Fatalf("initial multi-segment log size = %d, want > 8 MiB", old.values.Size())
+	}
+
+	// Read concurrently while the writer grows across a third 4 MiB segment.
+	var (
+		stop    = make(chan struct{})
+		wg      sync.WaitGroup
+		writeCh = make(chan error, 1)
+	)
+
+	for r := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+					var idx = (i + id) % seedCount
+					var key = seed[idx].Key
+					got, getErr := s.Get(key)
+					if getErr != nil || !bytes.Equal(got, seed[idx].Value) {
+						t.Errorf("concurrent Get(%q): len=%d, err=%v", key, len(got), getErr)
+						return
+					}
+				}
+			}
+		}(r)
+	}
+
+	go func() {
+		var growErr error
+		for batchStart := 0; batchStart < growCount; batchStart += 32 {
+			var batch = make([]tree.Mutation, 0, 32)
+			for j := batchStart; j < min(batchStart+32, growCount); j++ {
+				var key = []byte(fmt.Sprintf("grow-%04d", j))
+				var value = bytes.Repeat([]byte{byte(j + 17)}, valueBytes)
+				batch = append(batch, tree.Mutation{Key: key, Value: value})
+			}
+
+			if growErr = s.write(batch); growErr != nil {
+				break
+			}
+		}
+
+		writeCh <- growErr
+	}()
+
+	err = <-writeCh
+	close(stop)
+	wg.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range growCount {
+		var key = []byte(fmt.Sprintf("grow-%04d", i))
+		want[string(key)] = bytes.Repeat([]byte{byte(i + 17)}, valueBytes)
+	}
+
+	// Overwrite a subset so compaction produces a smaller multi-segment generation.
+	var updates = make([]tree.Mutation, 0, 80)
+	for i := 0; i < 80; i++ {
+		var key = seed[i].Key
+		var value = bytes.Repeat([]byte{0xee}, valueBytes)
+		updates = append(updates, tree.Mutation{Key: key, Value: value})
+		want[string(key)] = value
+	}
+
+	if err = s.write(updates); err != nil {
+		t.Fatal(err)
+	}
+	if old.values.Size() <= 12<<20 {
+		t.Fatalf("grown multi-segment log size = %d, want > 12 MiB", old.values.Size())
+	}
+
+	// Compact while concurrent Gets run and old iterators keep old generation pinned.
+	stop = make(chan struct{})
+	for r := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+					var idx = (i + id) % seedCount
+					var key = seed[idx].Key
+					got, getErr := s.Get(key)
+					if getErr != nil || !bytes.Equal(got, want[string(key)]) {
+						t.Errorf("compaction Get(%q): len=%d, err=%v", key, len(got), getErr)
+						return
+					}
+				}
+			}
+		}(r)
+	}
+
+	err = s.Compact()
+	close(stop)
+	wg.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, statErr := os.Stat(old.dir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("obsolete generation remains after Compact: %v", statErr)
+	}
+	if old.refs.Load() != 2 {
+		t.Fatalf("old generation refs = %d, want 2 pinned iterators", old.refs.Load())
+	}
+
+	for i, entry := range seed {
+		if !itCompact.Next() || !bytes.Equal(itCompact.Key(), entry.Key) || !bytes.Equal(itCompact.Value(), entry.Value) {
+			t.Fatalf("pinned iterator across compaction entry %d: %v", i, itCompact.Err())
+		}
+	}
+	if itCompact.Next() || itCompact.Err() != nil || old.refs.Load() != 1 {
+		t.Fatalf("itCompact did not release cleanly: refs=%d, err=%v", old.refs.Load(), itCompact.Err())
+	}
+
+	// Close the store while itClose still pins the unlinked multi-segment generation.
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if old.refs.Load() != 1 {
+		t.Fatalf("old generation refs after Close = %d, want 1", old.refs.Load())
+	}
+
+	// Reopen the compacted multi-segment store and verify reads and writes.
+	reopened, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := reopened.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	if err = reopened.Put([]byte("after-reopen"), bytes.Repeat([]byte{0xaa}, 512)); err != nil {
+		t.Fatal(err)
+	}
+	want["after-reopen"] = bytes.Repeat([]byte{0xaa}, 512)
+	assertStoreValue(t, reopened, seed[0].Key, want[string(seed[0].Key)])
+	assertStoreValue(t, reopened, []byte("grow-0159"), want["grow-0159"])
+	assertStoreValue(t, reopened, []byte("after-reopen"), want["after-reopen"])
+
+	// Exhaust the remaining iterator on the unlinked generation after reopen.
+	for i, entry := range seed {
+		if !itClose.Next() || !bytes.Equal(itClose.Key(), entry.Key) || !bytes.Equal(itClose.Value(), entry.Value) {
+			t.Fatalf("pinned iterator after Close/reopen entry %d: %v", i, itClose.Err())
+		}
+	}
+	if itClose.Next() || itClose.Err() != nil || old.refs.Load() != 0 {
+		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refs.Load(), itClose.Err())
 	}
 }

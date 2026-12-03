@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"math"
 	"os"
+	"sync"
 	"sync/atomic"
 )
 
@@ -17,7 +18,11 @@ const (
 	// InlineLimit is the largest value that belongs in a leaf cell.
 	InlineLimit = 64
 
-	maxSingleReadSize = 1 << 10
+	maxSingleReadSize   = 1 << 10
+	maxMappedRecordSize = 64 << 10
+	segmentShift        = 22
+	segmentSize         = 1 << segmentShift
+	segmentMask         = segmentSize - 1
 )
 
 // ErrInvalidRecord indicates a malformed or out-of-bounds record.
@@ -26,6 +31,7 @@ var ErrInvalidRecord = errors.New("invalid value log record")
 // NewLog opens a value log or creates one exclusively.
 func NewLog(path string, create bool) (v *Log, err error) {
 	v = &Log{}
+	v.nextMapSize.Store(segmentSize)
 	if v.file, err = os.OpenFile(path, openFlags(create), 0o600); err != nil {
 		return nil, fmt.Errorf("open value log %q: %w", path, err)
 	}
@@ -34,13 +40,23 @@ func NewLog(path string, create bool) (v *Log, err error) {
 		return nil, errors.Join(err, v.Close())
 	}
 
+	if size := v.Size(); size >= v.nextMapSize.Load() {
+		v.mapSegments(size)
+	}
+
 	return v, nil
 }
 
 // Log stores external values and supports concurrent reads of committed records.
 type Log struct {
-	file *os.File
-	size atomic.Uint64
+	file        *os.File
+	size        atomic.Uint64
+	nextMapSize atomic.Uint64
+	segments    atomic.Pointer[segmentTable]
+	mapMu       sync.Mutex
+	mapDisabled bool
+	closed      bool
+	mapFn       func(offset int64, length int) ([]byte, error)
 }
 
 func (v *Log) loadSize(known uint64) (err error) {
@@ -90,20 +106,110 @@ func (v *Log) writeRecords(offset uint64, records []byte) (err error) {
 		return errors.Join(fmt.Errorf("append value at offset %d: %w", offset, err), v.loadSize(known))
 	}
 
+	if known >= v.nextMapSize.Load() {
+		v.mapSegments(known)
+	}
+
 	return nil
+}
+
+func (v *Log) mapSegments(target uint64) {
+	v.mapMu.Lock()
+	defer v.mapMu.Unlock()
+
+	if v.closed || v.mapDisabled {
+		return
+	}
+
+	var shifted = target >> segmentShift
+	if shifted > uint64(math.MaxInt) {
+		shifted = uint64(math.MaxInt)
+	}
+
+	var (
+		targetCount = int(shifted)
+		cur         = v.segments.Load()
+		curCount    int
+	)
+
+	if cur != nil {
+		curCount = len(*cur)
+	}
+	if targetCount <= curCount {
+		v.updateNextMapSize(curCount)
+		return
+	}
+
+	var next = make(segmentTable, curCount, targetCount)
+	if cur != nil {
+		copy(next, *cur)
+	}
+
+	for i := curCount; i < targetCount; i++ {
+		var seg []byte
+		var err error
+		if seg, err = v.mapSegment(int64(i)*segmentSize, segmentSize); err != nil {
+			v.mapDisabled = true
+			v.nextMapSize.Store(math.MaxUint64)
+			break
+		}
+
+		next = append(next, seg)
+	}
+
+	if len(next) > curCount {
+		v.segments.Store(&next)
+	}
+	if !v.mapDisabled {
+		v.updateNextMapSize(len(next))
+	}
+}
+
+func (v *Log) mapSegment(offset int64, length int) (data []byte, err error) {
+	if v.mapFn != nil {
+		return v.mapFn(offset, length)
+	}
+
+	return mapFileSegment(v.file, offset, length)
+}
+
+func (v *Log) updateNextMapSize(mappedCount int) {
+	var next = uint64(mappedCount) + 1
+	if next > math.MaxUint64>>segmentShift {
+		v.nextMapSize.Store(math.MaxUint64)
+		return
+	}
+
+	v.nextMapSize.Store(next << segmentShift)
 }
 
 // Read validates a record's bounds, header lengths, and key association and
 // returns a caller-owned value. When verifyChecksum is true, it also verifies
 // the record's CRC32C checksum.
 func (v *Log) Read(key []byte, ref Ref, verifyChecksum bool) (value []byte, err error) {
-	var size = v.Size()
-	var payloadSize = uint64(len(key)) + uint64(ref.Length)
-	if len(key) > math.MaxUint16 || ref.Length <= InlineLimit || payloadSize > math.MaxInt || ref.Offset > size || HeaderSize+payloadSize > size-ref.Offset {
+	var (
+		size        = v.Size()
+		payloadSize = uint64(len(key)) + uint64(ref.Length)
+		recordSize  = HeaderSize + payloadSize
+	)
+
+	if len(key) > math.MaxUint16 || ref.Length <= InlineLimit || recordSize > math.MaxInt || ref.Offset > size || recordSize > size-ref.Offset {
 		return nil, ErrInvalidRecord
 	}
 
-	if HeaderSize+payloadSize <= maxSingleReadSize {
+	if recordSize <= maxMappedRecordSize {
+		if table := v.segments.Load(); table != nil {
+			var segIdx = ref.Offset >> segmentShift
+			if segIdx < uint64(len(*table)) {
+				var segOff = ref.Offset & segmentMask
+				if recordSize <= segmentSize-segOff {
+					return readMappedRecord((*table)[segIdx][segOff:segOff+recordSize], key, ref.Length, verifyChecksum)
+				}
+			}
+		}
+	}
+
+	if recordSize <= maxSingleReadSize {
 		return v.readSmallRecord(key, ref, int(payloadSize), verifyChecksum)
 	}
 
@@ -171,9 +277,18 @@ func (v *Log) Sync() (err error) {
 
 // Close releases the log after its last reader finishes.
 func (v *Log) Close() (err error) {
-	if err = v.file.Close(); err != nil {
-		return fmt.Errorf("close value log: %w", err)
+	v.mapMu.Lock()
+	v.closed = true
+	v.nextMapSize.Store(math.MaxUint64)
+	var table = v.segments.Swap(nil)
+	v.mapMu.Unlock()
+
+	if table != nil {
+		err = unmapSegments(*table)
+	}
+	if closeErr := v.file.Close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("close value log: %w", closeErr))
 	}
 
-	return nil
+	return err
 }
