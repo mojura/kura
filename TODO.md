@@ -136,6 +136,8 @@ Use a review checkpoint after two consecutive rejected/marginal passes or three 
 
 - [ ] Read phase accepted
 
+The fresh paired comparison missed both scan and both point thresholds. The gate awaits either new evidence that meets the thresholds or an explicit maintainer exception. [Read gate report](benchmarks/performance/kura-r-gate.md)
+
 - Fresh paired Kura/bbolt comparison, complete tests, ownership, lifecycle, corruption and crash/recovery checks, allocation/retained memory, storage and write guardrails. Compare to Round 2 start and historical PoC separately.
 - Meet both scan and point ratio objectives above without unapproved tradeoffs, or stop and request explicit maintainer approval of a documented exception. An exception report must identify measured residual costs, experiments attempted, realistic alternatives, and why further simple optimization is unlikely or requires a larger architectural choice. Exhausting a checklist is not an exception.
 - If required approval or validation is missing, mark gate blocked. No write optimization starts until this gate is accepted. Routine progression after a fully satisfied gate needs no additional approval.
