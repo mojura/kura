@@ -38,7 +38,7 @@ func BenchmarkLog_Read(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				got, readErr := log.Read(key, ref)
+				got, readErr := log.Read(key, ref, false)
 				if readErr != nil || !bytes.Equal(got, value) {
 					b.Fatalf("read value: length %d, error %v", len(got), readErr)
 				}

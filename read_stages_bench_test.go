@@ -102,7 +102,7 @@ func benchmarkReadValue(b *testing.B, d benchmarkDataset, view *snapshot, parity
 	var want = d.value(parity)
 	b.StartTimer()
 	for i := 0; i < b.N; i++ {
-		value, err := view.generation.readValue(entries[i%len(entries)])
+		value, err := view.generation.readValue(entries[i%len(entries)], false)
 		if err != nil || !bytes.Equal(value, want) {
 			b.Fatalf("materialize value: length %d, error %v", len(value), err)
 		}

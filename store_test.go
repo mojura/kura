@@ -387,3 +387,110 @@ func Test_Store_GetDuringGenerationChanges(t *testing.T) {
 		t.Fatalf("iterator did not exhaust and release the generation: %v", it.Err())
 	}
 }
+
+func Test_Store_VerifyValueChecksum(t *testing.T) {
+	var tests = []struct {
+		name           string
+		verifyChecksum bool
+	}{
+		{"default_unverified", false},
+		{"verified", true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				dir   = t.TempDir()
+				key   = []byte("external")
+				value = bytes.Repeat([]byte{1}, 512)
+				s     *Store
+				err   error
+			)
+
+			switch tt.verifyChecksum {
+			case true:
+				s, err = NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+			default:
+				s, err = NewStore(dir)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if closeErr := s.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			})
+
+			if err = s.Put(key, value); err != nil {
+				t.Fatal(err)
+			}
+			assertStoreValue(t, s, key, value)
+
+			var g = s.live.Load().generation
+			log, err := os.OpenFile(filepath.Join(g.dir, valueFile), os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if closeErr := log.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			}()
+
+			// Corrupt value payload byte.
+			var valueOffset = int64(valuelog.HeaderSize + len(key))
+			if _, err = log.WriteAt([]byte{0xff}, valueOffset); err != nil {
+				t.Fatal(err)
+			}
+
+			got, getErr := s.Get(key)
+			it, scanErr := s.Scan(nil, nil)
+			if scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			var hasNext = it.Next()
+			var scanVal = it.Value()
+			scanErr = errors.Join(it.Err(), it.Close())
+
+			switch tt.verifyChecksum {
+			case true:
+				if !errors.Is(getErr, valuelog.ErrInvalidRecord) {
+					t.Fatalf("verified Get on corrupted value returned %v, want ErrInvalidRecord", getErr)
+				}
+				if hasNext || !errors.Is(scanErr, valuelog.ErrInvalidRecord) {
+					t.Fatalf("verified Scan on corrupted value returned next=%t, err=%v, want ErrInvalidRecord", hasNext, scanErr)
+				}
+			default:
+				if getErr != nil || len(got) != len(value) || got[0] != 0xff {
+					t.Fatalf("unverified Get on corrupted value returned len=%d, err=%v", len(got), getErr)
+				}
+				if !hasNext || scanErr != nil || len(scanVal) != len(value) || scanVal[0] != 0xff {
+					t.Fatalf("unverified Scan on corrupted value returned next=%t, len=%d, err=%v", hasNext, len(scanVal), scanErr)
+				}
+			}
+
+			// Compaction must always detect value corruption regardless of VerifyValueChecksum.
+			if err = s.Compact(); !errors.Is(err, valuelog.ErrInvalidRecord) {
+				t.Fatalf("Compact on corrupted value returned %v, want ErrInvalidRecord", err)
+			}
+
+			// Restore value byte and corrupt key byte: both modes must reject.
+			if _, err = log.WriteAt(value[:1], valueOffset); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = log.WriteAt([]byte{'z'}, int64(valuelog.HeaderSize)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.Get(key); !errors.Is(err, valuelog.ErrInvalidRecord) {
+				t.Fatalf("Get on corrupted key returned %v, want ErrInvalidRecord", err)
+			}
+			if it, err = s.Scan(nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			if it.Next() || !errors.Is(errors.Join(it.Err(), it.Close()), valuelog.ErrInvalidRecord) {
+				t.Fatalf("Scan on corrupted key did not return ErrInvalidRecord: %v", it.Err())
+			}
+		})
+	}
+}

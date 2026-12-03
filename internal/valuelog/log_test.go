@@ -35,36 +35,123 @@ func Test_Log_ReadWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(record) != HeaderSize+len(key)+len(value) ||
-		binary.LittleEndian.Uint32(record[:4]) != crc32.ChecksumIEEE(record[4:]) ||
+		binary.LittleEndian.Uint32(record[:4]) != crc32.Checksum(record[4:], castagnoliTable) ||
 		binary.LittleEndian.Uint16(record[4:6]) != uint16(len(key)) ||
 		binary.LittleEndian.Uint32(record[6:10]) != uint32(len(value)) ||
 		!bytes.Equal(record[10:13], key) || !bytes.Equal(record[13:], value) {
 		t.Fatalf("unexpected value log record of %d bytes", len(record))
 	}
-	got, err := v.Read(key, ref)
+	got, err := v.Read(key, ref, true)
 	if err != nil || !bytes.Equal(got, value) {
 		t.Fatalf("read returned %d bytes and error %v", len(got), err)
 	}
-	if _, err = v.Read([]byte("bad"), ref); !errors.Is(err, ErrInvalidRecord) {
+	if _, err = v.Read([]byte("bad"), ref, true); !errors.Is(err, ErrInvalidRecord) {
 		t.Fatalf("mismatched key returned %v", err)
 	}
-	if _, err = v.Read(key, Ref{Offset: 8, Length: ref.Length}); !errors.Is(err, ErrInvalidRecord) {
+	if _, err = v.Read(key, Ref{Offset: 8, Length: ref.Length}, true); !errors.Is(err, ErrInvalidRecord) {
 		t.Fatalf("out-of-bounds reference returned %v", err)
 	}
-	if _, err = v.Read(key, Ref{Offset: ref.Offset, Length: ref.Length - 1}); !errors.Is(err, ErrInvalidRecord) {
+	if _, err = v.Read(key, Ref{Offset: ref.Offset, Length: ref.Length - 1}, true); !errors.Is(err, ErrInvalidRecord) {
 		t.Fatalf("mismatched header length returned %v", err)
 	}
 	if _, err = v.file.WriteAt([]byte{0xff}, HeaderSize+int64(len(key))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = v.Read(key, ref); !errors.Is(err, ErrInvalidRecord) {
+	if _, err = v.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
 		t.Fatalf("bad CRC returned %v", err)
 	}
 	if err = v.file.Truncate(int64(v.Size()) - 1); err != nil {
 		t.Fatal(err)
 	}
-	if got, err = v.Read(key, ref); got != nil || !errors.Is(err, io.EOF) {
+	if got, err = v.Read(key, ref, true); got != nil || !errors.Is(err, io.EOF) {
 		t.Fatalf("truncated payload returned %q, %v", got, err)
+	}
+}
+
+func Test_Log_ReadChecksumPolicy(t *testing.T) {
+	var sizes = []struct {
+		name        string
+		valueLength int
+	}{
+		{"bounded", 512},
+		{"large", maxSingleReadSize + 1},
+	}
+
+	for _, size := range sizes {
+		t.Run(size.name, func(t *testing.T) {
+			var (
+				v     = openTestLog(t)
+				key   = []byte("key")
+				value = bytes.Repeat([]byte{'v'}, size.valueLength)
+			)
+
+			ref, err := v.Append(key, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Corrupt value payload: detected when verifying, skipped when unverified.
+			var valueOffset = int64(ref.Offset) + HeaderSize + int64(len(key))
+			if _, err = v.file.WriteAt([]byte{'x'}, valueOffset); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = v.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("verified read of corrupted value returned %v, want ErrInvalidRecord", err)
+			}
+			got, err := v.Read(key, ref, false)
+			if err != nil || len(got) != len(value) || got[0] != 'x' {
+				t.Fatalf("unverified read of corrupted value returned len=%d, err=%v", len(got), err)
+			}
+
+			// Restore value byte and write an IEEE CRC instead of CRC32C.
+			if _, err = v.file.WriteAt(value[:1], valueOffset); err != nil {
+				t.Fatal(err)
+			}
+			var raw = make([]byte, HeaderSize+len(key)+len(value))
+			if _, err = v.file.ReadAt(raw, int64(ref.Offset)); err != nil {
+				t.Fatal(err)
+			}
+			var ieee [4]byte
+			binary.LittleEndian.PutUint32(ieee[:], crc32.ChecksumIEEE(raw[4:]))
+			if _, err = v.file.WriteAt(ieee[:], int64(ref.Offset)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = v.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("verified read of IEEE checksum returned %v, want ErrInvalidRecord", err)
+			}
+			if got, err = v.Read(key, ref, false); err != nil || !bytes.Equal(got, value) {
+				t.Fatalf("unverified read with mismatched checksum returned len=%d, err=%v", len(got), err)
+			}
+
+			// Restore valid CRC32C, then corrupt key byte: both modes must reject.
+			if _, err = v.file.WriteAt(raw[:4], int64(ref.Offset)); err != nil {
+				t.Fatal(err)
+			}
+			var keyOffset = int64(ref.Offset) + HeaderSize
+			if _, err = v.file.WriteAt([]byte{'z'}, keyOffset); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = v.Read(key, ref, false); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("unverified read of corrupted key returned %v, want ErrInvalidRecord", err)
+			}
+			if _, err = v.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("verified read of corrupted key returned %v, want ErrInvalidRecord", err)
+			}
+
+			// Restore key byte, then corrupt header length: both modes must reject.
+			if _, err = v.file.WriteAt(key[:1], keyOffset); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = v.file.WriteAt([]byte{0xff}, int64(ref.Offset)+6); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = v.Read(key, ref, false); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("unverified read of corrupted header returned %v, want ErrInvalidRecord", err)
+			}
+			if _, err = v.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("verified read of corrupted header returned %v, want ErrInvalidRecord", err)
+			}
+		})
 	}
 }
 
@@ -91,7 +178,7 @@ func Test_Log_ReadRecordSizes(t *testing.T) {
 				if !errors.Is(err, ErrInvalidRecord) {
 					t.Fatalf("append inline length returned %v", err)
 				}
-				if _, err = v.Read(tt.key, Ref{Length: uint32(len(value))}); !errors.Is(err, ErrInvalidRecord) {
+				if _, err = v.Read(tt.key, Ref{Length: uint32(len(value))}, true); !errors.Is(err, ErrInvalidRecord) {
 					t.Fatalf("read inline length as external returned %v", err)
 				}
 				return
@@ -100,16 +187,16 @@ func Test_Log_ReadRecordSizes(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, err := v.Read(tt.key, ref)
+			got, err := v.Read(tt.key, ref, true)
 			if err != nil || !bytes.Equal(got, value) {
 				t.Fatalf("read returned %d bytes and error %v", len(got), err)
 			}
 			got[0] ^= 1
-			got, err = v.Read(tt.key, ref)
+			got, err = v.Read(tt.key, ref, true)
 			if err != nil || !bytes.Equal(got, value) {
 				t.Fatalf("read after caller mutation returned %d bytes and error %v", len(got), err)
 			}
-			if _, err = v.Read(tt.key, Ref{Offset: ref.Offset, Length: math.MaxUint32}); !errors.Is(err, ErrInvalidRecord) {
+			if _, err = v.Read(tt.key, Ref{Offset: ref.Offset, Length: math.MaxUint32}, true); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("read oversized reference returned %v", err)
 			}
 		})
@@ -129,7 +216,7 @@ func Test_Log_ReadWrongRecord(t *testing.T) {
 	}
 
 	first.Offset = second.Offset
-	if got, readErr := v.Read([]byte("one"), first); got != nil || !errors.Is(readErr, ErrInvalidRecord) {
+	if got, readErr := v.Read([]byte("one"), first, true); got != nil || !errors.Is(readErr, ErrInvalidRecord) {
 		t.Fatalf("wrong offset returned %d bytes and error %v", len(got), readErr)
 	}
 }
@@ -170,7 +257,7 @@ func Test_Log_ReadTruncatedRecord(t *testing.T) {
 						ref.Length--
 					}
 
-					got, err := v.Read([]byte(key), ref)
+					got, err := v.Read([]byte(key), ref, true)
 					if got != nil || !errors.Is(err, tt.wantErr) || !strings.HasPrefix(err.Error(), tt.context) {
 						t.Fatalf("truncated read returned %d bytes and error %v", len(got), err)
 					}
@@ -194,7 +281,7 @@ func Test_Log_ReadDuringAppend(t *testing.T) {
 		defer close(finished)
 		close(started)
 		for range 128 {
-			got, readErr := v.Read(key, ref)
+			got, readErr := v.Read(key, ref, true)
 			if readErr != nil || !bytes.Equal(got, value) {
 				t.Errorf("committed record returned %d bytes and error %v during append", len(got), readErr)
 				return

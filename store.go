@@ -24,14 +24,20 @@ var (
 	ErrValueTooLarge = errors.New("value exceeds the supported log record size")
 )
 
-// NewStore opens or creates a store directory under an existing parent.
-// One store at a time may open the same directory.
+// NewStore opens or creates a store directory under an existing parent using
+// default options. One store at a time may open the same directory.
 func NewStore(dir string) (s *Store, err error) {
+	return NewStoreWithOptions(dir, Options{})
+}
+
+// NewStoreWithOptions opens or creates a store directory under an existing
+// parent with the provided options. One store at a time may open the same directory.
+func NewStoreWithOptions(dir string, options Options) (s *Store, err error) {
 	if dir, err = prepareStoreDirectory(dir); err != nil {
 		return nil, err
 	}
 
-	s = &Store{}
+	s = &Store{verifyValueChecksum: options.VerifyValueChecksum}
 	if s.lock, err = newStoreLock(dir); err != nil {
 		return nil, err
 	}
@@ -48,9 +54,10 @@ func NewStore(dir string) (s *Store, err error) {
 
 // Store is a persistent byte-keyed map. Its methods are safe for concurrent use.
 type Store struct {
-	live   atomic.Pointer[snapshot]
-	writer writer
-	lock   *storeLock
+	live                atomic.Pointer[snapshot]
+	writer              writer
+	lock                *storeLock
+	verifyValueChecksum bool
 }
 
 // Get returns a caller-owned copy of a value from one committed snapshot.
@@ -66,7 +73,7 @@ func (s *Store) Get(key []byte) (value []byte, err error) {
 		}
 	}()
 
-	return view.get(key)
+	return view.get(key, s.verifyValueChecksum)
 }
 
 // Put durably sets a value, replacing the existing entry for key if present.
@@ -94,12 +101,16 @@ func (s *Store) Delete(key []byte) (err error) {
 // Scan captures the current snapshot and returns an ordered iterator over
 // [start, end). A nil bound is unbounded. Close the iterator if stopping early.
 func (s *Store) Scan(start, end []byte) (it *Iterator, err error) {
+	return s.scan(start, end, s.verifyValueChecksum)
+}
+
+func (s *Store) scan(start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
 	var view *snapshot
 	if view, err = s.pin(); err != nil {
 		return nil, err
 	}
 
-	return newIterator(view, start, end)
+	return newIterator(view, start, end, verifyChecksum)
 }
 
 // Compact rewrites live records into a new index and value log. It pauses
@@ -226,7 +237,8 @@ func (s *Store) compact() (err error) {
 
 func (s *Store) rebuild(dst *generation) (root uint64, err error) {
 	var it *Iterator
-	if it, err = s.Scan(nil, nil); err != nil {
+	// Compaction always verifies value-log checksums before copying records.
+	if it, err = s.scan(nil, nil, true); err != nil {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, it.Close()) }()

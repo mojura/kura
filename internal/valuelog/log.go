@@ -93,8 +93,10 @@ func (v *Log) writeRecords(offset uint64, records []byte) (err error) {
 	return nil
 }
 
-// Read validates a record and returns a caller-owned value.
-func (v *Log) Read(key []byte, ref Ref) (value []byte, err error) {
+// Read validates a record's bounds, header lengths, and key association and
+// returns a caller-owned value. When verifyChecksum is true, it also verifies
+// the record's CRC32C checksum.
+func (v *Log) Read(key []byte, ref Ref, verifyChecksum bool) (value []byte, err error) {
 	var size = v.Size()
 	var payloadSize = uint64(len(key)) + uint64(ref.Length)
 	if len(key) > math.MaxUint16 || ref.Length <= InlineLimit || payloadSize > math.MaxInt || ref.Offset > size || HeaderSize+payloadSize > size-ref.Offset {
@@ -102,21 +104,21 @@ func (v *Log) Read(key []byte, ref Ref) (value []byte, err error) {
 	}
 
 	if HeaderSize+payloadSize <= maxSingleReadSize {
-		return v.readSmallRecord(key, ref, int(payloadSize))
+		return v.readSmallRecord(key, ref, int(payloadSize), verifyChecksum)
 	}
 
 	var header [HeaderSize]byte
-	return v.readRecord(key, ref, int(payloadSize), header[:])
+	return v.readRecord(key, ref, int(payloadSize), header[:], verifyChecksum)
 }
 
-func (v *Log) readSmallRecord(key []byte, ref Ref, payloadSize int) (value []byte, err error) {
+func (v *Log) readSmallRecord(key []byte, ref Ref, payloadSize int, verifyChecksum bool) (value []byte, err error) {
 	// Keep the staged record on the stack so owned values retain the same allocation size.
 	var record [maxSingleReadSize]byte
-	return v.readRecord(key, ref, payloadSize, record[:HeaderSize+payloadSize])
+	return v.readRecord(key, ref, payloadSize, record[:HeaderSize+payloadSize], verifyChecksum)
 }
 
 // readRecord first reads either the header or the entire record into scratch.
-func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte) (value []byte, err error) {
+func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte, verifyChecksum bool) (value []byte, err error) {
 	var n int
 	n, err = v.file.ReadAt(scratch, int64(ref.Offset))
 	if n < HeaderSize {
@@ -129,9 +131,12 @@ func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte) (
 	}
 
 	var payload = make([]byte, payloadSize)
-	// Checksum the lengths in the payload buffer so scratch stays on the stack.
-	var lengthBytes = copy(payload, header[4:])
-	var checksum = crc32.ChecksumIEEE(payload[:lengthBytes])
+	var checksum uint32
+	if verifyChecksum {
+		// Checksum the lengths in the payload buffer so scratch stays on the stack.
+		var lengthBytes = copy(payload, header[4:])
+		checksum = crc32.Checksum(payload[:lengthBytes], castagnoliTable)
+	}
 	switch len(scratch) {
 	case HeaderSize:
 		_, err = v.file.ReadAt(payload, int64(ref.Offset)+HeaderSize)
@@ -142,8 +147,13 @@ func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte) (
 		return nil, fmt.Errorf("read value payload at offset %d: %w", ref.Offset, err)
 	}
 
-	checksum = crc32.Update(checksum, crc32.IEEETable, payload)
-	if checksum != binary.LittleEndian.Uint32(header[:4]) || !bytes.Equal(key, payload[:len(key)]) {
+	if verifyChecksum {
+		checksum = crc32.Update(checksum, castagnoliTable, payload)
+		if checksum != binary.LittleEndian.Uint32(header[:4]) {
+			return nil, ErrInvalidRecord
+		}
+	}
+	if !bytes.Equal(key, payload[:len(key)]) {
 		return nil, ErrInvalidRecord
 	}
 

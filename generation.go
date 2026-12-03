@@ -70,12 +70,12 @@ func (g *generation) discard() (err error) {
 	return errors.Join(g.release(), removeGeneration(g.dir))
 }
 
-func (g *generation) readValue(entry tree.Entry) (value []byte, err error) {
+func (g *generation) readValue(entry tree.Entry, verifyChecksum bool) (value []byte, err error) {
 	if entry.Ref.Length == 0 {
 		return bytes.Clone(entry.Value), nil
 	}
 
-	return g.values.Read(entry.Key, entry.Ref)
+	return g.values.Read(entry.Key, entry.Ref, verifyChecksum)
 }
 
 func (g *generation) commit(edit *tree.Editor) (root uint64, err error) {
