@@ -86,3 +86,47 @@ func BenchmarkLog_PositionedPair(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkLog_ReadMapped measures warm mapped reads across record sizes.
+func BenchmarkLog_ReadMapped(b *testing.B) {
+	var cases = []struct {
+		name           string
+		keyLength      int
+		valueLength    int
+		verifyChecksum bool
+	}{
+		{"Value512_Unverified", 4, 512, false},
+		{"Value512_Verified", 4, 512, true},
+		{"Record4096_Unverified", 32, 4_054, false},
+		{"Record65536_Unverified", 32, 65_494, false},
+	}
+
+	for _, tt := range cases {
+		b.Run(tt.name, func(b *testing.B) {
+			var (
+				key   = bytes.Repeat([]byte{'k'}, tt.keyLength)
+				value = bytes.Repeat([]byte{1}, tt.valueLength)
+				log   = openTestLog(b)
+			)
+
+			ref, err := log.Append(key, value)
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			padLogTo(b, log, segmentSize)
+			if segmentCount(log) != 1 {
+				b.Fatalf("mapped segments = %d, want 1", segmentCount(log))
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				got, readErr := log.Read(key, ref, tt.verifyChecksum)
+				if readErr != nil || !bytes.Equal(got, value) {
+					b.Fatalf("read value: length %d, error %v", len(got), readErr)
+				}
+			}
+		})
+	}
+}

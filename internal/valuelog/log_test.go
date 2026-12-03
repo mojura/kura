@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -329,5 +332,458 @@ func Test_Log_WriteFailurePreservesKnownExtent(t *testing.T) {
 	if !errors.Is(err, os.ErrClosed) || !strings.Contains(err.Error(), "append value at offset") ||
 		!strings.Contains(err.Error(), "stat value log") || v.Size() != known {
 		t.Fatalf("failed write and Stat: size=%d, want %d, err=%v", v.Size(), known, err)
+	}
+}
+
+func Test_Log_SegmentedMmapBoundaries(t *testing.T) {
+	type recordCase struct {
+		name   string
+		key    []byte
+		value  []byte
+		ref    Ref
+		mapped bool
+	}
+
+	var (
+		dir  = t.TempDir()
+		path = filepath.Join(dir, "values.log")
+	)
+
+	v, err := NewLog(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var closed bool
+	t.Cleanup(func() {
+		if closed {
+			return
+		}
+		if closeErr := v.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	var cases []recordCase
+
+	// Record 0 at offset 0.
+	var firstKey = []byte("first")
+	var firstVal = bytes.Repeat([]byte{0x11}, 512)
+	firstRef, err := v.Append(firstKey, firstVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases = append(cases, recordCase{name: "segment0 start", key: firstKey, value: firstVal, ref: firstRef, mapped: true})
+
+	// Record ending exactly at segmentSize.
+	var exactEndKey = []byte("exact-end")
+	var exactEndVal = bytes.Repeat([]byte{0x22}, 512)
+	var exactEndSize = uint64(HeaderSize + len(exactEndKey) + len(exactEndVal))
+	padLogTo(t, v, segmentSize-exactEndSize)
+	exactEndRef, err := v.Append(exactEndKey, exactEndVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Size() != segmentSize {
+		t.Fatalf("size at segment 0 boundary = %d, want %d", v.Size(), segmentSize)
+	}
+	if gotSegs := segmentCount(v); gotSegs != 1 {
+		t.Fatalf("mapped segment count = %d, want 1", gotSegs)
+	}
+	cases = append(cases, recordCase{name: "segment0 exact end", key: exactEndKey, value: exactEndVal, ref: exactEndRef, mapped: true})
+
+	// Record starting exactly at segmentSize, initially in the unmapped tail.
+	var seg1StartKey = []byte("seg1-start")
+	var seg1StartVal = bytes.Repeat([]byte{0x33}, 512)
+	seg1StartRef, err := v.Append(seg1StartKey, seg1StartVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seg1StartRef.Offset != segmentSize || segmentCount(v) != 1 {
+		t.Fatalf("seg1 start ref=%+v, segments=%d", seg1StartRef, segmentCount(v))
+	}
+	assertLogRead(t, v, seg1StartKey, seg1StartRef, seg1StartVal)
+	cases = append(cases, recordCase{name: "segment1 start", key: seg1StartKey, value: seg1StartVal, ref: seg1StartRef, mapped: true})
+
+	// Record spanning the boundary between segment 1 and segment 2.
+	var crossKey = []byte("cross-boundary")
+	var crossVal = bytes.Repeat([]byte{0x44}, 512)
+	padLogTo(t, v, 2*segmentSize-17)
+	crossRef, err := v.Append(crossKey, crossVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if crossRef.Offset >= 2*segmentSize || crossRef.Offset+uint64(HeaderSize+len(crossKey)+len(crossVal)) <= 2*segmentSize {
+		t.Fatalf("cross record %+v did not span 2*segmentSize", crossRef)
+	}
+	if gotSegs := segmentCount(v); gotSegs != 2 {
+		t.Fatalf("mapped segment count after crossing segment 2 = %d, want 2", gotSegs)
+	}
+	cases = append(cases, recordCase{name: "cross segment1->segment2", key: crossKey, value: crossVal, ref: crossRef, mapped: false})
+
+	// Record at the exact maximum mapped record size inside segment 2.
+	var maxMappedKey = []byte("max-mapped")
+	var maxMappedVal = bytes.Repeat([]byte{0x55}, maxMappedRecordSize-HeaderSize-len(maxMappedKey))
+	maxMappedRef, err := v.Append(maxMappedKey, maxMappedVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases = append(cases, recordCase{name: "exact max mapped record", key: maxMappedKey, value: maxMappedVal, ref: maxMappedRef, mapped: true})
+
+	// Oversized record (1 byte above maxMappedRecordSize) inside segment 2.
+	var overKey = []byte("oversized")
+	var overVal = bytes.Repeat([]byte{0x66}, maxMappedRecordSize-HeaderSize-len(overKey)+1)
+	overRef, err := v.Append(overKey, overVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases = append(cases, recordCase{name: "oversized above limit", key: overKey, value: overVal, ref: overRef, mapped: false})
+
+	// Record larger than an entire segment.
+	var hugeKey = []byte("huge")
+	var hugeVal = bytes.Repeat([]byte{0x77}, segmentSize+128)
+	hugeRef, err := v.Append(hugeKey, hugeVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSegs := segmentCount(v); gotSegs != 3 {
+		t.Fatalf("mapped segment count after huge write = %d, want 3", gotSegs)
+	}
+	cases = append(cases, recordCase{name: "oversized above segment", key: hugeKey, value: hugeVal, ref: hugeRef, mapped: false})
+
+	// Record in the unmapped tail after segment 3.
+	var tailKey = []byte("tail")
+	var tailVal = bytes.Repeat([]byte{0x88}, 512)
+	tailRef, err := v.Append(tailKey, tailVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSegs := segmentCount(v); gotSegs != 3 {
+		t.Fatalf("mapped segment count with unmapped tail = %d, want 3", gotSegs)
+	}
+	cases = append(cases, recordCase{name: "unmapped tail", key: tailKey, value: tailVal, ref: tailRef, mapped: false})
+
+	for _, tt := range cases {
+		t.Run("open/"+tt.name, func(t *testing.T) {
+			assertLogRead(t, v, tt.key, tt.ref, tt.value)
+		})
+	}
+
+	closed = true
+	if err = v.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if segmentCount(v) != 0 {
+		t.Fatal("segments remained mapped after Close")
+	}
+	if _, err = v.Read(firstKey, firstRef, true); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("read after Close returned %v, want os.ErrClosed", err)
+	}
+
+	// Reopen and verify full mapped coverage is restored.
+	reopened, err := NewLog(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := reopened.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	if gotSegs := segmentCount(reopened); gotSegs != 3 {
+		t.Fatalf("reopened mapped segment count = %d, want 3", gotSegs)
+	}
+
+	for _, tt := range cases {
+		t.Run("reopened/"+tt.name, func(t *testing.T) {
+			assertLogRead(t, reopened, tt.key, tt.ref, tt.value)
+		})
+	}
+
+	// Grow reopened log across segment 4 and read from newly mapped segment.
+	padLogTo(t, reopened, 4*segmentSize-exactEndSize)
+	seg4EndRef, err := reopened.Append(exactEndKey, exactEndVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSegs := segmentCount(reopened); gotSegs != 4 {
+		t.Fatalf("reopened grown mapped segment count = %d, want 4", gotSegs)
+	}
+	assertLogRead(t, reopened, exactEndKey, seg4EndRef, exactEndVal)
+}
+
+func Test_Log_MappedCorruptionPolicy(t *testing.T) {
+	var v = openTestLog(t)
+	var key = []byte("mapped-key")
+	var value = bytes.Repeat([]byte{'v'}, 512)
+	ref, err := v.Append(key, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var crossKey = []byte("cross-key")
+	padLogTo(t, v, segmentSize-20)
+	crossRef, err := v.Append(crossKey, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padLogTo(t, v, 2*segmentSize)
+	if gotSegs := segmentCount(v); gotSegs != 2 {
+		t.Fatalf("mapped segment count = %d, want 2", gotSegs)
+	}
+
+	var targets = []struct {
+		name string
+		key  []byte
+		ref  Ref
+	}{
+		{"mapped", key, ref},
+		{"cross-boundary", crossKey, crossRef},
+	}
+
+	for _, target := range targets {
+		t.Run(target.name, func(t *testing.T) {
+			var raw = make([]byte, HeaderSize+len(target.key)+len(value))
+			if _, readErr := v.file.ReadAt(raw, int64(target.ref.Offset)); readErr != nil {
+				t.Fatal(readErr)
+			}
+
+			// Corrupt value payload: verified detects, unverified returns corrupted bytes.
+			var valueOffset = int64(target.ref.Offset) + HeaderSize + int64(len(target.key))
+			if _, writeErr := v.file.WriteAt([]byte{'x'}, valueOffset); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			if _, readErr := v.Read(target.key, target.ref, true); !errors.Is(readErr, ErrInvalidRecord) {
+				t.Fatalf("verified read of corrupted value returned %v, want ErrInvalidRecord", readErr)
+			}
+			got, readErr := v.Read(target.key, target.ref, false)
+			if readErr != nil || len(got) != len(value) || got[0] != 'x' {
+				t.Fatalf("unverified read of corrupted value returned len=%d, err=%v", len(got), readErr)
+			}
+
+			// Restore value byte and overwrite CRC with IEEE instead of CRC32C.
+			if _, writeErr := v.file.WriteAt(value[:1], valueOffset); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			var ieee [4]byte
+			binary.LittleEndian.PutUint32(ieee[:], crc32.ChecksumIEEE(raw[4:]))
+			if _, writeErr := v.file.WriteAt(ieee[:], int64(target.ref.Offset)); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			if _, readErr = v.Read(target.key, target.ref, true); !errors.Is(readErr, ErrInvalidRecord) {
+				t.Fatalf("verified read of IEEE checksum returned %v, want ErrInvalidRecord", readErr)
+			}
+			if got, readErr = v.Read(target.key, target.ref, false); readErr != nil || !bytes.Equal(got, value) {
+				t.Fatalf("unverified read with wrong checksum returned len=%d, err=%v", len(got), readErr)
+			}
+
+			// Restore CRC32C and corrupt key byte: both modes must reject.
+			if _, writeErr := v.file.WriteAt(raw[:4], int64(target.ref.Offset)); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			var keyOffset = int64(target.ref.Offset) + HeaderSize
+			if _, writeErr := v.file.WriteAt([]byte{'z'}, keyOffset); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			if _, readErr = v.Read(target.key, target.ref, false); !errors.Is(readErr, ErrInvalidRecord) {
+				t.Fatalf("unverified read of corrupted key returned %v, want ErrInvalidRecord", readErr)
+			}
+			if _, readErr = v.Read(target.key, target.ref, true); !errors.Is(readErr, ErrInvalidRecord) {
+				t.Fatalf("verified read of corrupted key returned %v, want ErrInvalidRecord", readErr)
+			}
+
+			// Restore key byte and corrupt header length: both modes must reject.
+			if _, writeErr := v.file.WriteAt(target.key[:1], keyOffset); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			if _, writeErr := v.file.WriteAt([]byte{0xff}, int64(target.ref.Offset)+6); writeErr != nil {
+				t.Fatal(writeErr)
+			}
+			if _, readErr = v.Read(target.key, target.ref, false); !errors.Is(readErr, ErrInvalidRecord) {
+				t.Fatalf("unverified read of corrupted header returned %v, want ErrInvalidRecord", readErr)
+			}
+			if _, readErr = v.Read(target.key, target.ref, true); !errors.Is(readErr, ErrInvalidRecord) {
+				t.Fatalf("verified read of corrupted header returned %v, want ErrInvalidRecord", readErr)
+			}
+		})
+	}
+}
+
+func Test_Log_MmapFailureFallback(t *testing.T) {
+	t.Run("fail at segment 0", func(t *testing.T) {
+		var v = openTestLog(t)
+		v.mapFn = func(offset int64, length int) ([]byte, error) {
+			return nil, syscall.ENOMEM
+		}
+
+		var key = []byte("fallback")
+		var value = bytes.Repeat([]byte{0xab}, 512)
+		ref, err := v.Append(key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		padLogTo(t, v, segmentSize+1024)
+		if segmentCount(v) != 0 || !v.mapDisabled {
+			t.Fatalf("segments=%d, mapDisabled=%t, want 0 and true", segmentCount(v), v.mapDisabled)
+		}
+		assertLogRead(t, v, key, ref, value)
+	})
+
+	t.Run("fail at segment 1 preserves segment 0", func(t *testing.T) {
+		var v = openTestLog(t)
+		v.mapFn = func(offset int64, length int) ([]byte, error) {
+			if offset > 0 {
+				return nil, syscall.ENOMEM
+			}
+
+			return mapFileSegment(v.file, offset, length)
+		}
+
+		var seg0Key = []byte("seg0")
+		var seg0Val = bytes.Repeat([]byte{0x12}, 512)
+		seg0Ref, err := v.Append(seg0Key, seg0Val)
+		if err != nil {
+			t.Fatal(err)
+		}
+		padLogTo(t, v, segmentSize)
+
+		var seg1Key = []byte("seg1")
+		var seg1Val = bytes.Repeat([]byte{0x34}, 512)
+		seg1Ref, err := v.Append(seg1Key, seg1Val)
+		if err != nil {
+			t.Fatal(err)
+		}
+		padLogTo(t, v, 2*segmentSize+1024)
+
+		if segmentCount(v) != 1 || !v.mapDisabled {
+			t.Fatalf("segments=%d, mapDisabled=%t, want 1 and true", segmentCount(v), v.mapDisabled)
+		}
+		assertLogRead(t, v, seg0Key, seg0Ref, seg0Val)
+		assertLogRead(t, v, seg1Key, seg1Ref, seg1Val)
+	})
+}
+
+func Test_Log_ConcurrentReadersMultiSegmentGrowth(t *testing.T) {
+	type committed struct {
+		key   []byte
+		value []byte
+		ref   Ref
+	}
+
+	var v = openTestLog(t)
+	var records []committed
+	for i := range 24 {
+		var key = []byte(fmt.Sprintf("seed-%02d", i))
+		var value = bytes.Repeat([]byte{byte(i + 1)}, 512)
+		ref, err := v.Append(key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, committed{key: key, value: value, ref: ref})
+	}
+
+	// Include a record spanning segment 0 -> segment 1 once growth crosses segmentSize.
+	padLogTo(t, v, segmentSize-19)
+	var crossKey = []byte("cross")
+	var crossVal = bytes.Repeat([]byte{0x5a}, 512)
+	crossRef, err := v.Append(crossKey, crossVal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records = append(records, committed{key: crossKey, value: crossVal, ref: crossRef})
+
+	var (
+		stop    = make(chan struct{})
+		wg      sync.WaitGroup
+		batch   = MakeBatch(v)
+		chunk   = bytes.Repeat([]byte{0x7e}, 32<<10)
+		writeNo int
+	)
+
+	for r := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			var verify = id%2 == 0
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+					var rec = records[i%len(records)]
+					got, readErr := v.Read(rec.key, rec.ref, verify)
+					if readErr != nil || !bytes.Equal(got, rec.value) {
+						t.Errorf("reader %d record %q returned len=%d, err=%v", id, rec.key, len(got), readErr)
+						return
+					}
+				}
+			}
+		}(r)
+	}
+
+	for v.Size() < 3*segmentSize+65536 {
+		var key = []byte(fmt.Sprintf("grow-%05d", writeNo))
+		writeNo++
+		if _, err = batch.Append(key, chunk); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		err = batch.Flush()
+	}
+	close(stop)
+	wg.Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSegs := segmentCount(v); gotSegs != 3 {
+		t.Fatalf("mapped segment count = %d, want 3", gotSegs)
+	}
+}
+
+func padLogTo(t testing.TB, v *Log, target uint64) {
+	t.Helper()
+	var key = []byte("pad")
+	const minRecord = HeaderSize + 3 + InlineLimit + 1
+	const maxChunk = 64 << 10
+	for v.Size() < target {
+		var remaining = target - v.Size()
+		var recordBytes = remaining
+		if recordBytes > maxChunk {
+			recordBytes = min(maxChunk, remaining-minRecord)
+		}
+
+		var valLen = int(recordBytes) - HeaderSize - len(key)
+		if _, err := v.Append(key, bytes.Repeat([]byte{'p'}, valLen)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if v.Size() != target {
+		t.Fatalf("padded log to %d, want %d", v.Size(), target)
+	}
+}
+
+func segmentCount(v *Log) (count int) {
+	if table := v.segments.Load(); table != nil {
+		return len(*table)
+	}
+
+	return 0
+}
+
+func assertLogRead(t *testing.T, v *Log, key []byte, ref Ref, want []byte) {
+	t.Helper()
+	for _, verify := range []bool{false, true} {
+		got, err := v.Read(key, ref, verify)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("read(verify=%t) returned len=%d, err=%v", verify, len(got), err)
+		}
+
+		// Mutate caller slice and re-read to verify ownership.
+		got[0] ^= 0xff
+		gotAgain, err := v.Read(key, ref, verify)
+		if err != nil || !bytes.Equal(gotAgain, want) {
+			t.Fatalf("read after caller mutation(verify=%t) returned len=%d, err=%v", verify, len(gotAgain), err)
+		}
 	}
 }
