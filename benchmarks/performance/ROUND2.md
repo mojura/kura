@@ -1,6 +1,6 @@
 # Round 2 performance scoreboard
 
-The pinned Round 2 start and current accepted production source both resolve to `20b92544c7fb3f51eef30e58f5af299ffbf2ba46`. KURA-R00 is diagnostic-only, so the accepted-tip column repeats the baseline medians. The current paired comparison was measured December 2, 2026 on Apple M3, macOS 26.5.2, APFS, Go 1.27.2 darwin/arm64, and bbolt v1.5.0. Current timing spreads are median [minimum–maximum] across three fresh processes. Ratios divide Kura's median by bbolt's median. Lower point latencies and higher throughputs are better. Historical PoC figures are the separate runs preserved in the active roadmap and use different run conditions. [KURA-R00 measurement and limitations](kura-r00.md) · [Raw runs](kura-r00-million.txt) · [Historical roadmap evidence](../../TODO.md)
+The pinned Round 2 start and current accepted production source both resolve to `20b92544c7fb3f51eef30e58f5af299ffbf2ba46`. KURA-R00 through R03 retained the baseline production code, so the accepted-tip column repeats the baseline medians. The current paired comparison was measured December 2, 2026 on Apple M3, macOS 26.5.2, APFS, Go 1.27.2 darwin/arm64, and bbolt v1.5.0. Current timing spreads are median [minimum–maximum] across three fresh processes. Ratios divide Kura's median by bbolt's median. Lower point latencies and higher throughputs are better. Historical PoC figures are the separate runs preserved in the active roadmap and use different run conditions. [KURA-R00 measurement and limitations](kura-r00.md) · [Raw runs](kura-r00-million.txt) · [Historical roadmap evidence](../../TODO.md)
 
 | Metric | PoC Kura | PoC bbolt | Round 2 Kura baseline | Accepted Kura tip median | Current paired bbolt | Current Kura / bbolt |
 |---|---:|---:|---:|---:|---:|---:|
@@ -17,7 +17,7 @@ The historical ordered footprint was 337.3 MB for Kura and 588.8 MB for bbolt. T
 
 ## Phase gates
 
-| Phase | Status after KURA-R02 |
+| Phase | Status after KURA-R03 |
 |---|---|
 | R0 · Baseline | Diagnostic-only. Baseline and hotspot measurements recorded. |
 | R · Read | Gate thresholds are unmet. |
@@ -32,3 +32,7 @@ Three matched prototype pairs across each of six layouts found sequential mixed 
 ## KURA-R02 diagnostic checkpoint
 
 The checked inline threshold screen covered 64, 128, 256, 512 and 1,024 B. Three matched confirmation runs per insert layout used the final prototype and a varied million-key fixture. At 128 B, Scan1000 throughput rose 11–12%, shuffled writes fell 7.8%, and the pre-compaction shuffled footprint grew 14%. At 512 B, Scan1000 throughput rose 32–35%, shuffled writes fell 8.7%, and the footprint grew 40%. Larger inline cells require an encoding older readers reject on access. The production policy stays at 64 B and 4 KiB pages. The accepted production figures and paired bbolt results above come from R00. [KURA-R02 report](kura-r02.md) · [Normalized observations](kura-r02-observations.tsv)
+
+## KURA-R03 diagnostic checkpoint
+
+Exact-adjacency same-leaf pairing increased complete ordered Scan100 and Scan1000 throughput by 28.9% and 33.1% in the final short matched runs. In a dedicated early-close control, stopping after three results increased median p99 latency by 18.7%. Ordered iterators in the retention probe used an additional 617 B each. The production iterator keeps one positioned read per small external result. [KURA-R03 report](kura-r03.md)

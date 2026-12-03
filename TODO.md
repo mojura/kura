@@ -6,13 +6,11 @@ Make Kura a genuinely competitive read-heavy embedded key-value store, then impr
 
 This roadmap supersedes the unfinished portion of the original optimization roadmap, not its completed work. The numbered investigations below are a starting order and decision framework, not a mandate to implement every proposed technique. The next optimization must be justified by the latest measurements.
 
-## Transition from Round 1
+## Historical transition from Round 1
 
 - [x] KURA-R00: Establish the verified Round 2 starting point. [Diagnostic report](benchmarks/performance/kura-r00.md)
 
-The maintainer reports that Round 1 is currently on KURA-11 (page encoding and durable I/O). Let that task finish safely; do not start KURA-12 or KURA-13. If it has already advanced, preserve the actual completed work and document the transition. Never reset, discard, merge, squash, or rewrite existing branches/PRs. If KURA-11 is incomplete and cannot be safely finalized, preserve a checkpoint and ask the maintainer before adopting incomplete code as a baseline.
-
-Archive the original TODO using a sensible unused repository path (e.g. `docs/performance/round-1-TODO.md`), preserving all status and history. Mark genuinely unstarted Round 1 tasks superseded, not completed. Keep unrelated TODO items. Install this roadmap as the active `TODO.md` and the accompanying orchestrator prompt as a small setup commit on the first Round 2 branch. Verify the final predecessor SHA, branch, PR, ancestry, CI and worktree. Start Round 2 from that verified predecessor, not a fresh main, unless the entire predecessor stack is already merged and main is verified to contain it. Record any deviations.
+KURA-11 merged in PR #19 before Round 2 began. KURA-R00 verified the predecessor and pinned the starting source. The original roadmap is archived in [ROUND1-TODO.md](ROUND1-TODO.md), with genuinely unstarted investigations marked superseded. The [KURA-11 report](benchmarks/performance/kura-11.md) records the durable I/O results.
 
 ## Historical evidence and current questions
 
@@ -38,7 +36,7 @@ Round 1 read gate (KURA-07 / PR #15, as reported in prior review):
 | Scan100/s | 34,419 | 117,120 | 3.40× |
 | Scan1000/s | 3,509 | 11,624 | 3.31× |
 
-These are historical references from different runs, not a fresh Round 2 comparison. Verify reports locally. Do not combine the best figures from unrelated runs or compare unlike test harnesses. The KURA-11 result is not yet known.
+These are historical references from different runs, not a fresh Round 2 comparison. Verify reports locally. Do not combine the best figures from unrelated runs or compare unlike test harnesses.
 
 Prior evidence to validate, not rediscover unnecessarily:
 
@@ -78,6 +76,8 @@ Round 2 explicitly authorizes **bounded, reversible experiments** with read-only
 5. For a retained optimization, seek a repeatable ≥5% improvement in a primary end-to-end workload beyond noise; prioritize candidates with ≥10% plausible upside. Smaller gains may be retained only if they clearly simplify production code or materially reduce allocations/bytes without measurable throughput regression or hidden retention. Explain the exception; do not stack trivial complexity to accumulate theoretical gains. A repeatable >5% regression in any primary metric, material p99 regression, memory or storage cost, or correctness uncertainty blocks acceptance without explicit maintainer review. Investigate smaller regressions when meaningful. No automatic acceptance based on microbenchmarks alone.
 6. Record the experiment outcome separately from the performance result: `accepted`, `rejected`, `diagnostic-only`, `blocked`, or `superseded`. A checked box means the investigation concluded, not that performance improved or a phase gate passed. Reports should be concise, with actual baseline/candidate SHAs, commands, evidence, changed costs, end-to-end results, allocations, guardrails, tests, complexity and next recommendation. Keep a living cumulative scoreboard at the existing performance report location (or `benchmarks/performance/ROUND2.md`) comparing the pinned Round 2 start, current accepted tip, and most recent paired bbolt results, with dates and conditions clearly labeled.
 
+Continue automatically after routine checkpoints while authorized work remains in the current phase. Track production designs awaiting approval separately from investigation outcomes. Continue independent investigations without bypassing a phase gate or relying on an unapproved design.
+
 ## Phase R0 — Baseline and priorities
 
 ### KURA-R00 — Recover state and establish the real baseline
@@ -112,7 +112,7 @@ The 64-byte threshold must justify itself for a read-heavy store. Measure 64, 12
 
 ### KURA-R03 — Revisit value-log coalescing and cache-miss costs
 
-- [ ] Investigation concluded
+- [x] Investigation concluded. Same-leaf pairing improved complete ordered scans, with higher early-stop tail latency and retained iterator heap. [Diagnostic report](benchmarks/performance/kura-r03.md)
 
 Choose which of these residual costs is worth investigating after R01/R02. If mmap eliminated the cost, document why the I/O hypothesis is superseded rather than adding a redundant path.
 
