@@ -24,6 +24,10 @@ const (
 	segmentShift        = 22
 	segmentSize         = 1 << segmentShift
 	segmentMask         = segmentSize - 1
+	tailBlockShift      = 16
+	tailBlockSize       = 1 << tailBlockShift
+	tailBlockMask       = tailBlockSize - 1
+	tailBlockCount      = segmentSize / tailBlockSize
 )
 
 // ErrInvalidRecord indicates a malformed or out-of-bounds record.
@@ -54,9 +58,10 @@ type Log struct {
 	size        atomic.Uint64
 	nextMapSize atomic.Uint64
 	segments    atomic.Pointer[segmentTable]
+	tailBlocks  [tailBlockCount]atomic.Pointer[tailBlock]
 	mapMu       sync.Mutex
 	mapDisabled bool
-	closed      bool
+	closed      atomic.Bool
 	mapFn       func(offset int64, length int) ([]byte, error)
 	syncFn      func() error
 }
@@ -119,7 +124,7 @@ func (v *Log) mapSegments(target uint64) {
 	v.mapMu.Lock()
 	defer v.mapMu.Unlock()
 
-	if v.closed || v.mapDisabled {
+	if v.closed.Load() || v.mapDisabled {
 		return
 	}
 
@@ -161,9 +166,25 @@ func (v *Log) mapSegments(target uint64) {
 
 	if len(next) > curCount {
 		v.segments.Store(&next)
+		v.clearTailBlocks(len(next))
 	}
 	if !v.mapDisabled {
 		v.updateNextMapSize(len(next))
+	}
+}
+
+func (v *Log) clearTailBlocks(mappedCount int) {
+	var limit = uint64(mappedCount)
+	for i := range v.tailBlocks {
+		for {
+			var blk = v.tailBlocks[i].Load()
+			if blk == nil || blk.segIdx >= limit {
+				break
+			}
+			if v.tailBlocks[i].CompareAndSwap(blk, nil) {
+				break
+			}
+		}
 	}
 }
 
@@ -201,6 +222,9 @@ func (v *Log) Read(key []byte, ref Ref, verifyChecksum bool) (value []byte, err 
 	if record, ok := v.mappedRecord(ref.Offset, recordSize); ok {
 		return readMappedRecord(record, key, ref.Length, verifyChecksum)
 	}
+	if record, ok := v.tailRecord(ref.Offset, recordSize); ok {
+		return readMappedRecord(record, key, ref.Length, verifyChecksum)
+	}
 
 	var payload []byte
 	if payload, err = v.readPayload(key, ref, int(payloadSize), verifyChecksum); err != nil {
@@ -225,6 +249,9 @@ func (v *Log) ReadEntry(key []byte, ref Ref, verifyChecksum bool) (outKey, value
 	}
 
 	if record, ok := v.mappedRecord(ref.Offset, recordSize); ok {
+		return readMappedEntry(record, key, ref.Length, verifyChecksum)
+	}
+	if record, ok := v.tailRecord(ref.Offset, recordSize); ok {
 		return readMappedEntry(record, key, ref.Length, verifyChecksum)
 	}
 
@@ -258,10 +285,33 @@ func (v *Log) ReadMappedView(key []byte, ref Ref, verifyChecksum bool) (value []
 	return record[HeaderSize+len(key) : len(record) : len(record)], true, nil
 }
 
+// ReadDirectView validates a record's bounds, header lengths, and key
+// association and returns a direct read-only view into a mapped segment or
+// cached tail block. It reports ok=false when no direct view is available.
+func (v *Log) ReadDirectView(key []byte, ref Ref, verifyChecksum bool) (value []byte, ok bool, err error) {
+	var recordSize uint64
+	if _, recordSize, err = v.validateReadBounds(key, ref); err != nil {
+		return nil, false, err
+	}
+
+	var record []byte
+	if record, ok = v.mappedRecord(ref.Offset, recordSize); !ok {
+		if record, ok = v.tailRecord(ref.Offset, recordSize); !ok {
+			return nil, false, nil
+		}
+	}
+
+	if err = validateMappedRecord(record, key, ref.Length, verifyChecksum); err != nil {
+		return nil, false, err
+	}
+
+	return record[HeaderSize+len(key) : len(record) : len(record)], true, nil
+}
+
 // ReadView validates a record's bounds, header lengths, and key association
-// and returns a read-only view of the value. For mapped records, the slice
-// aliases the mapped segment with zero allocations. For unmapped or
-// cross-segment records, it reads into scratch (growing it as needed).
+// and returns a read-only view of the value. For mapped or cached tail-block
+// records, the slice aliases the backing buffer with zero allocations. For
+// uncached or cross-block records, it reads into scratch (growing it as needed).
 func (v *Log) ReadView(key []byte, ref Ref, scratch *[]byte, verifyChecksum bool) (value []byte, err error) {
 	var (
 		payloadSize uint64
@@ -273,6 +323,13 @@ func (v *Log) ReadView(key []byte, ref Ref, scratch *[]byte, verifyChecksum bool
 	}
 
 	if record, ok := v.mappedRecord(ref.Offset, recordSize); ok {
+		if err = validateMappedRecord(record, key, ref.Length, verifyChecksum); err != nil {
+			return nil, err
+		}
+
+		return record[HeaderSize+len(key) : len(record) : len(record)], nil
+	}
+	if record, ok := v.tailRecord(ref.Offset, recordSize); ok {
 		if err = validateMappedRecord(record, key, ref.Length, verifyChecksum); err != nil {
 			return nil, err
 		}
@@ -380,6 +437,82 @@ func (v *Log) mappedRecord(offset, recordSize uint64) (record []byte, ok bool) {
 	}
 
 	return (*table)[segIdx][segOff : segOff+recordSize], true
+}
+
+func (v *Log) mappedCount() (count uint64) {
+	if table := v.segments.Load(); table != nil {
+		return uint64(len(*table))
+	}
+
+	return 0
+}
+
+func (v *Log) tailRecord(offset, recordSize uint64) (record []byte, ok bool) {
+	if recordSize > tailBlockSize {
+		return nil, false
+	}
+
+	var segIdx = offset >> segmentShift
+	if segIdx != v.mappedCount() {
+		return nil, false
+	}
+
+	var (
+		segOff   = offset & segmentMask
+		blockIdx = segOff >> tailBlockShift
+		blockOff = segOff & tailBlockMask
+	)
+
+	if recordSize > tailBlockSize-blockOff {
+		return nil, false
+	}
+
+	var needed = blockOff + recordSize
+	if blk := v.tailBlocks[blockIdx].Load(); blk != nil && blk.segIdx == segIdx && uint64(len(blk.data)) >= needed {
+		return blk.data[blockOff:needed], true
+	}
+
+	return v.loadTailBlock(segIdx, blockIdx, blockOff, needed)
+}
+
+func (v *Log) loadTailBlock(segIdx, blockIdx, blockOff, needed uint64) (record []byte, ok bool) {
+	var (
+		blockStart = (segIdx << segmentShift) | (blockIdx << tailBlockShift)
+		size       = v.Size()
+	)
+
+	if size <= blockStart || size-blockStart < needed {
+		return nil, false
+	}
+
+	var wantLen = min(uint64(tailBlockSize), size-blockStart)
+	var buf = make([]byte, wantLen)
+	var n, err = v.file.ReadAt(buf, int64(blockStart))
+	if err != nil || uint64(n) < needed {
+		return nil, false
+	}
+
+	buf = buf[:n]
+	if v.closed.Load() {
+		return nil, false
+	}
+	if segIdx < v.mappedCount() {
+		return buf[blockOff:needed], true
+	}
+
+	var next = &tailBlock{segIdx: segIdx, data: buf}
+	for {
+		var cur = v.tailBlocks[blockIdx].Load()
+		if cur != nil && (cur.segIdx > segIdx || (cur.segIdx == segIdx && len(cur.data) >= len(buf))) {
+			if cur.segIdx == segIdx {
+				return cur.data[blockOff:needed], true
+			}
+			return buf[blockOff:needed], true
+		}
+		if v.tailBlocks[blockIdx].CompareAndSwap(cur, next) {
+			return buf[blockOff:needed], true
+		}
+	}
 }
 
 func (v *Log) readPayload(key []byte, ref Ref, payloadSize int, verifyChecksum bool) (payload []byte, err error) {
@@ -554,10 +687,14 @@ func (v *Log) sync() (err error) {
 // Close releases the log after its last reader finishes.
 func (v *Log) Close() (err error) {
 	v.mapMu.Lock()
-	v.closed = true
+	v.closed.Store(true)
 	v.nextMapSize.Store(math.MaxUint64)
 	var table = v.segments.Swap(nil)
 	v.mapMu.Unlock()
+
+	for i := range v.tailBlocks {
+		v.tailBlocks[i].Store(nil)
+	}
 
 	if table != nil {
 		err = unmapSegments(*table)

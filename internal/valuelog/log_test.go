@@ -60,13 +60,33 @@ func Test_Log_ReadWrite(t *testing.T) {
 	if _, err = v.file.WriteAt([]byte{0xff}, HeaderSize+int64(len(key))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = v.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
-		t.Fatalf("bad CRC returned %v", err)
-	}
-	if err = v.file.Truncate(int64(v.Size()) - 1); err != nil {
+
+	corruptLog, err := NewLog(path, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err = v.Read(key, ref, true); got != nil || !errors.Is(err, io.EOF) {
+	t.Cleanup(func() {
+		if closeErr := corruptLog.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	if _, err = corruptLog.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("bad CRC returned %v", err)
+	}
+
+	truncLog, err := NewLog(path, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := truncLog.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	if err = truncLog.file.Truncate(int64(truncLog.Size()) - 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = truncLog.Read(key, ref, true); got != nil || !errors.Is(err, io.EOF) {
 		t.Fatalf("truncated payload returned %q, %v", got, err)
 	}
 }
@@ -83,10 +103,33 @@ func Test_Log_ReadChecksumPolicy(t *testing.T) {
 	for _, size := range sizes {
 		t.Run(size.name, func(t *testing.T) {
 			var (
-				v     = openTestLog(t)
+				path  = filepath.Join(t.TempDir(), "values.log")
 				key   = []byte("key")
 				value = bytes.Repeat([]byte{'v'}, size.valueLength)
 			)
+
+			v, err := NewLog(path, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if closeErr := v.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			})
+
+			var openReader = func() *Log {
+				var r *Log
+				if r, err = NewLog(path, false); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if closeErr := r.Close(); closeErr != nil {
+						t.Error(closeErr)
+					}
+				})
+				return r
+			}
 
 			ref, err := v.Append(key, value)
 			if err != nil {
@@ -98,10 +141,12 @@ func Test_Log_ReadChecksumPolicy(t *testing.T) {
 			if _, err = v.file.WriteAt([]byte{'x'}, valueOffset); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = v.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+
+			var r = openReader()
+			if _, err = r.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("verified read of corrupted value returned %v, want ErrInvalidRecord", err)
 			}
-			got, err := v.Read(key, ref, false)
+			got, err := r.Read(key, ref, false)
 			if err != nil || len(got) != len(value) || got[0] != 'x' {
 				t.Fatalf("unverified read of corrupted value returned len=%d, err=%v", len(got), err)
 			}
@@ -119,10 +164,12 @@ func Test_Log_ReadChecksumPolicy(t *testing.T) {
 			if _, err = v.file.WriteAt(ieee[:], int64(ref.Offset)); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = v.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+
+			r = openReader()
+			if _, err = r.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("verified read of IEEE checksum returned %v, want ErrInvalidRecord", err)
 			}
-			if got, err = v.Read(key, ref, false); err != nil || !bytes.Equal(got, value) {
+			if got, err = r.Read(key, ref, false); err != nil || !bytes.Equal(got, value) {
 				t.Fatalf("unverified read with mismatched checksum returned len=%d, err=%v", len(got), err)
 			}
 
@@ -134,10 +181,12 @@ func Test_Log_ReadChecksumPolicy(t *testing.T) {
 			if _, err = v.file.WriteAt([]byte{'z'}, keyOffset); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = v.Read(key, ref, false); !errors.Is(err, ErrInvalidRecord) {
+
+			r = openReader()
+			if _, err = r.Read(key, ref, false); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("unverified read of corrupted key returned %v, want ErrInvalidRecord", err)
 			}
-			if _, err = v.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+			if _, err = r.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("verified read of corrupted key returned %v, want ErrInvalidRecord", err)
 			}
 
@@ -148,10 +197,12 @@ func Test_Log_ReadChecksumPolicy(t *testing.T) {
 			if _, err = v.file.WriteAt([]byte{0xff}, int64(ref.Offset)+6); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = v.Read(key, ref, false); !errors.Is(err, ErrInvalidRecord) {
+
+			r = openReader()
+			if _, err = r.Read(key, ref, false); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("unverified read of corrupted header returned %v, want ErrInvalidRecord", err)
 			}
-			if _, err = v.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+			if _, err = r.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("verified read of corrupted header returned %v, want ErrInvalidRecord", err)
 			}
 		})
@@ -841,15 +892,24 @@ func Test_Log_ReadEntry(t *testing.T) {
 				}
 			}
 
-			// Corrupt value payload byte: verified rejects, unverified returns mutated byte.
+			// Corrupt value payload byte and read from a cold log handle: verified rejects, unverified returns mutated byte.
 			var valueOffset = int64(ref.Offset) + HeaderSize + int64(len(tt.key))
 			if _, err = v.file.WriteAt([]byte{'z'}, valueOffset); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err = v.ReadEntry(tt.key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+			corruptLog, err := NewLog(v.file.Name(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if closeErr := corruptLog.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			})
+			if _, _, err = corruptLog.ReadEntry(tt.key, ref, true); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("verified ReadEntry on corrupted value = %v, want ErrInvalidRecord", err)
 			}
-			gotKey, gotVal, err := v.ReadEntry(tt.key, ref, false)
+			gotKey, gotVal, err := corruptLog.ReadEntry(tt.key, ref, false)
 			if err != nil || !bytes.Equal(gotKey, tt.key) || gotVal[0] != 'z' {
 				t.Fatalf("unverified ReadEntry on corrupted value returned len=%d, err=%v", len(gotVal), err)
 			}
@@ -968,26 +1028,368 @@ func Test_Log_ReadViewAndSection(t *testing.T) {
 				}
 			}
 
-			// Corrupt value payload byte: verified rejects, unverified succeeds.
+			// Corrupt value payload byte and verify on a cold log handle.
 			var valueOffset = int64(ref.Offset) + HeaderSize + int64(len(tt.key))
 			if _, err = v.file.WriteAt([]byte{value[0] ^ 0xff}, valueOffset); err != nil {
 				t.Fatal(err)
 			}
-			if _, err = v.ReadView(tt.key, ref, &scratch, true); !errors.Is(err, ErrInvalidRecord) {
+			corruptLog, err := NewLog(v.file.Name(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if closeErr := corruptLog.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			})
+			if _, err = corruptLog.ReadView(tt.key, ref, &scratch, true); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("verified ReadView on corrupted value = %v, want ErrInvalidRecord", err)
 			}
-			if _, _, err = v.OpenValueSection(tt.key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+			if _, _, err = corruptLog.OpenValueSection(tt.key, ref, true); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("verified OpenValueSection on corrupted value = %v, want ErrInvalidRecord", err)
 			}
 
 			// Mismatched key must be rejected in both modes.
 			var wrongKey = append(bytes.Clone(tt.key), 'x')
-			if _, err = v.ReadView(wrongKey, ref, &scratch, false); !errors.Is(err, ErrInvalidRecord) {
+			if _, err = corruptLog.ReadView(wrongKey, ref, &scratch, false); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("ReadView with wrong key = %v, want ErrInvalidRecord", err)
 			}
-			if _, _, err = v.OpenValueSection(wrongKey, ref, false); !errors.Is(err, ErrInvalidRecord) {
+			if _, _, err = corruptLog.OpenValueSection(wrongKey, ref, false); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("OpenValueSection with wrong key = %v, want ErrInvalidRecord", err)
 			}
 		})
+	}
+}
+
+func Test_Log_TailBlockCache(t *testing.T) {
+	t.Run("cold_to_warm_zero_alloc_and_same_block_append", func(t *testing.T) {
+		var (
+			v   = openTestLog(t)
+			k1  = []byte("tail-k1")
+			v1  = bytes.Repeat([]byte{0x11}, 512)
+			k2  = []byte("tail-k2")
+			v2  = bytes.Repeat([]byte{0x22}, 512)
+			k3  = []byte("tail-k3")
+			v3  = bytes.Repeat([]byte{0x33}, 512)
+			scr []byte
+		)
+
+		ref1, err := v.Append(k1, v1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if segmentCount(v) != 0 {
+			t.Fatalf("segmentCount = %d, want 0 below 4 MiB", segmentCount(v))
+		}
+		if _, ok, mappedErr := v.ReadMappedView(k1, ref1, true); mappedErr != nil || ok {
+			t.Fatalf("ReadMappedView unmapped tail = (%t, %v), want (false, nil)", ok, mappedErr)
+		}
+
+		// Cold read populates tailBlocks[0].
+		got1, ok, err := v.ReadDirectView(k1, ref1, true)
+		if err != nil || !ok || !bytes.Equal(got1, v1) || cap(got1) != len(got1) {
+			t.Fatalf("cold ReadDirectView = (ok=%t, len=%d, err=%v)", ok, len(got1), err)
+		}
+		var blk = v.tailBlocks[0].Load()
+		if blk == nil || blk.segIdx != 0 || uint64(len(blk.data)) != v.Size() {
+			t.Fatalf("unexpected tail block after cold read: %+v", blk)
+		}
+
+		// Warm hits via ReadDirectView and ReadView must be zero-alloc.
+		if allocs := testing.AllocsPerRun(100, func() {
+			val, hit, readErr := v.ReadDirectView(k1, ref1, true)
+			if readErr != nil || !hit || len(val) != len(v1) {
+				t.Fatalf("warm ReadDirectView = (%t, %d, %v)", hit, len(val), readErr)
+			}
+		}); allocs != 0 {
+			t.Fatalf("warm ReadDirectView allocated %.2f allocs/op, want 0", allocs)
+		}
+
+		if allocs := testing.AllocsPerRun(100, func() {
+			val, readErr := v.ReadView(k1, ref1, &scr, true)
+			if readErr != nil || len(val) != len(v1) {
+				t.Fatalf("warm ReadView = (%d, %v)", len(val), readErr)
+			}
+		}); allocs != 0 {
+			t.Fatalf("warm ReadView allocated %.2f allocs/op, want 0", allocs)
+		}
+
+		// Append more records into the same 64 KiB block and verify both old and new reads.
+		ref2, err := v.Append(k2, v2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref3, err := v.Append(k3, v3)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got1Again, ok, err := v.ReadDirectView(k1, ref1, true)
+		if err != nil || !ok || !bytes.Equal(got1Again, v1) {
+			t.Fatalf("old record after append = (ok=%t, err=%v)", ok, err)
+		}
+		got3, ok, err := v.ReadDirectView(k3, ref3, true)
+		if err != nil || !ok || !bytes.Equal(got3, v3) {
+			t.Fatalf("new record in same block = (ok=%t, len=%d, err=%v)", ok, len(got3), err)
+		}
+		blk = v.tailBlocks[0].Load()
+		if blk == nil || blk.segIdx != 0 || uint64(len(blk.data)) != v.Size() {
+			t.Fatalf("refreshed tail block len = %d, want %d", len(blk.data), v.Size())
+		}
+
+		got2, err := v.Read(k2, ref2, true)
+		if err != nil || !bytes.Equal(got2, v2) {
+			t.Fatalf("Read(k2) from updated tail block = (len=%d, err=%v)", len(got2), err)
+		}
+		got2Key, got2Val, err := v.ReadEntry(k2, ref2, true)
+		if err != nil || !bytes.Equal(got2Key, k2) || !bytes.Equal(got2Val, v2) {
+			t.Fatalf("ReadEntry(k2) from updated tail block = %v", err)
+		}
+	})
+
+	t.Run("cross_block_and_4mib_promotion_reclaims_tail_blocks", func(t *testing.T) {
+		var (
+			v   = openTestLog(t)
+			scr []byte
+		)
+
+		// Record spanning the 64 KiB block boundary must fall back cleanly without failing.
+		padLogTo(t, v, tailBlockSize-20)
+		var (
+			crossKey = []byte("cross-64k")
+			crossVal = bytes.Repeat([]byte{0x44}, 512)
+		)
+
+		crossRef, err := v.Append(crossKey, crossVal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, dirErr := v.ReadDirectView(crossKey, crossRef, true); dirErr != nil || ok {
+			t.Fatalf("cross-block ReadDirectView = (%t, %v), want (false, nil)", ok, dirErr)
+		}
+		gotCross, err := v.ReadView(crossKey, crossRef, &scr, true)
+		if err != nil || !bytes.Equal(gotCross, crossVal) {
+			t.Fatalf("cross-block ReadView = (len=%d, err=%v)", len(gotCross), err)
+		}
+
+		// Populate tail block 1 with a single-block record before crossing 4 MiB.
+		var (
+			blk1Key = []byte("blk1")
+			blk1Val = bytes.Repeat([]byte{0x55}, 512)
+		)
+
+		blk1Ref, err := v.Append(blk1Key, blk1Val)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotBlk1, ok, err := v.ReadDirectView(blk1Key, blk1Ref, true)
+		if err != nil || !ok || !bytes.Equal(gotBlk1, blk1Val) {
+			t.Fatalf("blk1 ReadDirectView = (%t, %v)", ok, err)
+		}
+		if blk := v.tailBlocks[1].Load(); blk == nil || blk.segIdx != 0 {
+			t.Fatalf("tailBlocks[1] = %+v, want segIdx=0", blk)
+		}
+
+		// Cross 4 MiB boundary: segment 0 becomes mmap'd and segIdx < 1 tail blocks are cleared.
+		padLogTo(t, v, segmentSize)
+		if segmentCount(v) != 1 {
+			t.Fatalf("segmentCount = %d, want 1", segmentCount(v))
+		}
+		for i := range v.tailBlocks {
+			if blk := v.tailBlocks[i].Load(); blk != nil {
+				t.Fatalf("tailBlocks[%d] not cleared on segment 0 promotion: %+v", i, blk)
+			}
+		}
+
+		if gotMapped, mappedOk, mapErr := v.ReadMappedView(blk1Key, blk1Ref, true); mapErr != nil || !mappedOk || !bytes.Equal(gotMapped, blk1Val) {
+			t.Fatalf("promoted ReadMappedView = (%t, %v)", mappedOk, mapErr)
+		}
+
+		// Append into segment 1 unmapped tail and ensure tailBlocks caches segIdx == 1.
+		var (
+			seg1Key = []byte("seg1-tail")
+			seg1Val = bytes.Repeat([]byte{0x66}, 512)
+		)
+
+		seg1Ref, err := v.Append(seg1Key, seg1Val)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotSeg1, ok, err := v.ReadDirectView(seg1Key, seg1Ref, true)
+		if err != nil || !ok || !bytes.Equal(gotSeg1, seg1Val) {
+			t.Fatalf("seg1 tail ReadDirectView = (%t, %v)", ok, err)
+		}
+		if blk := v.tailBlocks[0].Load(); blk == nil || blk.segIdx != 1 {
+			t.Fatalf("seg1 tailBlocks[0] = %+v, want segIdx=1", blk)
+		}
+	})
+
+	t.Run("checksum_verification_on_cached_tail_block", func(t *testing.T) {
+		var (
+			path  = filepath.Join(t.TempDir(), "values.log")
+			key   = []byte("corrupt-cached-tail")
+			value = bytes.Repeat([]byte{0x77}, 512)
+		)
+
+		v, err := NewLog(path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref, err := v.Append(key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var valueOffset = int64(ref.Offset) + HeaderSize + int64(len(key))
+		if _, err = v.file.WriteAt([]byte{0x99}, valueOffset); err != nil {
+			t.Fatal(err)
+		}
+		if err = v.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Unverified read populates tailBlocks[0] with the corrupted bytes; verified reads
+		// against that cached block must still reject CRC mismatch.
+		reopened, err := NewLog(path, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if closeErr := reopened.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		})
+
+		got, ok, err := reopened.ReadDirectView(key, ref, false)
+		if err != nil || !ok || len(got) != len(value) || got[0] != 0x99 {
+			t.Fatalf("unverified ReadDirectView = (ok=%t, len=%d, err=%v)", ok, len(got), err)
+		}
+		if reopened.tailBlocks[0].Load() == nil {
+			t.Fatal("expected unverified read to cache tailBlocks[0]")
+		}
+
+		if _, ok, err = reopened.ReadDirectView(key, ref, true); !errors.Is(err, ErrInvalidRecord) || ok {
+			t.Fatalf("verified ReadDirectView on cached corrupt block = (%t, %v), want (false, ErrInvalidRecord)", ok, err)
+		}
+		if _, err = reopened.ReadView(key, ref, nil, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("verified ReadView on cached corrupt block = %v, want ErrInvalidRecord", err)
+		}
+		if _, err = reopened.Read(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("verified Read on cached corrupt block = %v, want ErrInvalidRecord", err)
+		}
+		if _, _, err = reopened.ReadEntry(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("verified ReadEntry on cached corrupt block = %v, want ErrInvalidRecord", err)
+		}
+	})
+}
+
+func Test_Log_TailBlockConcurrentGrowthAndPromotion(t *testing.T) {
+	type committed struct {
+		key   []byte
+		value []byte
+		ref   Ref
+	}
+
+	var (
+		v       = openTestLog(t)
+		records []committed
+	)
+
+	// Seed records inside tail block 0 before concurrent reads and growth.
+	for i := range 16 {
+		var key = []byte(fmt.Sprintf("tail-seed-%02d", i))
+		var value = bytes.Repeat([]byte{byte(i + 1)}, 512)
+		ref, err := v.Append(key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, committed{key: key, value: value, ref: ref})
+	}
+
+	var (
+		stop    = make(chan struct{})
+		wg      sync.WaitGroup
+		writeCh = make(chan error, 1)
+	)
+
+	for r := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			var scr []byte
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+
+				var (
+					rec    = records[(i+id)%len(records)]
+					verify = (i+id)%2 == 0
+				)
+
+				switch (i + id) % 4 {
+				case 0:
+					got, ok, err := v.ReadDirectView(rec.key, rec.ref, verify)
+					if err != nil || (ok && !bytes.Equal(got, rec.value)) {
+						t.Errorf("ReadDirectView(%q): ok=%t, err=%v", rec.key, ok, err)
+						return
+					}
+				case 1:
+					got, err := v.ReadView(rec.key, rec.ref, &scr, verify)
+					if err != nil || !bytes.Equal(got, rec.value) {
+						t.Errorf("ReadView(%q): len=%d, err=%v", rec.key, len(got), err)
+						return
+					}
+				case 2:
+					got, err := v.Read(rec.key, rec.ref, verify)
+					if err != nil || !bytes.Equal(got, rec.value) {
+						t.Errorf("Read(%q): len=%d, err=%v", rec.key, len(got), err)
+						return
+					}
+				default:
+					gk, gv, err := v.ReadEntry(rec.key, rec.ref, verify)
+					if err != nil || !bytes.Equal(gk, rec.key) || !bytes.Equal(gv, rec.value) {
+						t.Errorf("ReadEntry(%q): err=%v", rec.key, err)
+						return
+					}
+				}
+			}
+		}(r)
+	}
+
+	go func() {
+		var (
+			val = bytes.Repeat([]byte{0x5a}, 16<<10)
+			seq int
+		)
+
+		for v.Size() < 2*segmentSize+tailBlockSize {
+			var key = []byte(fmt.Sprintf("tail-grow-%05d", seq))
+			seq++
+			if _, err := v.Append(key, val); err != nil {
+				writeCh <- err
+				return
+			}
+		}
+
+		writeCh <- nil
+	}()
+
+	var writeErr = <-writeCh
+	close(stop)
+	wg.Wait()
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+
+	var mapped = segmentCount(v)
+	if mapped != 2 {
+		t.Fatalf("segmentCount = %d, want 2", mapped)
+	}
+	for i := range v.tailBlocks {
+		if blk := v.tailBlocks[i].Load(); blk != nil && blk.segIdx < uint64(mapped) {
+			t.Fatalf("stale tail block retained at %d: segIdx=%d < mapped=%d", i, blk.segIdx, mapped)
+		}
 	}
 }

@@ -407,18 +407,26 @@ func Test_Store_VerifyValueChecksum(t *testing.T) {
 				err   error
 			)
 
-			switch tt.verifyChecksum {
-			case true:
-				s, err = NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
-			default:
-				s, err = NewStore(dir)
+			var openStore = func() *Store {
+				var opened *Store
+				switch tt.verifyChecksum {
+				case true:
+					opened, err = NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+				default:
+					opened, err = NewStore(dir)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				return opened
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+
+			s = openStore()
 			t.Cleanup(func() {
-				if closeErr := s.Close(); closeErr != nil {
-					t.Error(closeErr)
+				if s != nil {
+					if closeErr := s.Close(); closeErr != nil {
+						t.Error(closeErr)
+					}
 				}
 			})
 
@@ -428,6 +436,11 @@ func Test_Store_VerifyValueChecksum(t *testing.T) {
 			assertStoreValue(t, s, key, value)
 
 			var g = s.live.Load().generation
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = nil
+
 			log, err := os.OpenFile(filepath.Join(g.dir, valueFile), os.O_WRONLY, 0)
 			if err != nil {
 				t.Fatal(err)
@@ -438,12 +451,13 @@ func Test_Store_VerifyValueChecksum(t *testing.T) {
 				}
 			}()
 
-			// Corrupt value payload byte.
+			// Corrupt value payload byte before reopening so the tail cache sees disk state.
 			var valueOffset = int64(valuelog.HeaderSize + len(key))
 			if _, err = log.WriteAt([]byte{0xff}, valueOffset); err != nil {
 				t.Fatal(err)
 			}
 
+			s = openStore()
 			got, getErr := s.Get(key)
 			it, scanErr := s.Scan(nil, nil)
 			if scanErr != nil {
@@ -470,18 +484,26 @@ func Test_Store_VerifyValueChecksum(t *testing.T) {
 				}
 			}
 
-			// Compaction must always detect value corruption regardless of VerifyValueChecksum.
+			// Compaction must always detect value corruption regardless of VerifyValueChecksum
+			// (including when the unmapped tail block was cached by an unverified read).
 			if err = s.Compact(); !errors.Is(err, valuelog.ErrInvalidRecord) {
 				t.Fatalf("Compact on corrupted value returned %v, want ErrInvalidRecord", err)
 			}
 
-			// Restore value byte and corrupt key byte: both modes must reject.
+			// Close, restore value byte, corrupt key byte, and reopen: both modes must reject.
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = nil
+
 			if _, err = log.WriteAt(value[:1], valueOffset); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = log.WriteAt([]byte{'z'}, int64(valuelog.HeaderSize)); err != nil {
 				t.Fatal(err)
 			}
+
+			s = openStore()
 			if _, err = s.Get(key); !errors.Is(err, valuelog.ErrInvalidRecord) {
 				t.Fatalf("Get on corrupted key returned %v, want ErrInvalidRecord", err)
 			}

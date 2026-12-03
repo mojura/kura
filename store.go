@@ -119,7 +119,7 @@ func (s *Store) View(key []byte, fn func(val []byte) error) (err error) {
 		ok  bool
 	)
 
-	if val, ok, err = view.generation.values.ReadMappedView(entry.Key, entry.Ref, s.verifyValueChecksum); err != nil {
+	if val, ok, err = view.generation.values.ReadDirectView(entry.Key, entry.Ref, s.verifyValueChecksum); err != nil {
 		return err
 	}
 	if ok {
