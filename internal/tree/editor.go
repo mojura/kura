@@ -1,6 +1,7 @@
 package tree
 
 import (
+	"bytes"
 	"slices"
 
 	"github.com/mojura/kura/internal/disk"
@@ -12,6 +13,7 @@ const dirtyOffset = uint64(1) << 63
 type editedNode struct {
 	kind  nodeType
 	cells []cell
+	size  int
 }
 
 // MakeEditor starts a copy-on-write edit of an immutable root.
@@ -28,8 +30,22 @@ type Editor struct {
 	read   Reader
 	root   uint64
 	dirty  []editedNode
+	cells  []cell
 	packed []byte
 	logged bool
+}
+
+// Reset prepares the editor for a new copy-on-write edit while reusing its
+// internal buffers.
+func (t *Editor) Reset(read Reader, root uint64) {
+	clear(t.dirty)
+	clear(t.cells)
+	t.read = read
+	t.root = root
+	t.dirty = t.dirty[:0]
+	t.cells = t.cells[:0]
+	t.packed = t.packed[:0]
+	t.logged = false
 }
 
 // Apply stages a mutation in the edit.
@@ -46,7 +62,11 @@ func (t *Editor) Apply(m Mutation) (err error) {
 	t.root = left.child
 	if right.child != 0 {
 		left.key = nil
-		t.root = t.stage(0, editedNode{kind: nodeBranch, cells: []cell{left, right}})
+		var cells = t.allocCells(2, 16)
+		cells[0] = left
+		cells[1] = right
+		var size = nodeHeaderSize + left.size(nodeBranch) + right.size(nodeBranch)
+		t.root = t.stage(0, editedNode{kind: nodeBranch, cells: cells, size: size})
 		return nil
 	}
 
@@ -67,7 +87,6 @@ func (t *Editor) edit(offset uint64, m Mutation) (left, right cell, changed bool
 		return left, right, false, err
 	}
 
-	var count = len(n.cells)
 	switch n.kind {
 	case nodeBranch:
 		changed, err = t.editBranch(&n, m)
@@ -78,8 +97,7 @@ func (t *Editor) edit(offset uint64, m Mutation) (left, right cell, changed bool
 		return left, right, changed, err
 	}
 
-	// A branch grows only when a child split adds a fence.
-	if (n.kind == nodeLeaf || len(n.cells) > count) && nodeSize(n.kind, n.cells) > disk.PageSize {
+	if n.size > disk.PageSize {
 		if right, err = t.split(&n); err != nil {
 			return left, right, false, err
 		}
@@ -90,24 +108,47 @@ func (t *Editor) edit(offset uint64, m Mutation) (left, right cell, changed bool
 }
 
 func (t *Editor) split(n *editedNode) (right cell, err error) {
-	var i int
-	if i, err = splitCells(n.kind, n.cells); err != nil {
+	var (
+		i        int
+		leftSize int
+	)
+
+	if i, leftSize, err = splitCellsWithSize(n.kind, n.cells, n.size); err != nil {
 		return right, err
 	}
 
-	var sibling = editedNode{kind: n.kind, cells: n.cells[i:]}
+	var sibling = editedNode{
+		kind:  n.kind,
+		cells: n.cells[i:],
+		size:  n.size - (leftSize - nodeHeaderSize),
+	}
 	n.cells = n.cells[:i:i]
+	n.size = leftSize
+
 	var fence = sibling.cells[0].key
 	if sibling.kind == nodeBranch {
+		sibling.size -= len(fence)
 		sibling.cells[0].key = nil
 	}
+
 	return cell{key: fence, child: t.stage(0, sibling)}, nil
 }
 
 func (t *Editor) editBranch(n *editedNode, m Mutation) (changed bool, err error) {
-	i, found := findCell(n.cells, m.Key)
-	if !found && i > 0 {
-		i--
+	var (
+		i    int
+		last = len(n.cells) - 1
+	)
+
+	switch {
+	case last >= 0 && bytes.Compare(m.Key, n.cells[last].key) >= 0:
+		i = last
+	default:
+		var found bool
+		i, found = findCell(n.cells[:max(last, 0)], m.Key)
+		if !found && i > 0 {
+			i--
+		}
 	}
 
 	var left, right cell
@@ -116,8 +157,10 @@ func (t *Editor) editBranch(n *editedNode, m Mutation) (changed bool, err error)
 	}
 
 	if left.child == 0 {
+		n.size -= n.cells[i].size(nodeBranch)
 		n.cells = slices.Delete(n.cells, i, i+1)
 		if i == 0 && len(n.cells) != 0 {
+			n.size -= len(n.cells[0].key)
 			n.cells[0].key = nil
 		}
 		return true, nil
@@ -127,7 +170,13 @@ func (t *Editor) editBranch(n *editedNode, m Mutation) (changed bool, err error)
 	// Preserving it limits branch growth to one new fence per split.
 	n.cells[i].child = left.child
 	if right.child != 0 {
-		n.cells = slices.Insert(n.cells, i+1, right)
+		n.size += right.size(nodeBranch)
+		switch i == last {
+		case true:
+			n.cells = t.appendCell(n.cells, right)
+		default:
+			n.cells = t.insertCell(n.cells, i+1, right)
+		}
 	}
 
 	return true, nil
@@ -140,6 +189,7 @@ func (t *Editor) editLeaf(n *editedNode, m Mutation) (changed bool) {
 			return false
 		}
 
+		n.size -= n.cells[i].size(nodeLeaf)
 		n.cells = slices.Delete(n.cells, i, i+1)
 		return true
 	}
@@ -149,14 +199,44 @@ func (t *Editor) editLeaf(n *editedNode, m Mutation) (changed bool) {
 		c.ref.Length = uint32(len(m.Value))
 	}
 
-	n.cells = upsertCell(n.cells, c)
+	var (
+		cellSize = c.size(nodeLeaf)
+		last     = len(n.cells) - 1
+	)
+
+	if last < 0 {
+		n.cells = t.appendCell(n.cells, c)
+		n.size += cellSize
+		return true
+	}
+
+	switch bytes.Compare(m.Key, n.cells[last].key) {
+	case 1:
+		n.cells = t.appendCell(n.cells, c)
+		n.size += cellSize
+		return true
+	case 0:
+		n.size += cellSize - n.cells[last].size(nodeLeaf)
+		n.cells[last] = c
+		return true
+	}
+
+	i, found := findCell(n.cells[:last], c.key)
+	if found {
+		n.size += cellSize - n.cells[i].size(nodeLeaf)
+		n.cells[i] = c
+		return true
+	}
+
+	n.cells = t.insertCell(n.cells, i, c)
+	n.size += cellSize
 	return true
 }
 
 func (t *Editor) load(offset uint64) (out editedNode, err error) {
 	switch {
 	case offset == 0:
-		return editedNode{kind: nodeLeaf}, nil
+		return editedNode{kind: nodeLeaf, size: nodeHeaderSize}, nil
 	case offset&dirtyOffset != 0:
 		return t.dirty[offset&^dirtyOffset], nil
 	}
@@ -166,7 +246,11 @@ func (t *Editor) load(offset uint64) (out editedNode, err error) {
 		return out, err
 	}
 
-	out = editedNode{kind: n.kind, cells: make([]cell, n.count, n.count+1)}
+	out = editedNode{
+		kind:  n.kind,
+		cells: t.allocCells(n.count, n.count+1),
+		size:  nodeHeaderSize + n.count*slotSize + disk.PageSize - n.free,
+	}
 	for i := range out.cells {
 		if out.cells[i], err = n.cell(i); err != nil {
 			return editedNode{}, err
@@ -178,6 +262,52 @@ func (t *Editor) load(offset uint64) (out editedNode, err error) {
 	}
 
 	return out, nil
+}
+
+func (t *Editor) allocCells(length, capacity int) (out []cell) {
+	var (
+		start = len(t.cells)
+		end   = start + capacity
+	)
+
+	if end > cap(t.cells) {
+		var grow = max(cap(t.cells)*2, capacity, 1024)
+		t.cells = make([]cell, 0, grow)
+		start = 0
+		end = capacity
+	}
+
+	out = t.cells[start : start+length : end]
+	t.cells = t.cells[:end]
+	return out
+}
+
+func (t *Editor) appendCell(cells []cell, c cell) (out []cell) {
+	if len(cells) < cap(cells) {
+		return append(cells, c)
+	}
+
+	var capacity = max(len(cells)*2, 16)
+	out = t.allocCells(len(cells)+1, capacity)
+	copy(out, cells)
+	out[len(cells)] = c
+	return out
+}
+
+func (t *Editor) insertCell(cells []cell, i int, c cell) (out []cell) {
+	if len(cells) < cap(cells) {
+		cells = cells[:len(cells)+1]
+		copy(cells[i+1:], cells[i:])
+		cells[i] = c
+		return cells
+	}
+
+	var capacity = max(len(cells)*2, 16)
+	out = t.allocCells(len(cells)+1, capacity)
+	copy(out[:i], cells[:i])
+	out[i] = c
+	copy(out[i+1:], cells[i:])
+	return out
 }
 
 func (t *Editor) stage(offset uint64, n editedNode) (staged uint64) {
@@ -193,6 +323,8 @@ func (t *Editor) stage(offset uint64, n editedNode) (staged uint64) {
 
 // Encode assigns offsets to the reachable pages and appends their external values.
 func (t *Editor) Encode(nextOffset uint64, appendValue func([]byte, []byte) (valuelog.Ref, error)) (root uint64, pages []byte, logged bool, err error) {
+	t.packed = slices.Grow(t.packed[:0], len(t.dirty)*disk.PageSize)
+	t.logged = false
 	if root, err = t.flatten(t.root, nextOffset, appendValue); err != nil {
 		return 0, nil, false, err
 	}
@@ -227,8 +359,12 @@ func (t *Editor) flatten(offset, nextOffset uint64, appendValue func([]byte, []b
 		return 0, disk.ErrInvalidCommit
 	}
 
-	t.packed = append(t.packed, make([]byte, disk.PageSize)...)
-	if err = packNode((*disk.Page)(t.packed[start:]), n.kind, n.cells); err != nil {
+	var end = start + disk.PageSize
+	if end > cap(t.packed) {
+		t.packed = slices.Grow(t.packed, disk.PageSize)
+	}
+	t.packed = t.packed[:end]
+	if err = packNode((*disk.Page)(t.packed[start:end]), n.kind, n.cells); err != nil {
 		return 0, err
 	}
 

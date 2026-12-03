@@ -23,6 +23,7 @@ type writer struct {
 	mu       sync.RWMutex
 	requests chan writeRequest
 	done     chan struct{}
+	edit     tree.Editor
 }
 
 func (w *writer) start(s *Store) {
