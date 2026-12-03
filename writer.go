@@ -5,11 +5,13 @@ import (
 	"time"
 
 	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 const (
 	groupWindow = time.Millisecond
 	groupLimit  = 256
+	groupMinOps = 64
 )
 
 type writeRequest struct {
@@ -24,6 +26,7 @@ type writer struct {
 	requests chan writeRequest
 	done     chan struct{}
 	edit     tree.Editor
+	batch    valuelog.Batch
 }
 
 func (w *writer) start(s *Store) {
@@ -54,6 +57,7 @@ func (w *writer) stop() {
 	close(w.requests)
 	w.requests = nil
 	<-w.done
+	w.batch = valuelog.Batch{}
 }
 
 func (w *writer) run(s *Store, requests <-chan writeRequest) {
@@ -76,9 +80,32 @@ func (w *writer) run(s *Store, requests <-chan writeRequest) {
 }
 
 func (w *writer) collect(requests <-chan writeRequest, batch *[groupLimit]writeRequest) (n int, barrier writeRequest) {
+	var (
+		ops  = len(batch[0].mutations)
+		done bool
+	)
+
+	for n = 1; n < len(batch) && !done; {
+		select {
+		case req, ok := <-requests:
+			if !ok || req.compact {
+				return n, req
+			}
+			batch[n] = req
+			n++
+			ops += len(req.mutations)
+		default:
+			done = true
+		}
+	}
+
+	if n == len(batch) || ops >= groupMinOps {
+		return n, barrier
+	}
+
 	timer := time.NewTimer(groupWindow)
 	defer timer.Stop()
-	for n = 1; n < len(batch); n++ {
+	for ; n < len(batch) && ops < groupMinOps; n++ {
 		select {
 		case <-timer.C:
 			return n, barrier
@@ -87,6 +114,7 @@ func (w *writer) collect(requests <-chan writeRequest, batch *[groupLimit]writeR
 				return n, req
 			}
 			batch[n] = req
+			ops += len(req.mutations)
 		}
 	}
 

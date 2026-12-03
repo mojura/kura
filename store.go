@@ -181,8 +181,11 @@ func (s *Store) commit(batch []writeRequest) (err error) {
 		}
 	}
 
+	s.writer.batch.Reset(view.generation.values)
+	defer s.writer.batch.Reset(nil)
+
 	var root uint64
-	if root, err = view.generation.commit(&s.writer.edit); err != nil {
+	if root, err = view.generation.commit(&s.writer.edit, &s.writer.batch); err != nil {
 		return err
 	}
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -212,4 +213,52 @@ func Test_Store_CompactOrdersWrites(t *testing.T) {
 	}
 	assertStoreValue(t, s, []byte("before"), value)
 	assertStoreValue(t, s, []byte("after"), value)
+}
+
+func Test_Writer_CollectAdaptiveWindow(t *testing.T) {
+	var (
+		w        writer
+		batch    [groupLimit]writeRequest
+		requests = make(chan writeRequest, groupLimit)
+		large    = make([]tree.Mutation, groupMinOps)
+	)
+
+	batch[0] = writeRequest{mutations: large}
+	requests <- writeRequest{mutations: []tree.Mutation{{Key: []byte("a")}}}
+	requests <- writeRequest{mutations: []tree.Mutation{{Key: []byte("b")}}}
+
+	n, barrier := w.collect(requests, &batch)
+	if n != 3 || barrier.compact {
+		t.Fatalf("collect queued with large head: n=%d, barrier=%+v, want n=3", n, barrier)
+	}
+
+	batch[0] = writeRequest{mutations: []tree.Mutation{{Key: []byte("small")}}}
+	requests <- writeRequest{compact: true}
+	n, barrier = w.collect(requests, &batch)
+	if n != 1 || !barrier.compact {
+		t.Fatalf("collect compact barrier: n=%d, barrier=%+v, want n=1 compact", n, barrier)
+	}
+	batch[0] = writeRequest{mutations: large}
+	n, barrier = w.collect(requests, &batch)
+	if n != 1 || barrier.compact {
+		t.Fatalf("collect empty with large head: n=%d, barrier=%+v, want n=1", n, barrier)
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		w.collect(requests, &batch)
+	}); allocs != 0 {
+		t.Fatalf("collect large head allocated %.0f times, want 0", allocs)
+	}
+}
+
+func Test_Store_CloseReleasesBatchBuffer(t *testing.T) {
+	s := openTestStore(t, t.TempDir())
+	if err := s.Put([]byte("k"), bytes.Repeat([]byte("v"), 512)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.ValueOf(s.writer.batch).IsZero() {
+		t.Fatal("writer batch was not cleared on close")
+	}
 }
