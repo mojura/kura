@@ -17,10 +17,10 @@ At the read gate, Kura used 337,305,536 B ordered and 2,968,629,184 B shuffled b
 
 ## Phase gates
 
-| Phase | Status after KURA-AUDIT-01 |
+| Phase | Status after KURA-R03a |
 |---|---|
 | R0 · Baseline | Diagnostic-only. Baseline and hotspot measurements recorded. |
-| R · Read | The legacy comparison missed all four thresholds. The approved read work resumes with R03a point-allocation attribution. A new paired measurement is required for acceptance. |
+| R · Read | The legacy comparison missed all four thresholds. R03a confirmed the point allocation bottleneck and left the production cache unchanged. R03b follows. A new paired measurement is required for acceptance. |
 | W · Durable writes | Write optimization remains gated on read acceptance. The measured sequential ratio is 77.2% and the shuffled advantage is 1.99×. |
 
 Point medians need to fall 12.2% and 40.4% to reach the fresh paired ceilings of 1.719 and 3.698 µs. Individual paired p99 ratios ranged from 1.11× to 2.26×. The scans need 2.73× and 2.52× their current throughput, or about 94,362 and 9,133 scans/s. Ordered writes need 16.6% more throughput to reach the write phase's 90% ratio, about 255,317 writes/s. [KURA-R-GATE measurements](kura-r-gate.md)
@@ -43,4 +43,8 @@ Reading a small external record directly into an owned allocation reduced isolat
 
 ## KURA-AUDIT-01 findings
 
-R04's ordered miss trace accounts for 2,793 B/Get in index page allocations alone. R03a will test the remaining allocation budget against the original harness. A four-group check verified within-group reuse of edited pages and repeated descriptor allocation on missing-key deletes. Current recovery has an index page count, a physical value-log bound and a plain-text manifest. Versioned checksums, root-specific committed extents and safe retirement across close/reopen are prerequisites for production mapping. The audit adds no production performance measurement. [Audit and test gaps](kura-audit-01.md)
+R04's ordered miss trace accounts for 2,793 B/Get in index page allocations alone. A four-group check verified within-group reuse of edited pages and repeated descriptor allocation on missing-key deletes. Current recovery has an index page count, a physical value-log bound and a plain-text manifest. Versioned checksums, root-specific committed extents and safe retirement across close/reopen are prerequisites for production mapping. The audit adds no production performance measurement. [Audit and test gaps](kura-audit-01.md)
+
+## KURA-R03a point allocation
+
+The Get-filtered allocation profile attributed 87.6% of warm ordered allocation bytes to 4 KiB index pages. The stock trace missed 44,688 times on leaf pages. A 16,384-page sizing control cut the original post-population trace from 3,609.05 to 1,419.09 B/Get and the immediate replay after reopen from 3,188.25 to 398.02 B/Get. The larger cache held 49.11 MiB more live heap on the ordered repeat, and no cached page belonged to the new root immediately after population in either arm. The production cache and paired gate measurements stand. [KURA-R03a report](kura-r03a.md)

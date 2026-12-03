@@ -57,3 +57,7 @@ next: obtain the maintainer decision. On an explicit read-gate exception, branch
 ## KURA-AUDIT-01 evidence
 
 The audit inspected `c657bf1e80e92818e10d5662a42ca72770652006`. The report was introduced at `190399e5f552d28691d4ef7b77efa2a54dd31b36`. The warmed legacy trace accounts for 2,793 B/Get in page-body allocations. The four-group probe distinguishes page reuse on changed paths from repeated decoding on absent-key deletes. The audit identified the versioned checksum, committed extent and generation-retirement requirements for mapped reads. Both the original paired metrics and the failed legacy read gate remain the comparator for future measurements. [Audit, validation and open test gaps](kura-audit-01.md) · [Legacy gate observations](kura-r-gate-million.txt)
+
+## KURA-R03a evidence
+
+The ordered trace touched 17,025 distinct index pages. The warmed stock profile charged 2,793.00 B/Get to pages, 92.71 B/Get to cache metadata and 302.46 B/Get to owned results. The sizing control reached 398.02 B/Get after the trace repeated, with 49.11 MiB more live heap. It used 1,419.09 B/Get immediately after population. Both caches started with zero current-root pages. At one new 4 KiB allocation per miss, first touches and owned values give a 1,366.52 B/Get floor on this trace. The stock cache remains in production. [Allocation profiles, cache counters and guardrails](kura-r03a.md)
