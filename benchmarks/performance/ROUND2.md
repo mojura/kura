@@ -1,6 +1,6 @@
 # Round 2 performance scoreboard
 
-The pinned Round 2 start and current accepted production source both resolve to `20b92544c7fb3f51eef30e58f5af299ffbf2ba46`. The latest paired comparison measured the R04 tip, `27f1348c7fdf1e74a4102116a4b27897dd16df47`, on December 2, 2026 on Apple M3, macOS 26.5.2/APFS, Go 1.27.2 darwin/arm64, and bbolt v1.5.0. Both Round 2 series use medians [minimum–maximum] across three fresh processes. Ratios divide the latest Kura median by its paired bbolt median. The PoC figures are historical measurements from separate run conditions. [KURA-R00 report](kura-r00.md) · [KURA-R-GATE report](kura-r-gate.md) · [Historical roadmap evidence](../../TODO.md)
+The pinned Round 2 start and current accepted production source both resolve to `20b92544c7fb3f51eef30e58f5af299ffbf2ba46`. The latest paired comparison measured the R04 tip, `27f1348c7fdf1e74a4102116a4b27897dd16df47`, on December 2, 2026 on Apple M3, macOS 26.5.2/APFS, Go 1.27.2 darwin/arm64, and bbolt v1.5.0. Both Round 2 series use medians [minimum–maximum] across three fresh processes. Ratios divide the latest Kura median by its paired bbolt median. The PoC figures are historical measurements from separate run conditions. [KURA-R00 report](kura-r00.md) · [KURA-R-GATE report](kura-r-gate.md)
 
 | Metric | PoC Kura | PoC bbolt | R00 Kura | R00 paired bbolt | Read gate Kura | Read gate paired bbolt | Read gate Kura / bbolt |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -17,11 +17,11 @@ At the read gate, Kura used 337,305,536 B ordered and 2,968,629,184 B shuffled b
 
 ## Phase gates
 
-| Phase | Status after KURA-R-GATE |
+| Phase | Status after KURA-AUDIT-01 |
 |---|---|
 | R0 · Baseline | Diagnostic-only. Baseline and hotspot measurements recorded. |
-| R · Read | The fresh comparison missed all four thresholds. The gate is blocked. |
-| W · Durable writes | Write work awaits read-gate acceptance or an explicit maintainer exception. The fresh sequential ratio is 77.2% and the shuffled advantage is 1.99×. |
+| R · Read | The legacy comparison missed all four thresholds. The approved read work resumes with R03a point-allocation attribution. A new paired measurement is required for acceptance. |
+| W · Durable writes | Write optimization remains gated on read acceptance. The measured sequential ratio is 77.2% and the shuffled advantage is 1.99×. |
 
 Point medians need to fall 12.2% and 40.4% to reach the fresh paired ceilings of 1.719 and 3.698 µs. Individual paired p99 ratios ranged from 1.11× to 2.26×. The scans need 2.73× and 2.52× their current throughput, or about 94,362 and 9,133 scans/s. Ordered writes need 16.6% more throughput to reach the write phase's 90% ratio, about 255,317 writes/s. [KURA-R-GATE measurements](kura-r-gate.md)
 
@@ -40,3 +40,7 @@ Exact-adjacency same-leaf pairing increased complete ordered Scan100 and Scan100
 ## KURA-R04 diagnostic checkpoint
 
 Reading a small external record directly into an owned allocation reduced isolated 526 B record latency from 452.4 to 422.9 ns. Complete ordered Scan100 and Scan1000 throughput fell 9.3% and 6.6%, and values near allocation boundaries retained more bytes. The instrumented point workload observed one 4 KiB index read for each leaf cache miss. Ordered external point p50 was 1.333 µs with an index hit and 2.125 µs with a miss in that probe. [KURA-R04 report](kura-r04.md)
+
+## KURA-AUDIT-01 findings
+
+R04's ordered miss trace accounts for 2,793 B/Get in index page allocations alone. R03a will test the remaining allocation budget against the original harness. A four-group check verified within-group reuse of edited pages and repeated descriptor allocation on missing-key deletes. Current recovery has an index page count, a physical value-log bound and a plain-text manifest. Versioned checksums, root-specific committed extents and safe retirement across close/reopen are prerequisites for production mapping. The audit adds no production performance measurement. [Audit and test gaps](kura-audit-01.md)
