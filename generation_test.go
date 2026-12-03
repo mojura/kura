@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -212,4 +213,401 @@ func Test_Generation_MappedAndTailCacheRead(t *testing.T) {
 	if loads.Load() != 1 {
 		t.Fatalf("repeated tail reads invoked loader %d times, want 1", loads.Load())
 	}
+}
+
+func Test_Store_ParallelSyncBarrierConcurrency(t *testing.T) {
+	var (
+		dir     = t.TempDir()
+		s       = openTestStore(t, dir)
+		seedKey = []byte("seed")
+		seedVal = bytes.Repeat([]byte{'s'}, 512)
+		nextKey = []byte("concurrent")
+		nextVal = bytes.Repeat([]byte{'c'}, 512)
+	)
+
+	if err := s.Put(seedKey, seedVal); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		g             = s.live.Load().generation
+		beforeMeta    = readGenerationSuperblocks(t, g.dir)
+		valuesEntered = make(chan struct{})
+		indexEntered  = make(chan struct{})
+	)
+
+	g.syncValues = func() error {
+		close(valuesEntered)
+		select {
+		case <-indexEntered:
+		case <-time.After(5 * time.Second):
+			return errors.New("values.Sync did not overlap concurrently with index.StageCommit")
+		}
+
+		// Neither side may publish the superblock while the data barrier is active.
+		if got := readGenerationSuperblocks(t, g.dir); !bytes.Equal(got, beforeMeta) {
+			return errors.New("superblock modified before data durability barrier completed")
+		}
+
+		return g.values.Sync()
+	}
+
+	g.stageIndex = func(root uint64, pages []byte) (disk.PendingCommit, error) {
+		close(indexEntered)
+		select {
+		case <-valuesEntered:
+		case <-time.After(5 * time.Second):
+			return disk.PendingCommit{}, errors.New("index.StageCommit did not overlap concurrently with values.Sync")
+		}
+
+		return g.index.StageCommit(root, pages)
+	}
+
+	if err := s.Put(nextKey, nextVal); err != nil {
+		t.Fatal(err)
+	}
+
+	g.syncValues = nil
+	g.stageIndex = nil
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := reopened.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	assertStoreContents(t, reopened, map[string][]byte{
+		string(seedKey): seedVal,
+		string(nextKey): nextVal,
+	})
+}
+
+func Test_Store_ValuesSyncFailureDoesNotPublishSuperblock(t *testing.T) {
+	var modes = []string{"Reopen", "Retry"}
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
+			var (
+				dir          = t.TempDir()
+				s            = openTestStore(t, dir)
+				errValueSync = errors.New("injected value log sync error")
+				inlineVal    = []byte("inline-initial")
+				extVal       = bytes.Repeat([]byte{0x11}, 512)
+				updatedVal   = bytes.Repeat([]byte{0x22}, 512)
+				retryVal     = bytes.Repeat([]byte{0x33}, 512)
+			)
+
+			// Seed two commits so both superblock slots hold prior valid metadata.
+			if err := s.Put([]byte("k1"), inlineVal); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Put([]byte("k2"), extVal); err != nil {
+				t.Fatal(err)
+			}
+
+			var (
+				before          = s.live.Load()
+				g               = before.generation
+				wantSuperblocks = readGenerationSuperblocks(t, g.dir)
+				wantMeta        = g.index.Metadata()
+				wantNextOffset  = g.index.NextOffset()
+			)
+
+			g.syncValues = func() error {
+				return errValueSync
+			}
+
+			var writeErr = s.write([]tree.Mutation{
+				{Key: []byte("k2"), Value: updatedVal},
+				{Key: []byte("new-ext"), Value: updatedVal},
+				{Key: []byte("new-inline"), Value: []byte("should-not-commit")},
+			})
+			if !errors.Is(writeErr, errValueSync) {
+				t.Fatalf("write error = %v, want %v", writeErr, errValueSync)
+			}
+			if s.live.Load() != before {
+				t.Fatal("failed commit updated live snapshot")
+			}
+			if got := readGenerationSuperblocks(t, g.dir); !bytes.Equal(got, wantSuperblocks) {
+				t.Fatal("values.Sync failure still updated superblocks on disk")
+			}
+			if g.index.Metadata() != wantMeta || g.index.NextOffset() != wantNextOffset || g.index.WriteError() != nil {
+				t.Fatalf("unexpected index state: meta=%+v, next=%d, err=%v",
+					g.index.Metadata(), g.index.NextOffset(), g.index.WriteError())
+			}
+
+			var model = map[string][]byte{
+				"k1": inlineVal,
+				"k2": extVal,
+			}
+
+			assertStoreContents(t, s, model)
+
+			switch mode {
+			case "Retry":
+				g.syncValues = nil
+				if err := s.Put([]byte("retry"), retryVal); err != nil {
+					t.Fatal(err)
+				}
+				model["retry"] = retryVal
+				assertStoreContents(t, s, model)
+			}
+
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			reopened, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if closeErr := reopened.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			})
+
+			assertStoreContents(t, reopened, model)
+			var afterReopenVal = bytes.Repeat([]byte{0x44}, 512)
+			if err = reopened.Put([]byte("after-reopen"), afterReopenVal); err != nil {
+				t.Fatal(err)
+			}
+			model["after-reopen"] = afterReopenVal
+			assertStoreContents(t, reopened, model)
+		})
+	}
+}
+
+func Test_Store_IndexDataSyncFailureDoesNotPublishSuperblock(t *testing.T) {
+	var tests = []struct {
+		name           string
+		failValuesSync bool
+	}{
+		{name: "index data sync only", failValuesSync: false},
+		{name: "both values and index data sync", failValuesSync: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				dir          = t.TempDir()
+				s            = openTestStore(t, dir)
+				errIndexSync = errors.New("injected index data sync error")
+				errValueSync = errors.New("injected values sync error")
+				inlineVal    = []byte("inline-initial")
+				extVal       = bytes.Repeat([]byte{0x51}, 512)
+				updatedVal   = bytes.Repeat([]byte{0x52}, 512)
+			)
+
+			if err := s.Put([]byte("k1"), inlineVal); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Put([]byte("k2"), extVal); err != nil {
+				t.Fatal(err)
+			}
+
+			var (
+				before          = s.live.Load()
+				g               = before.generation
+				wantSuperblocks = readGenerationSuperblocks(t, g.dir)
+				wantMeta        = g.index.Metadata()
+				wantNextOffset  = g.index.NextOffset()
+			)
+
+			if tt.failValuesSync {
+				g.syncValues = func() error {
+					return errValueSync
+				}
+			}
+
+			g.stageIndex = func(root uint64, pages []byte) (disk.PendingCommit, error) {
+				if len(pages) != 0 {
+					if writeErr := g.index.WritePages(g.index.NextOffset(), pages); writeErr != nil {
+						g.index.BlockWrites(writeErr)
+						return disk.PendingCommit{}, writeErr
+					}
+				}
+				g.index.BlockWrites(errIndexSync)
+				return disk.PendingCommit{}, errIndexSync
+			}
+
+			var writeErr = s.write([]tree.Mutation{
+				{Key: []byte("k2"), Value: updatedVal},
+				{Key: []byte("new-ext"), Value: updatedVal},
+			})
+			if !errors.Is(writeErr, errIndexSync) {
+				t.Fatalf("write error = %v, want %v", writeErr, errIndexSync)
+			}
+			if tt.failValuesSync && !errors.Is(writeErr, errValueSync) {
+				t.Fatalf("dual-failure write error = %v, want %v as well", writeErr, errValueSync)
+			}
+			if s.live.Load() != before {
+				t.Fatal("failed index data sync updated live snapshot")
+			}
+			if got := readGenerationSuperblocks(t, g.dir); !bytes.Equal(got, wantSuperblocks) {
+				t.Fatal("index data sync failure modified superblocks on disk")
+			}
+			if g.index.Metadata() != wantMeta || g.index.NextOffset() != wantNextOffset {
+				t.Fatalf("unexpected index metadata state: meta=%+v, next=%d",
+					g.index.Metadata(), g.index.NextOffset())
+			}
+
+			var model = map[string][]byte{
+				"k1": inlineVal,
+				"k2": extVal,
+			}
+
+			assertStoreContents(t, s, model)
+
+			// Subsequent writes and compaction fail closed until reopen.
+			if err := s.Put([]byte("blocked"), []byte("v")); !errors.Is(err, errIndexSync) {
+				t.Fatalf("Put after index data sync error = %v, want %v", err, errIndexSync)
+			}
+			if err := s.Compact(); !errors.Is(err, errIndexSync) {
+				t.Fatalf("Compact after index data sync error = %v, want %v", err, errIndexSync)
+			}
+
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			reopened, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if closeErr := reopened.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			})
+
+			assertStoreContents(t, reopened, model)
+			if err = reopened.Put([]byte("after-reopen"), updatedVal); err != nil {
+				t.Fatal(err)
+			}
+			model["after-reopen"] = updatedVal
+			assertStoreContents(t, reopened, model)
+		})
+	}
+}
+
+func Test_Store_InlineOnlyCommitsSkipValuesSync(t *testing.T) {
+	var (
+		dir       = t.TempDir()
+		s         = openTestStore(t, dir)
+		g         = s.live.Load().generation
+		syncCalls atomic.Int64
+	)
+
+	g.syncValues = func() error {
+		syncCalls.Add(1)
+		return g.values.Sync()
+	}
+
+	// No-op delete of absent key.
+	if err := s.Delete([]byte("missing")); err != nil {
+		t.Fatal(err)
+	}
+	if syncCalls.Load() != 0 {
+		t.Fatalf("no-op commit called values.Sync %d times, want 0", syncCalls.Load())
+	}
+
+	// Inline writes up to InlineLimit.
+	var maxInline = bytes.Repeat([]byte{'i'}, valuelog.InlineLimit)
+	if err := s.write([]tree.Mutation{
+		{Key: []byte("empty"), Value: nil},
+		{Key: []byte("small"), Value: []byte("v1")},
+		{Key: []byte("max-inline"), Value: maxInline},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if syncCalls.Load() != 0 || g.values.Size() != 0 {
+		t.Fatalf("inline Put called values.Sync %d times (log size %d), want 0", syncCalls.Load(), g.values.Size())
+	}
+
+	// Inline update and delete all keys down to root=0.
+	if err := s.Put([]byte("small"), []byte("v2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.write([]tree.Mutation{
+		{Key: []byte("empty"), Remove: true},
+		{Key: []byte("small"), Remove: true},
+		{Key: []byte("max-inline"), Remove: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if syncCalls.Load() != 0 || s.live.Load().root != 0 || g.values.Size() != 0 {
+		t.Fatalf("inline Delete-all state: syncCalls=%d, root=%d, logSize=%d",
+			syncCalls.Load(), s.live.Load().root, g.values.Size())
+	}
+
+	// Re-insert inline entries, verify recovery, then verify external Put still syncs values.
+	if err := s.Put([]byte("kept"), maxInline); err != nil {
+		t.Fatal(err)
+	}
+	if syncCalls.Load() != 0 {
+		t.Fatalf("inline re-insert called values.Sync %d times, want 0", syncCalls.Load())
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := reopened.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	var model = map[string][]byte{"kept": maxInline}
+	assertStoreContents(t, reopened, model)
+
+	var reopenedGen = reopened.live.Load().generation
+	reopenedGen.syncValues = func() error {
+		syncCalls.Add(1)
+		return reopenedGen.values.Sync()
+	}
+
+	var externalVal = bytes.Repeat([]byte{'e'}, valuelog.InlineLimit+1)
+	if err = reopened.Put([]byte("ext"), externalVal); err != nil {
+		t.Fatal(err)
+	}
+	if syncCalls.Load() != 1 {
+		t.Fatalf("external Put called values.Sync %d times, want 1", syncCalls.Load())
+	}
+	model["ext"] = externalVal
+	assertStoreContents(t, reopened, model)
+}
+
+func readGenerationSuperblocks(t *testing.T, genDir string) (data []byte) {
+	t.Helper()
+	var (
+		f   *os.File
+		err error
+	)
+
+	if f, err = os.Open(filepath.Join(genDir, indexFile)); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	}()
+
+	data = make([]byte, disk.DataStart)
+	if _, err = io.ReadFull(f, data); err != nil {
+		t.Fatal(err)
+	}
+
+	return data
 }

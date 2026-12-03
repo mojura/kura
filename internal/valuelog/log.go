@@ -57,6 +57,7 @@ type Log struct {
 	mapDisabled bool
 	closed      bool
 	mapFn       func(offset int64, length int) ([]byte, error)
+	syncFn      func() error
 }
 
 func (v *Log) loadSize(known uint64) (err error) {
@@ -268,11 +269,19 @@ func (v *Log) readRecord(key []byte, ref Ref, payloadSize int, scratch []byte, v
 
 // Sync makes appended records durable before the index publishes references.
 func (v *Log) Sync() (err error) {
-	if err = v.file.Sync(); err != nil {
+	if err = v.sync(); err != nil {
 		return fmt.Errorf("sync value log: %w", err)
 	}
 
 	return nil
+}
+
+func (v *Log) sync() (err error) {
+	if v.syncFn != nil {
+		return v.syncFn()
+	}
+
+	return v.file.Sync()
 }
 
 // Close releases the log after its last reader finishes.

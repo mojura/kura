@@ -787,3 +787,19 @@ func assertLogRead(t *testing.T, v *Log, key []byte, ref Ref, want []byte) {
 		}
 	}
 }
+
+func Test_Log_SyncError(t *testing.T) {
+	var (
+		v       = openTestLog(t)
+		errSync = errors.New("injected value log sync failure")
+	)
+
+	v.syncFn = func() error {
+		return errSync
+	}
+
+	var err = v.Sync()
+	if !errors.Is(err, errSync) || !strings.Contains(err.Error(), "sync value log") {
+		t.Fatalf("Sync error = %v, want wrapped %v", err, errSync)
+	}
+}
