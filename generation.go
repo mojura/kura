@@ -19,7 +19,7 @@ const (
 	currentFile      = "CURRENT"
 	indexFile        = "index"
 	valueFile        = "values.log"
-	cachePages       = 4096
+	cachePages       = 1024
 )
 
 func newGeneration(dir string, create bool) (g *generation, err error) {
@@ -32,8 +32,8 @@ func newGeneration(dir string, create bool) (g *generation, err error) {
 		return nil, errors.Join(err, g.index.Close())
 	}
 
-	var pages = cache.NewCache(g.index.Read, cachePages)
-	g.read = pages.Read
+	g.pages = cache.NewCache(g.index.Read, cachePages)
+	g.read = g.readPage
 	g.refs.Store(1)
 	return g, nil
 }
@@ -44,6 +44,7 @@ type generation struct {
 	dir    string
 	index  *disk.File
 	values *valuelog.Log
+	pages  *cache.Cache
 	read   tree.Reader
 	refs   atomic.Int64
 }
@@ -68,6 +69,14 @@ func (g *generation) release() (err error) {
 
 func (g *generation) discard() (err error) {
 	return errors.Join(g.release(), removeGeneration(g.dir))
+}
+
+func (g *generation) readPage(offset uint64) (p *disk.Page, err error) {
+	if p, ok := g.index.ReadMapped(offset); ok {
+		return p, nil
+	}
+
+	return g.pages.Read(offset)
 }
 
 func (g *generation) readValue(entry tree.Entry, verifyChecksum bool) (value []byte, err error) {

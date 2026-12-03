@@ -2,10 +2,14 @@ package disk
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -200,4 +204,288 @@ func Test_File_rejectsInvalidOffsets(t *testing.T) {
 	if err := d.Commit(DataStart+PageSize, p[:]); !errors.Is(err, ErrInvalidCommit) {
 		t.Errorf("commit out-of-bounds root error = %v, want %v", err, ErrInvalidCommit)
 	}
+}
+
+func Test_File_SegmentedMmapBoundaries(t *testing.T) {
+	var (
+		path   = filepath.Join(t.TempDir(), "index")
+		d      = openTestDisk(t, path, true)
+		closed bool
+	)
+
+	t.Cleanup(func() {
+		if !closed {
+			closeTestDisk(t, d)
+		}
+	})
+
+	if segmentCount(d) != 0 {
+		t.Fatalf("initial mapped segments = %d, want 0", segmentCount(d))
+	}
+
+	// Grow to 1 page short of segment 0 boundary (4 MiB - 4 KiB).
+	commitPagesTo(t, d, segmentSize-PageSize)
+	if segmentCount(d) != 0 {
+		t.Fatalf("mapped segments before 4 MiB = %d, want 0", segmentCount(d))
+	}
+	assertDiskPage(t, d, DataStart, false)
+	assertDiskPage(t, d, segmentSize-2*PageSize, false)
+
+	// Commit the page at pageID 1023 (4 MiB - 4 KiB), completing segment 0.
+	commitPagesTo(t, d, segmentSize)
+	if segmentCount(d) != 1 {
+		t.Fatalf("mapped segments at 4 MiB = %d, want 1", segmentCount(d))
+	}
+
+	// Superblock pages must never be exposed through ReadMapped or Read.
+	for _, sbOffset := range []uint64{0, PageSize} {
+		if _, ok := d.ReadMapped(sbOffset); ok {
+			t.Fatalf("ReadMapped(%d) exposed superblock page", sbOffset)
+		}
+		if _, err := d.Read(sbOffset); !errors.Is(err, errInvalidPageOffset) {
+			t.Fatalf("Read(%d) error = %v, want %v", sbOffset, err, errInvalidPageOffset)
+		}
+	}
+
+	assertDiskPage(t, d, DataStart, true)
+	assertDiskPage(t, d, segmentSize-PageSize, true)
+
+	// Write pageID 1024 at 4 MiB (start of segment 1): unmapped tail.
+	commitPagesTo(t, d, segmentSize+PageSize)
+	if segmentCount(d) != 1 {
+		t.Fatalf("mapped segments with segment 1 tail = %d, want 1", segmentCount(d))
+	}
+	assertDiskPage(t, d, segmentSize, false)
+
+	// Grow across segment 1 and leave a 3-page unmapped tail in segment 2.
+	commitPagesTo(t, d, 2*segmentSize+3*PageSize)
+	if segmentCount(d) != 2 {
+		t.Fatalf("mapped segments after 2*segmentSize = %d, want 2", segmentCount(d))
+	}
+
+	var checkOffsets = []struct {
+		name   string
+		offset uint64
+		mapped bool
+	}{
+		{name: "segment 0 first data page", offset: DataStart, mapped: true},
+		{name: "segment 0 last page (page 1023)", offset: segmentSize - PageSize, mapped: true},
+		{name: "segment 1 first page (page 1024)", offset: segmentSize, mapped: true},
+		{name: "segment 1 last page (page 2047)", offset: 2*segmentSize - PageSize, mapped: true},
+		{name: "unmapped tail first page (page 2048)", offset: 2 * segmentSize, mapped: false},
+		{name: "unmapped tail last page", offset: 2*segmentSize + 2*PageSize, mapped: false},
+	}
+
+	for _, tt := range checkOffsets {
+		t.Run("open/"+tt.name, func(t *testing.T) {
+			assertDiskPage(t, d, tt.offset, tt.mapped)
+		})
+	}
+
+	closed = true
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if segmentCount(d) != 0 {
+		t.Fatal("segments remained mapped after Close")
+	}
+	if _, ok := d.ReadMapped(DataStart); ok {
+		t.Fatal("ReadMapped succeeded after Close")
+	}
+	if _, err := d.Read(DataStart); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("Read after Close returned %v, want os.ErrClosed", err)
+	}
+
+	// Reopen and verify segment mappings and tail recovery.
+	reopened := openTestDisk(t, path, false)
+	defer closeTestDisk(t, reopened)
+	if segmentCount(reopened) != 2 {
+		t.Fatalf("reopened mapped segments = %d, want 2", segmentCount(reopened))
+	}
+
+	for _, tt := range checkOffsets {
+		t.Run("reopened/"+tt.name, func(t *testing.T) {
+			assertDiskPage(t, reopened, tt.offset, tt.mapped)
+		})
+	}
+
+	// Grow reopened file across segment 2 and verify newly mapped pages.
+	commitPagesTo(t, reopened, 3*segmentSize)
+	if segmentCount(reopened) != 3 {
+		t.Fatalf("reopened grown mapped segments = %d, want 3", segmentCount(reopened))
+	}
+	assertDiskPage(t, reopened, 2*segmentSize, true)
+	assertDiskPage(t, reopened, 3*segmentSize-PageSize, true)
+}
+
+func Test_File_CommitBuiltMultiSegment(t *testing.T) {
+	var (
+		path = filepath.Join(t.TempDir(), "index")
+		d    = openTestDisk(t, path, true)
+		end  = uint64(2*segmentSize + 5*PageSize)
+	)
+
+	var pages = makePatternPages(DataStart, int((end-DataStart)/PageSize))
+	if err := d.WritePages(DataStart, pages); err != nil {
+		closeTestDisk(t, d)
+		t.Fatal(err)
+	}
+	if err := d.CommitBuilt(end-PageSize, end); err != nil {
+		closeTestDisk(t, d)
+		t.Fatal(err)
+	}
+	if segmentCount(d) != 2 {
+		closeTestDisk(t, d)
+		t.Fatalf("mapped segments after CommitBuilt = %d, want 2", segmentCount(d))
+	}
+
+	assertDiskPage(t, d, DataStart, true)
+	assertDiskPage(t, d, segmentSize-PageSize, true)
+	assertDiskPage(t, d, segmentSize, true)
+	assertDiskPage(t, d, 2*segmentSize-PageSize, true)
+	assertDiskPage(t, d, 2*segmentSize, false)
+	assertDiskPage(t, d, end-PageSize, false)
+	closeTestDisk(t, d)
+
+	reopened := openTestDisk(t, path, false)
+	defer closeTestDisk(t, reopened)
+	if segmentCount(reopened) != 2 {
+		t.Fatalf("reopened mapped segments after CommitBuilt = %d, want 2", segmentCount(reopened))
+	}
+	assertDiskPage(t, reopened, segmentSize, true)
+	assertDiskPage(t, reopened, end-PageSize, false)
+}
+
+func Test_File_RecoverPartialTailMmap(t *testing.T) {
+	var (
+		path = filepath.Join(t.TempDir(), "index")
+		d    = openTestDisk(t, path, true)
+	)
+
+	commitPagesTo(t, d, segmentSize+PageSize)
+	if _, err := d.file.WriteAt([]byte{7, 8, 9}, segmentSize+PageSize); err != nil {
+		closeTestDisk(t, d)
+		t.Fatal(err)
+	}
+	closeTestDisk(t, d)
+
+	reopened := openTestDisk(t, path, false)
+	defer closeTestDisk(t, reopened)
+	if segmentCount(reopened) != 1 {
+		t.Fatalf("reopened mapped segments with partial tail = %d, want 1", segmentCount(reopened))
+	}
+	if reopened.NextOffset() != segmentSize+2*PageSize {
+		t.Fatalf("NextOffset = %d, want %d", reopened.NextOffset(), segmentSize+2*PageSize)
+	}
+
+	assertDiskPage(t, reopened, DataStart, true)
+	assertDiskPage(t, reopened, segmentSize-PageSize, true)
+	assertDiskPage(t, reopened, segmentSize, false)
+
+	// Grow from recovered nextOffset across segment 1 and verify both segments.
+	commitPagesTo(t, reopened, 2*segmentSize)
+	if segmentCount(reopened) != 2 {
+		t.Fatalf("mapped segments after recovery growth = %d, want 2", segmentCount(reopened))
+	}
+	assertDiskPage(t, reopened, segmentSize+2*PageSize, true)
+	assertDiskPage(t, reopened, 2*segmentSize-PageSize, true)
+}
+
+func Test_File_MmapFailureFallback(t *testing.T) {
+	t.Run("fail at segment 0", func(t *testing.T) {
+		var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+		defer closeTestDisk(t, d)
+		d.mapFn = func(offset int64, length int) ([]byte, error) {
+			return nil, syscall.ENOMEM
+		}
+
+		commitPagesTo(t, d, segmentSize+2*PageSize)
+		if segmentCount(d) != 0 || !d.mapDisabled {
+			t.Fatalf("segments=%d, mapDisabled=%t, want 0 and true", segmentCount(d), d.mapDisabled)
+		}
+		if d.nextMapSize.Load() != math.MaxUint64 {
+			t.Fatalf("nextMapSize=%d, want MaxUint64", d.nextMapSize.Load())
+		}
+
+		assertDiskPage(t, d, DataStart, false)
+		assertDiskPage(t, d, segmentSize, false)
+	})
+
+	t.Run("fail at segment 1 preserves segment 0", func(t *testing.T) {
+		var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+		defer closeTestDisk(t, d)
+		d.mapFn = func(offset int64, length int) ([]byte, error) {
+			if offset > 0 {
+				return nil, syscall.ENOMEM
+			}
+
+			return mapFileSegment(d.file, offset, length)
+		}
+
+		commitPagesTo(t, d, segmentSize)
+		if segmentCount(d) != 1 || d.mapDisabled {
+			t.Fatalf("segments=%d, mapDisabled=%t, want 1 and false", segmentCount(d), d.mapDisabled)
+		}
+
+		commitPagesTo(t, d, 2*segmentSize+PageSize)
+		if segmentCount(d) != 1 || !d.mapDisabled {
+			t.Fatalf("segments=%d, mapDisabled=%t, want 1 and true", segmentCount(d), d.mapDisabled)
+		}
+
+		assertDiskPage(t, d, DataStart, true)
+		assertDiskPage(t, d, segmentSize-PageSize, true)
+		assertDiskPage(t, d, segmentSize, false)
+		assertDiskPage(t, d, 2*segmentSize, false)
+	})
+}
+
+func Test_File_ConcurrentReadersMultiSegmentGrowth(t *testing.T) {
+	var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+	defer closeTestDisk(t, d)
+
+	// Seed pages across segment 0 boundary before starting concurrent readers.
+	commitPagesTo(t, d, segmentSize-2*PageSize)
+	var offsets = []uint64{DataStart, DataStart + PageSize, segmentSize - 3*PageSize}
+	var (
+		stop = make(chan struct{})
+		wg   sync.WaitGroup
+	)
+
+	for r := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+					var offset = offsets[(i+id)%len(offsets)]
+					p, err := d.Read(offset)
+					if err != nil {
+						t.Errorf("reader %d offset %d error = %v", id, offset, err)
+						return
+					}
+					if got := binary.LittleEndian.Uint64(p[:8]); got != offset {
+						t.Errorf("reader %d offset %d header = %d", id, offset, got)
+						return
+					}
+				}
+			}
+		}(r)
+	}
+
+	for target := uint64(segmentSize); target <= 3*segmentSize+64*PageSize; target += 64 * PageSize {
+		commitPagesTo(t, d, target)
+	}
+
+	close(stop)
+	wg.Wait()
+	if segmentCount(d) != 3 {
+		t.Fatalf("mapped segment count = %d, want 3", segmentCount(d))
+	}
+	assertDiskPage(t, d, segmentSize-PageSize, true)
+	assertDiskPage(t, d, 2*segmentSize, true)
+	assertDiskPage(t, d, 3*segmentSize-PageSize, true)
+	assertDiskPage(t, d, 3*segmentSize, false)
 }
