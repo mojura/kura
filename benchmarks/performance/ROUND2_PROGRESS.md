@@ -35,3 +35,21 @@ worktree: clean at the verified PR head before this checkpoint, with production 
 scratch: /private/tmp/kura-r04.vDgOzT
 next: branch KURA-R-GATE from the final verified PR #24 tip and run the fresh paired read gate
 ```
+
+```yaml
+task: KURA-R-GATE
+outcome: blocked
+agent_id: /root/kura_r_gate
+model_and_effort: gpt-6.2-sol / low
+parent_sha: 27f1348c7fdf1e74a4102116a4b27897dd16df47
+head_sha: 1719f16860ac1b1862c47adaf911a76abc09f323
+branch: perf/kura-r-gate
+pr: https://github.com/mojura/kura/pull/25 (open, verified base perf/kura-r04-read-materialization)
+results: fresh paired Kura median ratios vs bbolt were 1.424x and 2.099x for point p50 and p99, 29.3% and 31.7% for scans, 77.2% for ordered writes and 1.99x for shuffled writes
+validation: Darwin full, race, vet, tagged, focused correctness and formatting passed. Linux amd64 and arm64 test compilation passed. Native Linux execution was unavailable. GitHub reported no check runs and the target had no active required-check rules.
+report: benchmarks/performance/kura-r-gate.md
+pending_approval: explicit read-gate exception to start KURA-W00 or a production design direction for mapping coverage of ordinary committed generations. R01 production mmap remains deferred.
+worktree: clean at the verified PR head before this checkpoint, with production source at the verified parent
+scratch: /private/tmp/kura-r-gate.J5M6hm
+next: obtain the maintainer decision. On an explicit read-gate exception, branch KURA-W00 from the final verified gate tip. Otherwise retain the read thresholds and evaluate the approved production design scope.
+```
