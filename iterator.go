@@ -7,8 +7,8 @@ import (
 	"github.com/mojura/kura/internal/tree"
 )
 
-func newIterator(s *snapshot, start, end []byte) (it *Iterator, err error) {
-	it = &Iterator{generation: s.generation, end: bytes.Clone(end)}
+func newIterator(s *snapshot, start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
+	it = &Iterator{generation: s.generation, end: bytes.Clone(end), verifyChecksum: verifyChecksum}
 	if end != nil && bytes.Compare(start, end) >= 0 {
 		return it, it.Close()
 	}
@@ -23,12 +23,13 @@ func newIterator(s *snapshot, start, end []byte) (it *Iterator, err error) {
 // Iterator scans an immutable root in ascending byte order. It releases its
 // snapshot on exhaustion, on an error, or when closed. Use it in one goroutine.
 type Iterator struct {
-	generation *generation
-	cursor     tree.Cursor
-	end        []byte
-	key        []byte
-	value      []byte
-	err        error
+	generation     *generation
+	cursor         tree.Cursor
+	end            []byte
+	key            []byte
+	value          []byte
+	err            error
+	verifyChecksum bool
 }
 
 // Next advances to the next entry. Check Err after it returns false.
@@ -46,7 +47,7 @@ func (it *Iterator) Next() (ok bool) {
 		return it.stop(nil)
 	}
 
-	if it.value, err = it.generation.readValue(entry); err != nil {
+	if it.value, err = it.generation.readValue(entry, it.verifyChecksum); err != nil {
 		return it.stop(err)
 	}
 	// Allocate the exact key length to avoid append's capacity rounding.

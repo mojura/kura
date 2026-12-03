@@ -8,7 +8,7 @@ type snapshot struct {
 	root       uint64
 }
 
-func (s *snapshot) get(key []byte) (value []byte, err error) {
+func (s *snapshot) get(key []byte, verifyChecksum bool) (value []byte, err error) {
 	var (
 		entry tree.Entry
 		found bool
@@ -21,5 +21,5 @@ func (s *snapshot) get(key []byte) (value []byte, err error) {
 		return nil, ErrNotFound
 	}
 
-	return s.generation.readValue(entry)
+	return s.generation.readValue(entry, verifyChecksum)
 }

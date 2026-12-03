@@ -48,7 +48,7 @@ func Test_Batch_AppendRecords(t *testing.T) {
 	}
 
 	var err error
-	if _, err = log.Read([]byte("e"), refs[len(refs)-1]); !errors.Is(err, ErrInvalidRecord) {
+	if _, err = log.Read([]byte("e"), refs[len(refs)-1], true); !errors.Is(err, ErrInvalidRecord) {
 		t.Fatalf("read of staged record: %v", err)
 	}
 	if err = batch.Flush(); err != nil {
