@@ -168,7 +168,7 @@ func Test_Store_CloseWithPinnedIterator(t *testing.T) {
 	if !it.Next() || string(it.Key()) != "old" || !bytes.Equal(it.Value(), value) {
 		t.Fatalf("pinned iterator lost its entry: %v", it.Err())
 	}
-	if it.Next() || it.Err() != nil || g.refs.Load() != 0 {
+	if it.Next() || it.Err() != nil || g.refCount() != 0 || !g.closed.Load() {
 		t.Fatalf("iterator did not release its generation: %v", it.Err())
 	}
 }
@@ -203,7 +203,7 @@ func Test_Iterator_CloseEarly(t *testing.T) {
 	if it.Next() || it.Err() != nil || it.Key() != nil || it.Value() != nil {
 		t.Fatalf("closed iterator retained a result or returned an error: %v", it.Err())
 	}
-	if refs := generation.refs.Load(); refs != 1 {
+	if refs := generation.refCount(); refs != 1 {
 		t.Fatalf("generation has %d references after early close, want only the store reference", refs)
 	}
 	if !bytes.Equal(key, []byte{0, 0xff}) || string(value) != "first" {

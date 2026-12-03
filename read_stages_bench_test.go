@@ -76,11 +76,11 @@ func benchmarkTree(b *testing.B, d benchmarkDataset, view *snapshot, width int) 
 
 func benchmarkSnapshot(b *testing.B, s *Store) {
 	for range b.N {
-		view, err := s.pin()
+		view, err := s.pin(0)
 		if err != nil {
 			b.Fatal(err)
 		}
-		if err = view.generation.release(); err != nil {
+		if err = view.generation.release(0); err != nil {
 			b.Fatal(err)
 		}
 	}

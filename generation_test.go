@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -610,4 +612,285 @@ func readGenerationSuperblocks(t *testing.T, genDir string) (data []byte) {
 	}
 
 	return data
+}
+
+func Test_Generation_ShardedRefCountLifecycle(t *testing.T) {
+	if got := reflect.TypeOf(refShard{}).Size(); got != 128 {
+		t.Fatalf("refShard size = %d, want 128 bytes", got)
+	}
+
+	g, err := newGeneration(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if g.refCount() != 1 || g.closed.Load() {
+		t.Fatalf("initial generation state: refs=%d, closed=%t", g.refCount(), g.closed.Load())
+	}
+
+	for i := range uint32(refShardCount * 2) {
+		if !g.retain(i) {
+			t.Fatalf("retain(%d) failed before retire", i)
+		}
+	}
+
+	if got := g.refCount(); got != 1+refShardCount*2 {
+		t.Fatalf("retained refCount = %d, want %d", got, 1+refShardCount*2)
+	}
+
+	for i := range uint32(refShardCount) {
+		if err = g.release(i); err != nil {
+			t.Fatalf("release(%d) error: %v", i, err)
+		}
+	}
+
+	if g.closed.Load() || g.refCount() != 1+refShardCount {
+		t.Fatalf("mid-release state: refs=%d, closed=%t", g.refCount(), g.closed.Load())
+	}
+
+	if err = g.retire(); err != nil {
+		t.Fatalf("retire error: %v", err)
+	}
+	if g.closed.Load() || g.refCount() != refShardCount {
+		t.Fatalf("after retire with active pins: refs=%d, closed=%t", g.refCount(), g.closed.Load())
+	}
+
+	// Second retire must be a strict no-op.
+	if err = g.retire(); err != nil {
+		t.Fatalf("second retire error: %v", err)
+	}
+	if g.closed.Load() {
+		t.Fatal("second retire closed generation while pins remained")
+	}
+
+	for i := range uint32(refShardCount) {
+		if g.retain(i) {
+			t.Fatalf("retain(%d) succeeded after retire", i)
+		}
+	}
+
+	for i := uint32(refShardCount); i < refShardCount*2-1; i++ {
+		if err = g.release(i); err != nil {
+			t.Fatalf("release(%d) error: %v", i, err)
+		}
+		if g.closed.Load() {
+			t.Fatalf("generation closed prematurely at release(%d)", i)
+		}
+	}
+
+	if err = g.release(refShardCount*2 - 1); err != nil {
+		t.Fatalf("final release error: %v", err)
+	}
+	if !g.closed.Load() || g.refCount() != 0 || g.remainingShards.Load() != 0 {
+		t.Fatalf("final state: closed=%t, refs=%d, remaining=%d",
+			g.closed.Load(), g.refCount(), g.remainingShards.Load())
+	}
+
+	// Concurrent retain/release racing with retire must never leak or double-close.
+	for range 16 {
+		cg, openErr := newGeneration(t.TempDir(), true)
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		if writeErr := cg.index.WritePages(disk.DataStart, make([]byte, disk.PageSize)); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		cg.pages = cache.NewCache(cg.index.Read, 0)
+
+		var (
+			start = make(chan struct{})
+			wg    sync.WaitGroup
+		)
+
+		for w := range 16 {
+			wg.Add(1)
+			go func(id uint32) {
+				defer wg.Done()
+				<-start
+				for j := range 256 {
+					var shard = id + uint32(j)
+					if !cg.retain(shard) {
+						return
+					}
+					if _, readErr := cg.read(disk.DataStart); readErr != nil {
+						t.Errorf("read while pinned: %v", readErr)
+					}
+					if relErr := cg.release(shard); relErr != nil {
+						t.Errorf("release while retiring: %v", relErr)
+					}
+				}
+			}(uint32(w))
+		}
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			if retErr := cg.retire(); retErr != nil {
+				t.Errorf("concurrent retire: %v", retErr)
+			}
+			if retErr := cg.retire(); retErr != nil {
+				t.Errorf("concurrent second retire: %v", retErr)
+			}
+		}()
+
+		close(start)
+		wg.Wait()
+
+		if !cg.closed.Load() || cg.refCount() != 0 || cg.remainingShards.Load() != 0 {
+			t.Fatalf("concurrent retire final state: closed=%t, refs=%d, remaining=%d",
+				cg.closed.Load(), cg.refCount(), cg.remainingShards.Load())
+		}
+	}
+}
+
+func Test_Store_ConcurrentReadersCompactCloseStress(t *testing.T) {
+	const (
+		keyCount = 64
+		readers  = 12
+		compacts = 6
+	)
+
+	var dir = t.TempDir()
+	s, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		want  = make(map[string][]byte, keyCount)
+		batch = make([]tree.Mutation, 0, keyCount)
+	)
+
+	for i := range keyCount {
+		var key = []byte(fmt.Sprintf("stress-%04d", i))
+		var val = bytes.Repeat([]byte{byte(i + 1)}, 32)
+		if i%2 == 1 {
+			val = bytes.Repeat([]byte{byte(i + 1)}, 512)
+		}
+		want[string(key)] = val
+		batch = append(batch, tree.Mutation{Key: key, Value: val})
+	}
+
+	if err = s.write(batch); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		stop        = make(chan struct{})
+		wg          sync.WaitGroup
+		generations = make([]*generation, 0, compacts+1)
+	)
+
+	for r := range readers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+
+				var (
+					idx = (id*7 + i) % keyCount
+					key = batch[idx].Key
+					exp = want[string(key)]
+				)
+
+				switch i % 4 {
+				case 0:
+					readErr := s.View(key, func(val []byte) error {
+						if !bytes.Equal(val, exp) {
+							return fmt.Errorf("View(%q) mismatch", key)
+						}
+						return nil
+					})
+					if readErr != nil && !errors.Is(readErr, ErrClosed) {
+						t.Errorf("View(%q): %v", key, readErr)
+						return
+					}
+				case 1:
+					got, getErr := s.Get(key)
+					if getErr != nil && !errors.Is(getErr, ErrClosed) {
+						t.Errorf("Get(%q): %v", key, getErr)
+						return
+					}
+					if getErr == nil && !bytes.Equal(got, exp) {
+						t.Errorf("Get(%q) mismatch", key)
+						return
+					}
+				case 2:
+					readErr := s.Read(key, func(rd io.ReadSeeker) error {
+						got, ioErr := io.ReadAll(rd)
+						if ioErr != nil {
+							return ioErr
+						}
+						if !bytes.Equal(got, exp) {
+							return fmt.Errorf("Read(%q) mismatch", key)
+						}
+						return nil
+					})
+					if readErr != nil && !errors.Is(readErr, ErrClosed) {
+						t.Errorf("Read(%q): %v", key, readErr)
+						return
+					}
+				default:
+					it, scanErr := s.Scan(key, nil)
+					if scanErr != nil && !errors.Is(scanErr, ErrClosed) {
+						t.Errorf("Scan(%q): %v", key, scanErr)
+						return
+					}
+					if scanErr == nil {
+						var steps int
+						for steps < 4 && it.Next() {
+							var kv, vv = it.KeyView(), it.ValueView()
+							if !bytes.Equal(vv, want[string(kv)]) {
+								t.Errorf("Scan(%q) mismatch", kv)
+								_ = it.Close()
+								return
+							}
+							steps++
+						}
+						if closeErr := errors.Join(it.Err(), it.Close()); closeErr != nil {
+							t.Errorf("Scan(%q) close: %v", key, closeErr)
+							return
+						}
+					}
+				}
+			}
+		}(r)
+	}
+
+	for range compacts {
+		generations = append(generations, s.live.Load().generation)
+		if err = s.Put(batch[0].Key, batch[0].Value); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatal(err)
+		}
+		if err = s.Compact(); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatal(err)
+		}
+	}
+
+	generations = append(generations, s.live.Load().generation)
+	if err = s.Close(); err != nil {
+		close(stop)
+		wg.Wait()
+		t.Fatal(err)
+	}
+
+	close(stop)
+	wg.Wait()
+
+	for i, g := range generations {
+		if !g.retired.Load() || !g.closed.Load() || g.refCount() != 0 || g.remainingShards.Load() != 0 {
+			t.Fatalf("generation %d leaked: retired=%t, closed=%t, refs=%d, remaining=%d",
+				i, g.retired.Load(), g.closed.Load(), g.refCount(), g.remainingShards.Load())
+		}
+	}
 }

@@ -75,7 +75,7 @@ func Test_Store_Compact(t *testing.T) {
 			if _, err = os.Stat(old.dir); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("obsolete generation remains: %v", err)
 			}
-			if old.refs.Load() != 1 {
+			if old.refCount() != 1 || old.closed.Load() {
 				t.Fatal("old snapshot did not keep the unlinked generation pinned")
 			}
 		}
@@ -84,7 +84,7 @@ func Test_Store_Compact(t *testing.T) {
 		}
 	}
 
-	if it.Next() || it.Err() != nil || old.refs.Load() != 0 {
+	if it.Next() || it.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
 		t.Fatalf("old snapshot did not finish: %v", it.Err())
 	}
 
@@ -379,8 +379,8 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 	if _, statErr := os.Stat(old.dir); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("obsolete generation remains after Compact: %v", statErr)
 	}
-	if old.refs.Load() != 2 {
-		t.Fatalf("old generation refs = %d, want 2 pinned iterators", old.refs.Load())
+	if old.refCount() != 2 || old.closed.Load() {
+		t.Fatalf("old generation refs = %d, want 2 pinned iterators", old.refCount())
 	}
 
 	for i, entry := range seed {
@@ -388,16 +388,16 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 			t.Fatalf("pinned iterator across compaction entry %d: %v", i, itCompact.Err())
 		}
 	}
-	if itCompact.Next() || itCompact.Err() != nil || old.refs.Load() != 1 {
-		t.Fatalf("itCompact did not release cleanly: refs=%d, err=%v", old.refs.Load(), itCompact.Err())
+	if itCompact.Next() || itCompact.Err() != nil || old.refCount() != 1 || old.closed.Load() {
+		t.Fatalf("itCompact did not release cleanly: refs=%d, err=%v", old.refCount(), itCompact.Err())
 	}
 
 	// Close the store while itClose still pins the unlinked multi-segment generation.
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if old.refs.Load() != 1 {
-		t.Fatalf("old generation refs after Close = %d, want 1", old.refs.Load())
+	if old.refCount() != 1 || old.closed.Load() {
+		t.Fatalf("old generation refs after Close = %d, want 1", old.refCount())
 	}
 
 	// Reopen the compacted multi-segment store and verify reads and writes.
@@ -424,8 +424,8 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 			t.Fatalf("pinned iterator after Close/reopen entry %d: %v", i, itClose.Err())
 		}
 	}
-	if itClose.Next() || itClose.Err() != nil || old.refs.Load() != 0 {
-		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refs.Load(), itClose.Err())
+	if itClose.Next() || itClose.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
+		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refCount(), itClose.Err())
 	}
 }
 
@@ -607,8 +607,8 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 	if _, statErr := os.Stat(old.dir); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("obsolete generation remains after Compact: %v", statErr)
 	}
-	if old.refs.Load() != 2 {
-		t.Fatalf("old generation refs = %d, want 2 pinned iterators", old.refs.Load())
+	if old.refCount() != 2 || old.closed.Load() {
+		t.Fatalf("old generation refs = %d, want 2 pinned iterators", old.refCount())
 	}
 
 	var compactedGen = s.live.Load().generation
@@ -632,16 +632,16 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 		}
 	}
 
-	if itCompact.Next() || itCompact.Err() != nil || old.refs.Load() != 1 {
-		t.Fatalf("itCompact did not release cleanly: refs=%d, err=%v", old.refs.Load(), itCompact.Err())
+	if itCompact.Next() || itCompact.Err() != nil || old.refCount() != 1 || old.closed.Load() {
+		t.Fatalf("itCompact did not release cleanly: refs=%d, err=%v", old.refCount(), itCompact.Err())
 	}
 
 	// Close store while itClose still pins unlinked multi-segment generation.
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if old.refs.Load() != 1 {
-		t.Fatalf("old generation refs after Close = %d, want 1", old.refs.Load())
+	if old.refCount() != 1 || old.closed.Load() {
+		t.Fatalf("old generation refs after Close = %d, want 1", old.refCount())
 	}
 
 	reopened := openTestStore(t, dir)
@@ -657,7 +657,7 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 		}
 	}
 
-	if itClose.Next() || itClose.Err() != nil || old.refs.Load() != 0 {
-		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refs.Load(), itClose.Err())
+	if itClose.Next() || itClose.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
+		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refCount(), itClose.Err())
 	}
 }
