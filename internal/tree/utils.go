@@ -40,9 +40,9 @@ func packNode(p *disk.Page, kind nodeType, cells []cell) (err error) {
 		}
 	}
 
-	clear(p[:])
 	p[0] = byte(kind)
 	binary.LittleEndian.PutUint16(p[1:3], uint16(len(cells)))
+	p[5], p[6], p[7] = 0, 0, 0
 	// The directory grows forward while cell data grows backward.
 	var free = disk.PageSize
 	for i, c := range cells {
@@ -53,6 +53,7 @@ func packNode(p *disk.Page, kind nodeType, cells []cell) (err error) {
 		c.encode(kind, p[free:])
 	}
 
+	clear(p[nodeHeaderSize+len(cells)*slotSize : free])
 	binary.LittleEndian.PutUint16(p[3:5], uint16(free))
 	return nil
 }
@@ -69,9 +70,17 @@ func nodeSize(kind nodeType, cells []cell) (size int) {
 // splitCells finds the most even byte split among the positions that leave
 // both pages within capacity and preserve their key order.
 func splitCells(kind nodeType, cells []cell) (i int, err error) {
-	var total = nodeSize(kind, cells) - nodeHeaderSize
-	var used int
-	var bestGap = nodeCapacity + 1
+	i, _, err = splitCellsWithSize(kind, cells, nodeSize(kind, cells))
+	return i, err
+}
+
+func splitCellsWithSize(kind nodeType, cells []cell, size int) (i, leftSize int, err error) {
+	var (
+		total   = size - nodeHeaderSize
+		used    int
+		bestGap = nodeCapacity + 1
+	)
+
 	for j := 1; j < len(cells); j++ {
 		used += cells[j-1].size(kind)
 		var remaining = total - used
@@ -86,15 +95,16 @@ func splitCells(kind nodeType, cells []cell) (i int, err error) {
 		var gap = max(used, remaining) - min(used, remaining)
 		if gap < bestGap {
 			i = j
+			leftSize = nodeHeaderSize + used
 			bestGap = gap
 		}
 	}
 
 	if i == 0 {
-		return 0, errNodeTooLarge
+		return 0, 0, errNodeTooLarge
 	}
 
-	return i, nil
+	return i, leftSize, nil
 }
 
 func upsertCell(cells []cell, c cell) (out []cell) {
