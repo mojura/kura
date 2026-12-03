@@ -217,7 +217,9 @@ func Test_Iterator_OwnedResults(t *testing.T) {
 		key   []byte
 		value []byte
 	}{
+		{name: "empty key and value"},
 		{name: "empty key", value: []byte("value")},
+		{name: "empty key external", value: bytes.Repeat([]byte{4}, valuelog.InlineLimit+1)},
 		{name: "empty value", key: []byte("key")},
 		{name: "inline limit", key: []byte("key1"), value: bytes.Repeat([]byte{1}, valuelog.InlineLimit)},
 		{name: "external", key: []byte("key1"), value: bytes.Repeat([]byte{2}, valuelog.InlineLimit+1)},
@@ -249,6 +251,9 @@ func Test_Iterator_OwnedResults(t *testing.T) {
 			var key, value = it.Key(), it.Value()
 			if key == nil || value == nil || !bytes.Equal(key, tt.key) || !bytes.Equal(value, tt.value) {
 				t.Fatalf("unexpected scan entry %q = %q", key, value)
+			}
+			if cap(key) != len(key) || cap(value) != len(value) {
+				t.Fatalf("scan capacities = (%d, %d), want (%d, %d)", cap(key), cap(value), len(key), len(value))
 			}
 			var extendedKey, extendedValue = append(key, 'k'), append(value, 'v')
 			if !bytes.Equal(key, tt.key) || !bytes.Equal(value, tt.value) ||

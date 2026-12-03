@@ -68,22 +68,48 @@ func unmapSegments(segments segmentTable) (err error) {
 	return err
 }
 
-func readMappedRecord(record, key []byte, length uint32, verifyChecksum bool) (value []byte, err error) {
+func validateMappedRecord(record, key []byte, length uint32, verifyChecksum bool) (err error) {
 	var header = record[:HeaderSize]
 	if binary.LittleEndian.Uint16(header[4:6]) != uint16(len(key)) || binary.LittleEndian.Uint32(header[6:]) != length {
-		return nil, ErrInvalidRecord
+		return ErrInvalidRecord
 	}
 
 	if verifyChecksum && crc32.Checksum(record[4:], castagnoliTable) != binary.LittleEndian.Uint32(header[:4]) {
-		return nil, ErrInvalidRecord
+		return ErrInvalidRecord
 	}
 
-	var keyEnd = HeaderSize + len(key)
-	if !bytes.Equal(key, record[HeaderSize:keyEnd]) {
-		return nil, ErrInvalidRecord
+	if !bytes.Equal(key, record[HeaderSize:HeaderSize+len(key)]) {
+		return ErrInvalidRecord
+	}
+
+	return nil
+}
+
+func readMappedRecord(record, key []byte, length uint32, verifyChecksum bool) (value []byte, err error) {
+	if err = validateMappedRecord(record, key, length, verifyChecksum); err != nil {
+		return nil, err
 	}
 
 	value = make([]byte, length)
-	copy(value, record[keyEnd:])
+	copy(value, record[HeaderSize+len(key):])
 	return value, nil
+}
+
+func readMappedEntry(record, key []byte, length uint32, verifyChecksum bool) (outKey, value []byte, err error) {
+	if err = validateMappedRecord(record, key, length, verifyChecksum); err != nil {
+		return nil, nil, err
+	}
+
+	var payload = make([]byte, len(record)-HeaderSize)
+	copy(payload, record[HeaderSize:])
+	outKey, value = splitPayload(payload, len(key))
+	return outKey, value, nil
+}
+
+func splitPayload(payload []byte, keyLen int) (key, value []byte) {
+	if keyLen == 0 {
+		return []byte{}, payload[:len(payload):len(payload)]
+	}
+
+	return payload[:keyLen:keyLen], payload[keyLen:len(payload):len(payload)]
 }
