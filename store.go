@@ -3,19 +3,25 @@ package kura
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	"github.com/mojura/kura/internal/tree"
 	"github.com/mojura/kura/internal/valuelog"
 )
 
+const maxPooledScratch = 1 << 20
+
 var (
 	// ErrNotFound indicates that a key is absent from the captured root.
 	ErrNotFound = errors.New("key not found")
 	// ErrClosed indicates that the store has been closed.
 	ErrClosed = errors.New("store is closed")
+	// ErrReaderClosed indicates that a scoped reader was used after Store.Read returned.
+	ErrReaderClosed = errors.New("reader is closed")
 	// ErrStoreLocked indicates that another store has opened this directory.
 	ErrStoreLocked = errors.New("store is locked")
 	// ErrKeyTooLarge indicates that a key exceeds the size supported by a page.
@@ -58,6 +64,7 @@ type Store struct {
 	writer              writer
 	lock                *storeLock
 	verifyValueChecksum bool
+	scratchPool         sync.Pool
 }
 
 // Get returns a caller-owned copy of a value from one committed snapshot.
@@ -74,6 +81,96 @@ func (s *Store) Get(key []byte) (value []byte, err error) {
 	}()
 
 	return view.get(key, s.verifyValueChecksum)
+}
+
+// View invokes fn with a read-only view of the value for key from one committed
+// snapshot. The slice passed to fn is valid only for the duration of fn and
+// must not be modified or retained after fn returns. It returns ErrNotFound
+// when the key is absent.
+func (s *Store) View(key []byte, fn func(val []byte) error) (err error) {
+	var view *snapshot
+	if view, err = s.pin(); err != nil {
+		return err
+	}
+	defer func() {
+		if releaseErr := view.generation.release(); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+
+	var entry tree.Entry
+	if entry, err = view.lookup(key); err != nil {
+		return err
+	}
+	if entry.Ref.Length == 0 {
+		return fn(entry.Value[:len(entry.Value):len(entry.Value)])
+	}
+
+	var (
+		val []byte
+		ok  bool
+	)
+
+	if val, ok, err = view.generation.values.ReadMappedView(entry.Key, entry.Ref, s.verifyValueChecksum); err != nil {
+		return err
+	}
+	if ok {
+		return fn(val)
+	}
+
+	var scratch = s.getScratch()
+	defer s.putScratch(scratch)
+	if val, err = view.generation.values.ReadView(entry.Key, entry.Ref, scratch, s.verifyValueChecksum); err != nil {
+		return err
+	}
+
+	return fn(val)
+}
+
+// Read invokes fn with a scoped io.ReadSeeker over the value for key from one
+// committed snapshot. The reader is invalidated before Read returns; calling
+// Read or Seek on an escaped reader fails with ErrReaderClosed. It returns
+// ErrNotFound when the key is absent.
+func (s *Store) Read(key []byte, fn func(r io.ReadSeeker) error) (err error) {
+	var view *snapshot
+	if view, err = s.pin(); err != nil {
+		return err
+	}
+	defer func() {
+		if releaseErr := view.generation.release(); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+
+	var entry tree.Entry
+	if entry, err = view.lookup(key); err != nil {
+		return err
+	}
+
+	var reader *scopedReader
+	switch entry.Ref.Length {
+	case 0:
+		reader = newBytesScopedReader(entry.Value[:len(entry.Value):len(entry.Value)])
+	default:
+		var (
+			mapped  []byte
+			section *io.SectionReader
+		)
+
+		if mapped, section, err = view.generation.values.OpenValueSection(entry.Key, entry.Ref, s.verifyValueChecksum); err != nil {
+			return err
+		}
+
+		switch section {
+		case nil:
+			reader = newBytesScopedReader(mapped)
+		default:
+			reader = newSectionScopedReader(section)
+		}
+	}
+
+	defer reader.invalidate()
+	return fn(reader)
 }
 
 // Put durably sets a value, replacing the existing entry for key if present.
@@ -145,6 +242,23 @@ func (s *Store) pin() (view *snapshot, err error) {
 			return view, nil
 		}
 	}
+}
+
+func (s *Store) getScratch() (buf *[]byte) {
+	if v := s.scratchPool.Get(); v != nil {
+		return v.(*[]byte)
+	}
+
+	return new([]byte)
+}
+
+func (s *Store) putScratch(buf *[]byte) {
+	if buf == nil || cap(*buf) > maxPooledScratch {
+		return
+	}
+
+	*buf = (*buf)[:0]
+	s.scratchPool.Put(buf)
 }
 
 func (s *Store) write(mutations []tree.Mutation) (err error) {
