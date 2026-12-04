@@ -13,6 +13,7 @@ const (
 	slotSize       = 6
 	hintSize       = 4
 	nodeCapacity   = disk.PageSize - nodeHeaderSize
+	maxNodeSlots   = nodeCapacity / slotSize
 )
 
 var (
@@ -28,19 +29,17 @@ const (
 )
 
 func makeNode(p *disk.Page) (n Node, err error) {
-	var kind = nodeType(p[0])
-	var count = int(binary.LittleEndian.Uint16(p[1:3]))
-	var free = int(binary.LittleEndian.Uint16(p[3:5]))
-	switch {
-	case kind != nodeLeaf && kind != nodeBranch:
+	var (
+		kind  = nodeType(p[0])
+		count = int(binary.LittleEndian.Uint16(p[1:3]))
+		free  = int(binary.LittleEndian.Uint16(p[3:5]))
+	)
+
+	if (kind != nodeLeaf && kind != nodeBranch) || free > disk.PageSize || free < nodeHeaderSize+count*slotSize || (count == 0 && (kind == nodeBranch || free != disk.PageSize)) {
 		return n, errInvalidNode
-	case free > disk.PageSize || free < nodeHeaderSize+count*slotSize:
-		return n, errInvalidNode
-	case count == 0 && (kind == nodeBranch || free != disk.PageSize):
-		return n, errInvalidNode
-	default:
-		return Node{data: p, kind: kind, count: count, free: free}, nil
 	}
+
+	return Node{data: p, kind: kind, count: count, free: free}, nil
 }
 
 // Node is a read-only view over a cached page. The header is checked on open,
@@ -63,13 +62,13 @@ func (n Node) Count() (count int) {
 }
 
 func (n Node) get(key []byte) (entry Entry, found bool, err error) {
-	var i int
-	if i, found, err = n.search(key); err != nil || !found {
-		return entry, false, err
+	var body []byte
+	if _, entry.Key, body, found, err = n.searchParts(key); err != nil || !found {
+		return Entry{}, false, err
 	}
 
-	if entry, err = n.entry(i); err != nil {
-		return entry, false, err
+	if entry.Value, entry.Ref, err = decodeValue(body); err != nil {
+		return Entry{}, false, err
 	}
 
 	return entry, true, nil
@@ -77,21 +76,47 @@ func (n Node) get(key []byte) (entry Entry, found bool, err error) {
 
 // search returns the lower bound of key, with found set for an exact match.
 func (n Node) search(key []byte) (i int, found bool, err error) {
-	var hint = keyPrefix(key)
-	var lo, hi = 0, n.count
+	i, _, _, found, err = n.searchParts(key)
+	return i, found, err
+}
+
+func (n Node) searchParts(key []byte) (i int, matchKey, matchBody []byte, found bool, err error) {
+	if uint(n.count) > maxNodeSlots {
+		return 0, nil, nil, false, errInvalidNode
+	}
+
+	var (
+		data = n.data
+		hint = keyPrefix(key)
+		lo   = 0
+		hi   = n.count
+	)
+
 	for lo < hi {
-		var mid = lo + (hi-lo)/2
-		var slot = nodeHeaderSize + mid*slotSize
-		var candidate = binary.BigEndian.Uint32(n.data[slot : slot+hintSize])
+		var (
+			mid       = int(uint(lo+hi) >> 1)
+			slot      = nodeHeaderSize + mid*slotSize
+			candidate = binary.BigEndian.Uint32(data[slot : slot+hintSize])
+		)
+
 		switch {
 		case candidate < hint:
 			lo = mid + 1
 		case candidate > hint:
 			hi = mid
 		default:
-			var midKey []byte
-			if midKey, _, err = n.parts(mid); err != nil {
-				return 0, false, err
+			var (
+				start = int(binary.LittleEndian.Uint16(data[slot+hintSize : slot+slotSize]))
+				end   = disk.PageSize
+			)
+
+			if mid > 0 {
+				end = int(binary.LittleEndian.Uint16(data[slot-slotSize+hintSize : slot]))
+			}
+
+			var midKey, midBody []byte
+			if midKey, midBody, err = n.partsWithBounds(mid, start, end); err != nil {
+				return 0, nil, nil, false, err
 			}
 
 			switch bytes.Compare(midKey, key) {
@@ -100,12 +125,12 @@ func (n Node) search(key []byte) (i int, found bool, err error) {
 			case 1:
 				hi = mid
 			default:
-				return mid, true, nil
+				return mid, midKey, midBody, true, nil
 			}
 		}
 	}
 
-	return lo, false, nil
+	return lo, nil, nil, false, nil
 }
 
 // childIndex chooses the child with the greatest lower bound at or below key.
@@ -125,6 +150,40 @@ func (n Node) childIndex(key []byte) (i int, err error) {
 	}
 
 	return i, nil
+}
+
+// childFor locates and decodes the child offset for key in a branch node.
+func (n Node) childFor(key []byte, parent uint64) (offset uint64, err error) {
+	if n.kind != nodeBranch {
+		return 0, errInvalidNode
+	}
+
+	var (
+		i     int
+		body  []byte
+		found bool
+	)
+
+	if i, _, body, found, err = n.searchParts(key); err != nil {
+		return 0, err
+	}
+
+	if !found {
+		if i > 0 {
+			i--
+		}
+
+		if _, body, err = n.parts(i); err != nil {
+			return 0, err
+		}
+	}
+
+	// Appending children before their parents prevents cycles in traversal.
+	if offset, err = decodeChild(body); err != nil || offset >= parent {
+		return 0, errInvalidNode
+	}
+
+	return offset, nil
 }
 
 // Child returns the child at slot i and rejects forward or cyclic references.
@@ -159,6 +218,40 @@ func (n Node) entry(i int) (entry Entry, err error) {
 	return entry, nil
 }
 
+// entryWithEnd decodes leaf slot i using the caller-provided cell end offset.
+func (n Node) entryWithEnd(i, end int) (entry Entry, start int, err error) {
+	if uint(i) >= uint(n.count) || uint(n.count) > maxNodeSlots {
+		return Entry{}, 0, errInvalidNode
+	}
+
+	start = n.cellOffset(i)
+	if uint(start) > disk.PageSize-keyLengthSize || uint(end) > disk.PageSize || start < n.free || (i == n.count-1 && start != n.free) {
+		return Entry{}, 0, errInvalidNode
+	}
+
+	var keyStart = start + keyLengthSize
+	if keyStart > end {
+		return Entry{}, 0, errInvalidNode
+	}
+
+	var (
+		data      = n.data[:]
+		keyLength = int(binary.LittleEndian.Uint16(data[start:keyStart]))
+		cell      = data[keyStart:end:end]
+	)
+
+	if keyLength > MaxKeySize || keyLength > len(cell) {
+		return Entry{}, 0, errInvalidNode
+	}
+
+	entry.Key = cell[:keyLength:keyLength]
+	if entry.Value, entry.Ref, err = decodeValue(cell[keyLength:]); err != nil {
+		return Entry{}, 0, err
+	}
+
+	return entry, start, nil
+}
+
 // cell returns key and value slices that alias immutable page data.
 func (n Node) cell(i int) (c cell, err error) {
 	var body []byte
@@ -174,31 +267,50 @@ func (n Node) cell(i int) (c cell, err error) {
 }
 
 func (n Node) parts(i int) (key, body []byte, err error) {
-	if i < 0 || i >= n.count {
+	if uint(i) >= uint(n.count) || uint(n.count) > maxNodeSlots {
 		return nil, nil, errInvalidNode
 	}
 
-	var start = n.cellOffset(i)
-	var end = disk.PageSize
+	var (
+		start = n.cellOffset(i)
+		end   = disk.PageSize
+	)
+
 	if i > 0 {
 		end = n.cellOffset(i - 1)
 	}
 
-	if start < n.free || end > disk.PageSize || end-start < keyLengthSize || (i == n.count-1 && start != n.free) {
+	return n.partsWithBounds(i, start, end)
+}
+
+func (n Node) partsWithBounds(i, start, end int) (key, body []byte, err error) {
+	if uint(start) > disk.PageSize-keyLengthSize || uint(end) > disk.PageSize || start < n.free || (i == n.count-1 && start != n.free) {
 		return nil, nil, errInvalidNode
 	}
 
 	var keyStart = start + keyLengthSize
-	var keyLength = int(binary.LittleEndian.Uint16(n.data[start:keyStart]))
-	var keyEnd = keyStart + keyLength
-	if keyLength > MaxKeySize || keyEnd > end {
+	if keyStart > end {
 		return nil, nil, errInvalidNode
 	}
 
-	return n.data[keyStart:keyEnd:keyEnd], n.data[keyEnd:end:end], nil
+	var (
+		data      = n.data[:]
+		keyLength = int(binary.LittleEndian.Uint16(data[start:keyStart]))
+		cell      = data[keyStart:end:end]
+	)
+
+	if keyLength > MaxKeySize || keyLength > len(cell) {
+		return nil, nil, errInvalidNode
+	}
+
+	return cell[:keyLength:keyLength], cell[keyLength:], nil
 }
 
 func (n Node) cellOffset(i int) (offset int) {
-	var at = nodeHeaderSize + i*slotSize + hintSize
+	if uint(i) >= maxNodeSlots {
+		return 0
+	}
+
+	var at = uint(nodeHeaderSize+hintSize) + uint(i)*slotSize
 	return int(binary.LittleEndian.Uint16(n.data[at : at+2]))
 }

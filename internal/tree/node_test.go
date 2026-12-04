@@ -239,3 +239,82 @@ func Test_Node_Child(t *testing.T) {
 		t.Fatalf("Child with a short reference returned %v", err)
 	}
 }
+
+func Test_Node_childFor(t *testing.T) {
+	var p disk.Page
+	const (
+		c0     = disk.DataStart
+		c1     = disk.DataStart + disk.PageSize
+		c2     = disk.DataStart + 2*disk.PageSize
+		parent = disk.DataStart + 3*disk.PageSize
+	)
+
+	n := packTestNode(t, &p, nodeBranch, []cell{
+		{key: []byte("blue"), child: c0},
+		{key: []byte("cyan"), child: c1},
+		{key: []byte("green"), child: c2},
+	})
+
+	var tests = []struct {
+		key  string
+		want uint64
+	}{
+		{"amber", c0},
+		{"blue", c0},
+		{"blue-green", c0},
+		{"cyan", c1},
+		{"gold", c1},
+		{"green", c2},
+		{"red", c2},
+	}
+
+	for _, tt := range tests {
+		got, err := n.childFor([]byte(tt.key), parent)
+		if err != nil || got != tt.want {
+			t.Errorf("childFor(%q) = (%d, %v), want (%d, nil)", tt.key, got, err, tt.want)
+		}
+	}
+
+	if _, err := n.childFor([]byte("cyan"), c1); !errors.Is(err, errInvalidNode) {
+		t.Errorf("childFor cyclic exact match = %v, want %v", err, errInvalidNode)
+	}
+	if _, err := n.childFor([]byte("gold"), c1); !errors.Is(err, errInvalidNode) {
+		t.Errorf("childFor cyclic lower bound = %v, want %v", err, errInvalidNode)
+	}
+}
+
+func Test_Node_entryWithEnd(t *testing.T) {
+	var p disk.Page
+	n := packTestNode(t, &p, nodeLeaf, []cell{
+		{key: []byte("alpha"), value: []byte("one")},
+		{key: []byte("beta"), value: []byte("two")},
+	})
+
+	var (
+		e0    Entry
+		start int
+		err   error
+	)
+
+	if e0, start, err = n.entryWithEnd(0, disk.PageSize); err != nil {
+		t.Fatalf("entryWithEnd(0) error = %v", err)
+	}
+	if !bytes.Equal(e0.Key, []byte("alpha")) || !bytes.Equal(e0.Value, []byte("one")) {
+		t.Fatalf("entryWithEnd(0) = %+v", e0)
+	}
+
+	var e1 Entry
+	if e1, _, err = n.entryWithEnd(1, start); err != nil {
+		t.Fatalf("entryWithEnd(1) error = %v", err)
+	}
+	if !bytes.Equal(e1.Key, []byte("beta")) || !bytes.Equal(e1.Value, []byte("two")) {
+		t.Fatalf("entryWithEnd(1) = %+v", e1)
+	}
+
+	if _, _, err = n.entryWithEnd(0, disk.PageSize+1); !errors.Is(err, errInvalidNode) {
+		t.Errorf("entryWithEnd out-of-page end = %v, want %v", err, errInvalidNode)
+	}
+	if _, _, err = n.entryWithEnd(2, start); !errors.Is(err, errInvalidNode) {
+		t.Errorf("entryWithEnd out-of-range slot = %v, want %v", err, errInvalidNode)
+	}
+}
