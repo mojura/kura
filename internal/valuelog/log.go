@@ -79,6 +79,13 @@ type Log struct {
 	syncMode    SyncMode
 	mapFn       func(offset int64, length int) ([]byte, error)
 	syncFn      func() error
+	writeFn     func(offset uint64, records []byte) (int, error)
+}
+
+// SetFaultHooks installs optional cold-path hooks for fault-injection tests.
+func (v *Log) SetFaultHooks(writeFn func(offset uint64, records []byte) (int, error), syncFn func() error) {
+	v.writeFn = writeFn
+	v.syncFn = syncFn
 }
 
 func (v *Log) loadSize(known uint64) (err error) {
@@ -119,7 +126,12 @@ func (v *Log) appendRecord(offset uint64, length int, key, value []byte) (ref Re
 
 func (v *Log) writeRecords(offset uint64, records []byte) (err error) {
 	var n int
-	n, err = v.file.WriteAt(records, int64(offset))
+	switch {
+	case v.writeFn != nil:
+		n, err = v.writeFn(offset, records)
+	default:
+		n, err = v.file.WriteAt(records, int64(offset))
+	}
 	// Preserve any bytes written before a partial write failed.
 	var known = offset + uint64(n)
 	v.size.Store(known)
