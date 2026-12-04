@@ -165,6 +165,12 @@ func Test_Bucket_NilAndClosedGuards(t *testing.T) {
 			if _, err := tc.b.ScanPrefix(nil); !errors.Is(err, ErrClosed) {
 				t.Fatalf("ScanPrefix = %v, want ErrClosed", err)
 			}
+			if err := tc.b.ScanBuckets(func(string, *Bucket) error { return nil }); !errors.Is(err, ErrClosed) {
+				t.Fatalf("ScanBuckets = %v, want ErrClosed", err)
+			}
+			if err := tc.b.ScanBuckets(nil); !errors.Is(err, ErrClosed) {
+				t.Fatalf("ScanBuckets(nil) = %v, want ErrClosed", err)
+			}
 		})
 	}
 
@@ -1027,6 +1033,456 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		}
 		if allocs != 0 {
 			t.Fatalf("Bucket Iterator.Seek allocated %.2f allocs/op, want 0", allocs)
+		}
+	})
+}
+
+func Test_Store_ScanBuckets(t *testing.T) {
+	type testcase struct {
+		name  string
+		setup func(t *testing.T, s *Store)
+		want  []string
+	}
+
+	var tests = []testcase{
+		{
+			name:  "empty store",
+			setup: func(t *testing.T, s *Store) {},
+			want:  nil,
+		},
+		{
+			name: "only root keys",
+			setup: func(t *testing.T, s *Store) {
+				if err := s.Put([]byte("k1"), []byte("v1")); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Put([]byte("\x01k2"), []byte("v2")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: nil,
+		},
+		{
+			name: "three populated buckets",
+			setup: func(t *testing.T, s *Store) {
+				for _, name := range []string{"users", "orders", "events"} {
+					if err := s.Bucket(name).Put([]byte("k"), []byte("v-"+name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			// Framed key order sorts by uvarint length then bytes: users(5), events(6), orders(6).
+			want: []string{"users", "events", "orders"},
+		},
+		{
+			name: "intermediate bucket with only nested sub-bucket",
+			setup: func(t *testing.T, s *Store) {
+				if err := s.Bucket("a", "b", "c").Put([]byte("leaf"), []byte("val")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: []string{"a"},
+		},
+		{
+			name: "deleted bucket is omitted",
+			setup: func(t *testing.T, s *Store) {
+				if err := s.Bucket("keep").Put([]byte("k"), []byte("v")); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Bucket("drop").Put([]byte("k"), []byte("v")); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Bucket("drop").Delete([]byte("k")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: []string{"keep"},
+		},
+		{
+			name: "special bucket names",
+			setup: func(t *testing.T, s *Store) {
+				for _, name := range []string{"", "a\x00b", "\xff\xff", "z"} {
+					if err := s.Bucket(name).Put([]byte("k"), []byte("v-"+name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			want: []string{"", "z", "\xff\xff", "a\x00b"},
+		},
+		{
+			name: "bucket with many keys skipped cleanly",
+			setup: func(t *testing.T, s *Store) {
+				var batch = NewBatch()
+				var big = batch.Bucket("big")
+				for i := range 1000 {
+					big.Put([]byte(fmt.Sprintf("k/%04d", i)), []byte("v"))
+				}
+
+				batch.Bucket("aaa").Put([]byte("k"), []byte("v"))
+				batch.Bucket("zzz").Put([]byte("k"), []byte("v"))
+				if err := s.Apply(batch); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: []string{"aaa", "big", "zzz"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var s = openTestStore(t, t.TempDir())
+			tt.setup(t, s)
+
+			var (
+				got  []string
+				seen = make(map[string]*Bucket)
+			)
+
+			if err := s.ScanBuckets(func(name string, b *Bucket) error {
+				got = append(got, name)
+				seen[name] = b
+				return nil
+			}); err != nil {
+				t.Fatalf("ScanBuckets: %v", err)
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("ScanBuckets = %q, want %q", got, tt.want)
+			}
+
+			if tt.name == "three populated buckets" {
+				for _, name := range tt.want {
+					assertBucketValue(t, seen[name], []byte("k"), []byte("v-"+name))
+				}
+
+				var it, err = s.Scan(nil, nil)
+				if err != nil {
+					t.Fatalf("root Scan: %v", err)
+				}
+				if rootKeys := collectIteratorKeys(t, it); len(rootKeys) != 0 {
+					t.Fatalf("root Scan = %q, want empty", rootKeys)
+				}
+			}
+
+			if tt.name == "special bucket names" {
+				for _, name := range tt.want {
+					assertBucketValue(t, seen[name], []byte("k"), []byte("v-"+name))
+				}
+			}
+		})
+	}
+
+	t.Run("early termination on callback error", func(t *testing.T) {
+		var (
+			s       = openTestStore(t, t.TempDir())
+			errStop = errors.New("stop scan")
+			visited []string
+		)
+
+		for _, name := range []string{"a", "b", "c"} {
+			if err := s.Bucket(name).Put([]byte("k"), []byte("v")); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var err = s.ScanBuckets(func(name string, b *Bucket) error {
+			visited = append(visited, name)
+			if name == "b" {
+				return errStop
+			}
+			return nil
+		})
+		if !errors.Is(err, errStop) {
+			t.Fatalf("ScanBuckets err = %v, want %v", err, errStop)
+		}
+		if !slices.Equal(visited, []string{"a", "b"}) {
+			t.Fatalf("visited = %q, want [a b]", visited)
+		}
+	})
+
+	t.Run("nil callback and closed store", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		if err := s.Bucket("a").Put([]byte("k"), []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ScanBuckets(nil); err != nil {
+			t.Fatalf("ScanBuckets(nil) on open store = %v, want nil", err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ScanBuckets(nil); !errors.Is(err, ErrClosed) {
+			t.Fatalf("ScanBuckets(nil) on closed store = %v, want ErrClosed", err)
+		}
+		if err := s.ScanBuckets(func(string, *Bucket) error { return nil }); !errors.Is(err, ErrClosed) {
+			t.Fatalf("ScanBuckets on closed store = %v, want ErrClosed", err)
+		}
+	})
+
+	t.Run("concurrent writes during ScanBuckets", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		for i := range 10 {
+			if err := s.Bucket(fmt.Sprintf("b%02d", i)).Put([]byte("k"), []byte("v")); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var (
+			wg   sync.WaitGroup
+			errs = make(chan error, 8)
+		)
+
+		for g := range 4 {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for i := range 50 {
+					var b = s.Bucket(fmt.Sprintf("w%d-%02d", id, i%10))
+					if err := b.Put([]byte(fmt.Sprintf("k%d", i)), []byte("val")); err != nil {
+						errs <- err
+						return
+					}
+					if i%5 == 0 {
+						if err := b.Delete([]byte(fmt.Sprintf("k%d", i))); err != nil {
+							errs <- err
+							return
+						}
+					}
+				}
+			}(g)
+		}
+
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 30 {
+					if err := s.ScanBuckets(func(name string, b *Bucket) error {
+						var it, err = b.Scan(nil, nil)
+						if err != nil {
+							return err
+						}
+						for it.Next() {
+							_ = it.KeyView()
+						}
+
+						return errors.Join(it.Err(), it.Close())
+					}); err != nil {
+						errs <- err
+						return
+					}
+				}
+			}()
+		}
+
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatalf("concurrent ScanBuckets error: %v", err)
+		}
+	})
+}
+
+func Test_Bucket_ScanBuckets(t *testing.T) {
+	type testcase struct {
+		name   string
+		setup  func(t *testing.T, s *Store)
+		target []string
+		want   []string
+	}
+
+	var tests = []testcase{
+		{
+			name:   "empty bucket",
+			setup:  func(t *testing.T, s *Store) {},
+			target: []string{"empty"},
+			want:   nil,
+		},
+		{
+			name: "direct keys only",
+			setup: func(t *testing.T, s *Store) {
+				if err := s.Bucket("only-keys").Put([]byte("k1"), []byte("v1")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			target: []string{"only-keys"},
+			want:   nil,
+		},
+		{
+			name: "nested chain a/b/c from a",
+			setup: func(t *testing.T, s *Store) {
+				if err := s.Bucket("a", "b", "c").Put([]byte("leaf"), []byte("val")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			target: []string{"a"},
+			want:   []string{"b"},
+		},
+		{
+			name: "nested chain a/b/c from a/b",
+			setup: func(t *testing.T, s *Store) {
+				if err := s.Bucket("a", "b", "c").Put([]byte("leaf"), []byte("val")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			target: []string{"a", "b"},
+			want:   []string{"c"},
+		},
+		{
+			name: "sibling isolation with direct keys and sub-buckets",
+			setup: func(t *testing.T, s *Store) {
+				if err := s.Bucket("p").Put([]byte("direct"), []byte("v")); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Bucket("p", "c1").Put([]byte("k"), []byte("v1")); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Bucket("p", "c2", "deep").Put([]byte("k"), []byte("v2")); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Bucket("q", "other").Put([]byte("k"), []byte("v3")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			target: []string{"p"},
+			want:   []string{"c1", "c2"},
+		},
+		{
+			name: "special child names under parent bucket",
+			setup: func(t *testing.T, s *Store) {
+				var p = s.Bucket("parent")
+				for _, name := range []string{"", "a\x00b", "\xff\xff"} {
+					if err := p.Bucket(name).Put([]byte("k"), []byte("v-"+name)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			target: []string{"parent"},
+			want:   []string{"", "\xff\xff", "a\x00b"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var s = openTestStore(t, t.TempDir())
+			tt.setup(t, s)
+
+			var got []string
+			if err := s.Bucket(tt.target...).ScanBuckets(func(name string, b *Bucket) error {
+				got = append(got, name)
+				return nil
+			}); err != nil {
+				t.Fatalf("Bucket.ScanBuckets: %v", err)
+			}
+
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("Bucket.ScanBuckets = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("recursive ScanBuckets with nested Scan and snapshot isolation", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		if err := s.Bucket("a", "b", "c").Put([]byte("k1"), []byte("v1")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Bucket("a", "d").Put([]byte("k2"), []byte("v2")); err != nil {
+			t.Fatal(err)
+		}
+
+		var (
+			paths     []string
+			walk      func(prefix string, b *Bucket) error
+			wroteOnce bool
+		)
+
+		walk = func(prefix string, b *Bucket) error {
+			var it, err = b.Scan(nil, nil)
+			if err != nil {
+				return err
+			}
+
+			for _, k := range collectIteratorKeys(t, it) {
+				paths = append(paths, prefix+":"+k)
+			}
+
+			return b.ScanBuckets(func(name string, child *Bucket) error {
+				if !wroteOnce {
+					wroteOnce = true
+					// Concurrent write during outer scan must not deadlock and must not
+					// appear in the outer scan's already-captured snapshot.
+					if putErr := s.Bucket("z-after").Put([]byte("late"), []byte("val")); putErr != nil {
+						return putErr
+					}
+				}
+				return walk(prefix+"/"+name, child)
+			})
+		}
+
+		var rootBuckets []string
+		if err := s.ScanBuckets(func(name string, child *Bucket) error {
+			rootBuckets = append(rootBuckets, name)
+			return walk(name, child)
+		}); err != nil {
+			t.Fatalf("recursive ScanBuckets: %v", err)
+		}
+
+		if !slices.Equal(rootBuckets, []string{"a"}) {
+			t.Fatalf("outer ScanBuckets = %q, want [a] (snapshot isolation)", rootBuckets)
+		}
+
+		var wantPaths = []string{"a/b/c:k1", "a/d:k2"}
+		if !slices.Equal(paths, wantPaths) {
+			t.Fatalf("recursive paths = %q, want %q", paths, wantPaths)
+		}
+
+		// Subsequent scan sees the newly written bucket.
+		var after []string
+		if err := s.ScanBuckets(func(name string, child *Bucket) error {
+			after = append(after, name)
+			return nil
+		}); err != nil {
+			t.Fatalf("post-write ScanBuckets: %v", err)
+		}
+		if !slices.Equal(after, []string{"a", "z-after"}) {
+			t.Fatalf("post-write ScanBuckets = %q, want [a z-after]", after)
+		}
+	})
+
+	t.Run("early termination on callback error", func(t *testing.T) {
+		var (
+			s       = openTestStore(t, t.TempDir())
+			p       = s.Bucket("p")
+			errStop = errors.New("stop child scan")
+			visited []string
+		)
+
+		for _, name := range []string{"c1", "c2", "c3"} {
+			if err := p.Bucket(name).Put([]byte("k"), []byte("v")); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var err = p.ScanBuckets(func(name string, b *Bucket) error {
+			visited = append(visited, name)
+			return errStop
+		})
+		if !errors.Is(err, errStop) {
+			t.Fatalf("Bucket.ScanBuckets err = %v, want %v", err, errStop)
+		}
+		if !slices.Equal(visited, []string{"c1"}) {
+			t.Fatalf("visited = %q, want [c1]", visited)
+		}
+	})
+
+	t.Run("nil callback on open bucket", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		var p = s.Bucket("p")
+		if err := p.Bucket("c").Put([]byte("k"), []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.ScanBuckets(nil); err != nil {
+			t.Fatalf("Bucket.ScanBuckets(nil) = %v, want nil", err)
 		}
 	})
 }
