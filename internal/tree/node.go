@@ -23,13 +23,6 @@ var (
 	errNodeTooLarge = errors.New("tree page exceeds capacity")
 )
 
-type nodeType byte
-
-const (
-	nodeLeaf nodeType = iota + 1
-	nodeBranch
-)
-
 func makeNode(p *disk.Page) (n Node, err error) {
 	var (
 		kind  = nodeType(p[0])

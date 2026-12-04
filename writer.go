@@ -14,12 +14,6 @@ const (
 	sortBatchMinOps = 8
 )
 
-type writeRequest struct {
-	mutations []tree.Mutation
-	barrier   func() error
-	result    chan error
-}
-
 // writer orders requests and serializes queue closure with submission.
 type writer struct {
 	mu       sync.RWMutex

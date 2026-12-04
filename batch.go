@@ -7,14 +7,6 @@ import (
 	"github.com/mojura/kura/internal/tree"
 )
 
-type batchEntry struct {
-	keyOff int
-	keyLen int
-	valOff int
-	valLen int
-	remove bool
-}
-
 // NewBatch constructs an empty Batch ready for Put and Delete operations.
 func NewBatch() (b *Batch) {
 	return &Batch{}

@@ -22,30 +22,6 @@ const (
 	maxPackWorkers  = 4
 )
 
-type editedNode struct {
-	kind  nodeType
-	cells []cell
-	size  int
-}
-
-type packTask struct {
-	subID    uint8
-	dirtyIdx uint32
-	slot     int
-}
-
-type branchEditTask struct {
-	subID      uint8
-	childIdx   int
-	mutStart   int
-	mutEnd     int
-	left       cell
-	right      cell
-	extraStart int
-	extraCount int
-	changed    bool
-}
-
 // MakeEditor starts a copy-on-write edit of an immutable root.
 func MakeEditor(read Reader, root uint64) (t Editor) {
 	t.read = read

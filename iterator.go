@@ -8,12 +8,6 @@ import (
 	"github.com/mojura/kura/internal/tree"
 )
 
-type txOverlayEntry struct {
-	key    []byte
-	value  []byte
-	remove bool
-}
-
 func newIterator(s *snapshot, shard uint32, start, end, prefix []byte, verifyChecksum bool) (it *Iterator, err error) {
 	it = &Iterator{
 		generation:     s.generation,

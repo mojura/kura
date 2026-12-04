@@ -11,11 +11,6 @@ import (
 	"github.com/mojura/kura/internal/tree"
 )
 
-type txEntry struct {
-	value  []byte
-	remove bool
-}
-
 func newTx(store *Store, view *snapshot, shard uint32, writable bool) (tx *Tx) {
 	return &Tx{
 		store:    store,
