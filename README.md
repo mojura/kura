@@ -56,10 +56,8 @@ func main() {
 	switch {
 	case errors.Is(err, kura.ErrNotFound):
 		fmt.Println("key not found")
-
 	case err != nil:
 		log.Fatal(err)
-
 	default:
 		fmt.Printf("alpha = %s\n", val)
 	}
@@ -80,12 +78,12 @@ Framed keys may contain up to 1,971 bytes (up to 1,970 bytes for root `Store` ke
 
 ```go
 var err error
-
 // Stream a large payload directly to disk without buffering it in memory:
 err = store.Write([]byte("large-blob"), func(w io.Writer) (err error) {
 	_, err = io.Copy(w, srcReader)
 	return err
 })
+
 if err != nil {
 	log.Fatal(err)
 }
@@ -95,6 +93,7 @@ err = store.Read([]byte("large-blob"), func(r io.ReadSeeker) (err error) {
 	_, err = io.Copy(io.Discard, r)
 	return err
 })
+
 if err != nil {
 	log.Fatal(err)
 }
@@ -116,19 +115,20 @@ var (
 if err = users.Put([]byte("1"), []byte("alice")); err != nil {
 	log.Fatal(err)
 }
+
 if err = roles.Put([]byte("admin"), []byte("all")); err != nil {
 	log.Fatal(err)
 }
 
 // Root Store keys are isolated from bucket keys:
 _, err = store.Get([]byte("1")) // returns kura.ErrNotFound
-_ = err
 
 // List direct non-empty top-level buckets:
 err = store.ScanBuckets(func(name string, b *kura.Bucket) (err error) {
 	fmt.Printf("bucket: %s\n", name)
 	return nil
 })
+
 if err != nil {
 	log.Fatal(err)
 }
@@ -148,6 +148,7 @@ func (u *User) MarshalEnkodo(enc *enkodo.Encoder) (err error) {
 	if err = enc.Uint64(u.ID); err != nil {
 		return err
 	}
+
 	return enc.String(u.Name)
 }
 
@@ -155,6 +156,7 @@ func (u *User) UnmarshalEnkodo(dec *enkodo.Decoder) (err error) {
 	if u.ID, err = dec.Uint64(); err != nil {
 		return err
 	}
+
 	u.Name, err = dec.String()
 	return err
 }
@@ -168,6 +170,7 @@ var (
 if err = users.PutValue([]byte("1"), &User{ID: 1, Name: "alice"}); err != nil {
 	log.Fatal(err)
 }
+
 if err = users.GetValue([]byte("1"), &out); err != nil {
 	log.Fatal(err)
 }
@@ -188,6 +191,7 @@ users.Delete([]byte("0"))
 if err := store.Apply(batch); err != nil {
 	log.Fatal(err)
 }
+
 batch.Reset()
 ```
 
@@ -210,13 +214,16 @@ err = store.Update(func(tx *kura.Tx) (err error) {
 	if err = users.Put([]byte("1"), []byte("alice")); err != nil {
 		return err
 	}
+
 	// Read-your-own-writes works before commit:
 	if val, err = users.Get([]byte("1")); err != nil {
 		return err
 	}
+
 	fmt.Printf("staged user: %s\n", val)
 	return nil
 })
+
 if err != nil {
 	log.Fatal(err)
 }
