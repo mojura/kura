@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        go-version: ['1.22', 'stable']
+        go-version: ['1.27.3', 'stable']
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
