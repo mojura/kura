@@ -311,8 +311,13 @@ func validatePlannedNode(n editedNode) (err error) {
 		if uint(len(c.key)) > MaxKeySize {
 			return errInvalidNode
 		}
-		if n.kind == nodeLeaf && c.ref.Length == 0 && len(c.value) > valuelog.InlineLimit {
-			return errInvalidNode
+		if n.kind == nodeLeaf {
+			switch {
+			case c.ref.Length != 0 && c.ref.Length <= valuelog.InlineLimit:
+				return errInvalidNode
+			case c.ref.Length == 0 && (c.ref.Offset != 0 || len(c.value) > valuelog.InlineLimit):
+				return errInvalidNode
+			}
 		}
 
 		expected += c.size(n.kind)
