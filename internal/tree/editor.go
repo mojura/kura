@@ -22,30 +22,6 @@ const (
 	maxPackWorkers  = 4
 )
 
-type editedNode struct {
-	kind  nodeType
-	cells []cell
-	size  int
-}
-
-type packTask struct {
-	subID    uint8
-	dirtyIdx uint32
-	slot     int
-}
-
-type branchEditTask struct {
-	subID      uint8
-	childIdx   int
-	mutStart   int
-	mutEnd     int
-	left       cell
-	right      cell
-	extraStart int
-	extraCount int
-	changed    bool
-}
-
 // MakeEditor starts a copy-on-write edit of an immutable root.
 func MakeEditor(read Reader, root uint64) (t Editor) {
 	t.read = read
@@ -92,6 +68,7 @@ func (t *Editor) Reset(read Reader, root uint64) {
 	for _, sub := range t.subs {
 		sub.Reset(read, 0)
 	}
+
 	t.logged = false
 	t.preLogged = false
 }
@@ -172,6 +149,7 @@ func (t *Editor) finishRootSorted(left, right cell, extraCount int) (err error) 
 			}
 			t.root = n.cells[0].child
 		}
+
 		return nil
 	}
 
@@ -201,7 +179,7 @@ func (t *Editor) applySortedParallel(muts []Mutation) (handled bool, err error) 
 	for mIdx < len(muts) {
 		var key = muts[mIdx].Key
 		if i+1 < len(n.cells) && bytes.Compare(key, n.cells[i+1].key) >= 0 {
-			pos, found := findCell(n.cells[i+1:], key)
+			var pos, found = findCell(n.cells[i+1:], key)
 			switch found {
 			case true:
 				i += 1 + pos
@@ -365,6 +343,7 @@ func (t *Editor) applySortedParallel(muts []Mutation) (handled bool, err error) 
 		for _, c := range out {
 			size += c.size(nodeBranch)
 		}
+
 		n.cells = out
 		n.size = size
 	}
@@ -381,6 +360,7 @@ func (t *Editor) ensureSubs(workers int) {
 	for i := 0; i < workers && i < len(t.subs); i++ {
 		t.subs[i].read = t.read
 	}
+
 	for len(t.subs) < workers {
 		var id = len(t.subs) + 1
 		var sub = &Editor{
@@ -482,7 +462,7 @@ func (t *Editor) editBranchSorted(n *editedNode, muts []Mutation, depth int) (ch
 	for mIdx < len(muts) {
 		var key = muts[mIdx].Key
 		if i+1 < len(n.cells) && bytes.Compare(key, n.cells[i+1].key) >= 0 {
-			pos, found := findCell(n.cells[i+1:], key)
+			var pos, found = findCell(n.cells[i+1:], key)
 			switch found {
 			case true:
 				i += 1 + pos
@@ -559,6 +539,7 @@ func (t *Editor) editBranchSorted(n *editedNode, muts []Mutation, depth int) (ch
 		for _, c := range t.extra[extraStart:] {
 			addedSize += c.size(nodeBranch)
 		}
+
 		n.size += addedSize
 
 		var (
@@ -566,10 +547,11 @@ func (t *Editor) editBranchSorted(n *editedNode, muts []Mutation, depth int) (ch
 			needed = oldLen + insertCount
 		)
 
-		if needed <= cap(n.cells) {
+		switch needed <= cap(n.cells) {
+		case true:
 			n.cells = n.cells[:needed]
 			copy(n.cells[i+1+insertCount:], n.cells[i+1:oldLen])
-		} else {
+		default:
 			var grown = t.allocCells(needed, max(needed, oldLen*2, 16))
 			copy(grown[:i+1], n.cells[:i+1])
 			copy(grown[i+1+insertCount:], n.cells[i+1:])
@@ -627,6 +609,7 @@ func (t *Editor) finishEdited(offset uint64, n editedNode) (left, right cell, ex
 				used += cs
 				splitIdx++
 			}
+
 			if splitIdx == 0 {
 				return left, right, 0, errNodeTooLarge
 			}
@@ -642,20 +625,22 @@ func (t *Editor) finishEdited(offset uint64, n editedNode) (left, right cell, ex
 		rem -= chunkSize - nodeHeaderSize
 
 		var fence = chunk.cells[0].key
-		if first {
+		switch first {
+		case true:
 			first = false
 			t.retirePhysical(offset)
 			staged = t.stage(offset, chunk)
 			left = cell{key: fence, child: staged}
-		} else {
+		default:
 			if chunk.kind == nodeBranch {
 				chunk.size -= len(fence)
 				chunk.cells[0].key = nil
 			}
 			var c = cell{key: fence, child: t.stage(0, chunk)}
-			if right.child == 0 {
+			switch right.child {
+			case 0:
 				right = c
-			} else {
+			default:
 				t.extra = append(t.extra, c)
 				extraCount++
 			}
@@ -673,9 +658,10 @@ func (t *Editor) finishEdited(offset uint64, n editedNode) (left, right cell, ex
 		tail.cells[0].key = nil
 	}
 	var c = cell{key: fence, child: t.stage(0, tail)}
-	if right.child == 0 {
+	switch right.child {
+	case 0:
 		right = c
-	} else {
+	default:
 		t.extra = append(t.extra, c)
 		extraCount++
 	}
@@ -795,7 +781,7 @@ func (t *Editor) editBranch(n *editedNode, m Mutation, depth int) (changed bool,
 
 func (t *Editor) editLeaf(n *editedNode, m Mutation) (changed bool) {
 	if m.Remove {
-		i, found := findCell(n.cells, m.Key)
+		var i, found = findCell(n.cells, m.Key)
 		if !found {
 			return false
 		}
@@ -839,7 +825,7 @@ func (t *Editor) editLeaf(n *editedNode, m Mutation) (changed bool) {
 		return true
 	}
 
-	i, found := findCell(n.cells[:last], c.key)
+	var i, found = findCell(n.cells[:last], c.key)
 	if found {
 		n.size += cellSize - n.cells[i].size(nodeLeaf)
 		n.cells[i] = c

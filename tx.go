@@ -11,18 +11,13 @@ import (
 	"github.com/mojura/kura/internal/tree"
 )
 
-type txEntry struct {
-	value  []byte
-	remove bool
-}
-
-func newTx(store *Store, view *snapshot, shard uint32, writable bool) (tx *Tx) {
-	return &Tx{
-		store:    store,
-		view:     view,
-		shard:    shard,
-		writable: writable,
-	}
+func newTx(store *Store, view *snapshot, shard uint32, writable bool) (out *Tx) {
+	var tx Tx
+	tx.store = store
+	tx.view = view
+	tx.shard = shard
+	tx.writable = writable
+	return &tx
 }
 
 // Tx is a consistent transaction over a Store. Read-only transactions created

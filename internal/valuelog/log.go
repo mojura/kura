@@ -38,18 +38,19 @@ var (
 )
 
 // NewLog opens a value log or creates one exclusively using SyncFull.
-func NewLog(path string, create bool) (v *Log, err error) {
+func NewLog(path string, create bool) (out *Log, err error) {
 	return NewLogWithSyncMode(path, create, SyncFull)
 }
 
 // NewLogWithSyncMode opens a value log or creates one exclusively using the
 // specified sync mode.
-func NewLogWithSyncMode(path string, create bool, mode SyncMode) (v *Log, err error) {
+func NewLogWithSyncMode(path string, create bool, mode SyncMode) (out *Log, err error) {
 	if !mode.Valid() {
 		return nil, ErrInvalidSyncMode
 	}
 
-	v = &Log{syncMode: mode}
+	var v Log
+	v.syncMode = mode
 	v.nextMapSize.Store(segmentSize)
 	if v.file, err = os.OpenFile(path, openFlags(create), 0o600); err != nil {
 		return nil, fmt.Errorf("open value log %q: %w", path, err)
@@ -63,7 +64,7 @@ func NewLogWithSyncMode(path string, create bool, mode SyncMode) (v *Log, err er
 		v.mapSegments(size)
 	}
 
-	return v, nil
+	return &v, nil
 }
 
 // Log stores external values and supports concurrent reads of committed records.

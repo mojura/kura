@@ -555,6 +555,7 @@ func Test_ZeroAllocHotPaths(t *testing.T) {
 			_ = warm.KeyView()
 			_ = warm.ValueView()
 		}
+
 		if err = warm.Close(); err != nil {
 			t.Fatal(err)
 		}

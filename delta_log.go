@@ -5,23 +5,12 @@ import (
 	"slices"
 
 	"github.com/mojura/kura/internal/tree"
-	"github.com/mojura/kura/internal/valuelog"
 )
 
 const (
 	maxRetainedDeltaBytes   = 4 << 20
 	maxRetainedDeltaEntries = 16 << 10
 )
-
-type deltaEntry struct {
-	keyOff int
-	keyLen int
-	valOff int
-	valLen int
-	ref    valuelog.Ref
-	hasRef bool
-	remove bool
-}
 
 // deltaLog captures committed mutations on the writer goroutine while a
 // non-blocking compaction rebuilds a detached generation.

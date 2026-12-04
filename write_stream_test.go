@@ -587,6 +587,7 @@ func Test_Store_Write_ConcurrentCompactAndRead(t *testing.T) {
 					return wErr
 				}
 			}
+
 			return nil
 		})
 	}

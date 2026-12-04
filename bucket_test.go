@@ -391,6 +391,7 @@ func Test_Bucket_ScanOrderAndSeek(t *testing.T) {
 			t.Fatalf("entry %d view mutated via copy", i)
 		}
 	}
+
 	if it.Next() || it.Err() != nil {
 		t.Fatalf("expected exhaustion, err=%v", it.Err())
 	}
@@ -566,10 +567,12 @@ func Test_Bucket_Concurrent(t *testing.T) {
 					return
 				}
 
-				if got, err := sub.Get(key); err != nil {
+				var got, err = sub.Get(key)
+				if err != nil {
 					t.Errorf("Get: %v", err)
 					return
-				} else if !bytes.Equal(got, val) {
+				}
+				if !bytes.Equal(got, val) {
 					t.Errorf("Get: got %q, want %q", got, val)
 					return
 				}
@@ -584,6 +587,7 @@ func Test_Bucket_Concurrent(t *testing.T) {
 						_ = it.KeyView()
 						_ = it.ValueView()
 					}
+
 					if err = errors.Join(it.Err(), it.Close()); err != nil {
 						t.Errorf("ScanPrefix close: %v", err)
 						return

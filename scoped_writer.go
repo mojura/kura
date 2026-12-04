@@ -24,6 +24,7 @@ type scopedWriter struct {
 	closed bool
 }
 
+// Write implements io.Writer, buffering inline writes before streaming to the value log.
 func (w *scopedWriter) Write(p []byte) (written int, err error) {
 	if w.closed {
 		return 0, ErrClosed

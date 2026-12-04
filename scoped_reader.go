@@ -5,14 +5,16 @@ import (
 	"io"
 )
 
-func newBytesScopedReader(data []byte) (r *scopedReader) {
-	r = &scopedReader{}
+func newBytesScopedReader(data []byte) (out *scopedReader) {
+	var r scopedReader
 	r.bytes.Reset(data)
-	return r
+	return &r
 }
 
-func newSectionScopedReader(section *io.SectionReader) (r *scopedReader) {
-	return &scopedReader{section: section}
+func newSectionScopedReader(section *io.SectionReader) (out *scopedReader) {
+	var r scopedReader
+	r.section = section
+	return &r
 }
 
 // scopedReader wraps either an in-memory slice or a value-log SectionReader
@@ -25,6 +27,7 @@ type scopedReader struct {
 	closed  bool
 }
 
+// Read implements io.Reader over the pinned value until the callback returns.
 func (r *scopedReader) Read(p []byte) (n int, err error) {
 	if r.closed {
 		return 0, ErrReaderClosed
@@ -38,6 +41,7 @@ func (r *scopedReader) Read(p []byte) (n int, err error) {
 	}
 }
 
+// Seek implements io.Seeker over the pinned value until the callback returns.
 func (r *scopedReader) Seek(offset int64, whence int) (pos int64, err error) {
 	if r.closed {
 		return 0, ErrReaderClosed

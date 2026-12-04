@@ -8,54 +8,46 @@ import (
 	"github.com/mojura/kura/internal/tree"
 )
 
-type txOverlayEntry struct {
-	key    []byte
-	value  []byte
-	remove bool
-}
-
-func newIterator(s *snapshot, shard uint32, start, end, prefix []byte, verifyChecksum bool) (it *Iterator, err error) {
-	it = &Iterator{
-		generation:     s.generation,
-		epoch:          s.epoch,
-		epochTag:       s.epochTag,
-		shard:          shard,
-		root:           s.root,
-		prefix:         prefix,
-		end:            bytes.Clone(end),
-		verifyChecksum: verifyChecksum,
-	}
+func newIterator(s *snapshot, shard uint32, start, end, prefix []byte, verifyChecksum bool) (out *Iterator, err error) {
+	var it Iterator
+	it.generation = s.generation
+	it.epoch = s.epoch
+	it.epochTag = s.epochTag
+	it.shard = shard
+	it.root = s.root
+	it.prefix = prefix
+	it.end = bytes.Clone(end)
+	it.verifyChecksum = verifyChecksum
 	if end != nil && bytes.Compare(start, end) >= 0 {
-		return it, it.Close()
+		return &it, it.Close()
 	}
 
 	if it.cursor, err = tree.MakeCursor(s.generation.read, s.root, start); err != nil {
 		return nil, errors.Join(err, it.Close())
 	}
 
-	return it, nil
+	return &it, nil
 }
 
-func newTxIterator(tx *Tx, start, end, prefix []byte, overlay []txOverlayEntry, overlayIdx int, verifyChecksum bool) (it *Iterator, err error) {
-	it = &Iterator{
-		generation:     tx.view.generation,
-		root:           tx.view.root,
-		tx:             tx,
-		prefix:         prefix,
-		end:            bytes.Clone(end),
-		overlay:        overlay,
-		overlayIdx:     overlayIdx,
-		verifyChecksum: verifyChecksum,
-	}
+func newTxIterator(tx *Tx, start, end, prefix []byte, overlay []txOverlayEntry, overlayIdx int, verifyChecksum bool) (out *Iterator, err error) {
+	var it Iterator
+	it.generation = tx.view.generation
+	it.root = tx.view.root
+	it.tx = tx
+	it.prefix = prefix
+	it.end = bytes.Clone(end)
+	it.overlay = overlay
+	it.overlayIdx = overlayIdx
+	it.verifyChecksum = verifyChecksum
 	if end != nil && bytes.Compare(start, end) >= 0 {
-		return it, it.Close()
+		return &it, it.Close()
 	}
 
 	if it.cursor, err = tree.MakeCursor(tx.view.generation.read, tx.view.root, start); err != nil {
 		return nil, errors.Join(err, it.Close())
 	}
 
-	return it, nil
+	return &it, nil
 }
 
 // Iterator scans an immutable snapshot in ascending byte order. It releases

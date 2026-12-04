@@ -41,7 +41,7 @@ var (
 
 // NewStore opens or creates a store directory under an existing parent using
 // default options. One store at a time may open the same directory.
-func NewStore(dir string) (s *Store, err error) {
+func NewStore(dir string) (out *Store, err error) {
 	return NewStoreWithOptions(dir, Options{})
 }
 
@@ -49,7 +49,7 @@ func NewStore(dir string) (s *Store, err error) {
 // parent with the provided options. One store at a time may open the same
 // directory; concurrent opens return ErrStoreLocked. An unrecognized
 // Options.SyncMode returns ErrInvalidSyncMode.
-func NewStoreWithOptions(dir string, options Options) (s *Store, err error) {
+func NewStoreWithOptions(dir string, options Options) (out *Store, err error) {
 	if !options.SyncMode.Valid() {
 		return nil, ErrInvalidSyncMode
 	}
@@ -58,10 +58,9 @@ func NewStoreWithOptions(dir string, options Options) (s *Store, err error) {
 		return nil, err
 	}
 
-	s = &Store{
-		verifyValueChecksum: options.VerifyValueChecksum,
-		syncMode:            options.SyncMode,
-	}
+	var s Store
+	s.verifyValueChecksum = options.VerifyValueChecksum
+	s.syncMode = options.SyncMode
 	if s.lock, err = newStoreLock(dir); err != nil {
 		return nil, err
 	}
@@ -79,8 +78,8 @@ func NewStoreWithOptions(dir string, options Options) (s *Store, err error) {
 		epochTag:   g.activeEpoch.tag,
 		root:       g.index.Metadata().Root,
 	})
-	s.writer.start(s)
-	return s, nil
+	s.writer.start(&s)
+	return &s, nil
 }
 
 // Store is a persistent byte-keyed map. Its methods are safe for concurrent use.

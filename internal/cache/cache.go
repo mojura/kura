@@ -1,16 +1,19 @@
 package cache
 
 import (
-	"github.com/mojura/kura/internal/disk"
-
 	"container/list"
 	"sync"
 	"sync/atomic"
+
+	"github.com/mojura/kura/internal/disk"
 )
 
 // NewCache wraps a reader of immutable pages with a bounded SIEVE cache.
-func NewCache(load func(uint64) (*disk.Page, error), capacity int) (c *Cache) {
-	return &Cache{load: load, buckets: make([]atomic.Pointer[cacheBucket], max(0, capacity))}
+func NewCache(load func(uint64) (*disk.Page, error), capacity int) (out *Cache) {
+	var c Cache
+	c.load = load
+	c.buckets = make([]atomic.Pointer[cacheBucket], max(0, capacity))
+	return &c
 }
 
 // Cache publishes immutable hash buckets for lock-free lookups. The mutex

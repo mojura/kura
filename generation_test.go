@@ -853,6 +853,7 @@ func Test_Store_ConcurrentReadersCompactCloseStress(t *testing.T) {
 							}
 							steps++
 						}
+
 						if closeErr := errors.Join(it.Err(), it.Close()); closeErr != nil {
 							t.Errorf("Scan(%q) close: %v", key, closeErr)
 							return
@@ -1014,6 +1015,7 @@ func Test_Store_EpochPinningDelaysReclamation(t *testing.T) {
 		}
 		seen++
 	}
+
 	if iterErr := pinnedIt.Err(); iterErr != nil || seen != count {
 		close(releaseView)
 		_ = pinnedIt.Close()
@@ -1074,6 +1076,7 @@ func Test_Store_PageRecyclingCrashRecovery(t *testing.T) {
 			seed[i] = tree.Mutation{Key: keys[i], Value: val}
 			model[string(keys[i])] = val
 		}
+
 		if err = s.write(seed); err != nil {
 			t.Fatal(err)
 		}
@@ -1147,6 +1150,7 @@ func Test_Store_PageRecyclingCrashRecovery(t *testing.T) {
 					break
 				}
 			}
+
 			pending, err := g.index.StageCommitPages(root, offsets, pages)
 			if err == nil {
 				stageErrOnce = copyGenerationStoreSnapshot(dir, crashDir)
@@ -1213,6 +1217,7 @@ func Test_Store_PageRecyclingCrashRecovery(t *testing.T) {
 		for i := range garbage {
 			garbage[i] = 0xAA
 		}
+
 		_, wErr := f.WriteAt(garbage[:], newerSlotOffset)
 		if err = errors.Join(wErr, f.Close()); err != nil {
 			t.Fatal(err)
@@ -1290,6 +1295,7 @@ func Test_Store_ConcurrentRecyclingCompactClose(t *testing.T) {
 		keys[i] = append([]byte(prefix), bytes.Repeat([]byte{'k'}, 300-len(prefix))...)
 		seed[i] = tree.Mutation{Key: keys[i], Value: encodeVal(i, 1, i%2 == 1)}
 	}
+
 	if err = s.write(seed); err != nil {
 		t.Fatal(err)
 	}
@@ -1370,6 +1376,7 @@ func Test_Store_ConcurrentRecyclingCompactClose(t *testing.T) {
 							}
 							limit++
 						}
+
 						if closeErr := errors.Join(it.Err(), it.Close()); closeErr != nil {
 							t.Errorf("Scan close: %v", closeErr)
 							return
@@ -1401,6 +1408,7 @@ func Test_Store_ConcurrentRecyclingCompactClose(t *testing.T) {
 						Value: encodeVal(idx, seq, (idx+int(seq))%2 == 1),
 					}
 				}
+
 				if writeErr := s.write(batch); writeErr != nil {
 					if !errors.Is(writeErr, ErrClosed) {
 						t.Errorf("concurrent write: %v", writeErr)

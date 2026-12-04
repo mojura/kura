@@ -6,11 +6,11 @@ import (
 	"github.com/mojura/enkodo"
 )
 
-func newBucket(store *Store, base []byte, name ...string) (b *Bucket) {
-	return &Bucket{
-		store:  store,
-		prefix: encodeBucketPrefix(base, name...),
-	}
+func newBucket(store *Store, base []byte, name ...string) (out *Bucket) {
+	var b Bucket
+	b.store = store
+	b.prefix = encodeBucketPrefix(base, name...)
+	return &b
 }
 
 // Bucket is a lightweight, collision-safe keyspace view backed by a Store.

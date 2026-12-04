@@ -11,7 +11,7 @@ import (
 
 const streamKeyStackSize = 256
 
-func newStreamWriter(log *Log, key []byte) (sw *StreamWriter, err error) {
+func newStreamWriter(log *Log, key []byte) (out *StreamWriter, err error) {
 	if len(key) > math.MaxUint16 {
 		return nil, ErrInvalidRecord
 	}
@@ -47,14 +47,13 @@ func newStreamWriter(log *Log, key []byte) (sw *StreamWriter, err error) {
 		return nil, errors.Join(fmt.Errorf("begin value stream at offset %d: %w", offset, err), truncErr)
 	}
 
-	sw = &StreamWriter{
-		log:     log,
-		offset:  offset,
-		pos:     offset + prefixLen,
-		keyLen:  uint16(len(key)),
-		bodyCRC: crc32.Update(0, castagnoliTable, key),
-	}
-	return sw, nil
+	var sw StreamWriter
+	sw.log = log
+	sw.offset = offset
+	sw.pos = offset + prefixLen
+	sw.keyLen = uint16(len(key))
+	sw.bodyCRC = crc32.Update(0, castagnoliTable, key)
+	return &sw, nil
 }
 
 // StreamWriter appends a single large value record incrementally to a Log

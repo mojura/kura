@@ -2,12 +2,6 @@ package tree
 
 import "github.com/mojura/kura/internal/disk"
 
-type cursorFrame struct {
-	node   Node
-	offset uint64
-	next   int
-}
-
 // MakeCursor seeks to the first entry at or above start in the given root.
 func MakeCursor(read Reader, root uint64, start []byte) (c Cursor, err error) {
 	c.read = read

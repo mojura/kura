@@ -182,6 +182,7 @@ func Test_Cache_Invalidate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
 	if c.order.Len() != 3 {
 		t.Fatalf("cache order length after refill = %d, want 3", c.order.Len())
 	}

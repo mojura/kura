@@ -23,13 +23,6 @@ var (
 	errNodeTooLarge = errors.New("tree page exceeds capacity")
 )
 
-type nodeType byte
-
-const (
-	nodeLeaf nodeType = iota + 1
-	nodeBranch
-)
-
 func makeNode(p *disk.Page) (n Node, err error) {
 	var (
 		kind  = nodeType(p[0])
@@ -41,7 +34,11 @@ func makeNode(p *disk.Page) (n Node, err error) {
 		return n, errInvalidNode
 	}
 
-	return Node{data: p, kind: kind, count: count, free: free}, nil
+	n.data = p
+	n.kind = kind
+	n.count = count
+	n.free = free
+	return n, nil
 }
 
 // Node is a read-only view over a cached page. The header is checked on open,

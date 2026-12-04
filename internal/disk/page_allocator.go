@@ -29,13 +29,14 @@ type PageAllocator struct {
 // Next returns the next available physical page offset.
 func (a *PageAllocator) Next() (offset uint64) {
 	if a.cur.count == 0 {
-		if n := len(a.runs); n != 0 {
-			a.cur = a.runs[n-1]
-			a.runs = a.runs[:n-1]
-		} else {
+		switch n := len(a.runs); n {
+		case 0:
 			offset = a.nextOffset
 			a.nextOffset += PageSize
 			return offset
+		default:
+			a.cur = a.runs[n-1]
+			a.runs = a.runs[:n-1]
 		}
 	}
 

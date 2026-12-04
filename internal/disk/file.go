@@ -29,28 +29,29 @@ var (
 )
 
 // NewFile creates an exclusive index or recovers an existing one using SyncFull.
-func NewFile(path string, create bool) (d *File, err error) {
+func NewFile(path string, create bool) (out *File, err error) {
 	return NewFileWithSyncMode(path, create, SyncFull)
 }
 
 // NewFileWithSyncMode creates an exclusive index or recovers an existing one
 // using the specified sync mode.
-func NewFileWithSyncMode(path string, create bool, mode SyncMode) (d *File, err error) {
+func NewFileWithSyncMode(path string, create bool, mode SyncMode) (out *File, err error) {
 	if !mode.Valid() {
 		return nil, ErrInvalidSyncMode
 	}
 
-	d = &File{syncMode: mode}
+	var d File
+	d.syncMode = mode
 	d.nextMapSize.Store(segmentSize)
 	if d.file, err = os.OpenFile(path, openFlags(create), 0o600); err != nil {
 		return nil, fmt.Errorf("open index %q: %w", path, err)
 	}
 
 	if err = d.load(create); err != nil {
-		return nil, errors.Join(err, discardFile(d, path, create))
+		return nil, errors.Join(err, discardFile(&d, path, create))
 	}
 
-	return d, nil
+	return &d, nil
 }
 
 // File serves concurrent immutable page reads. The writer owns its commit state.
@@ -172,6 +173,7 @@ func (d *File) rebuildAllocRuns() {
 					sum += r.count
 				}
 			}
+
 			minRun = candidate
 			if sum >= d.freePages/2 {
 				break
@@ -307,7 +309,8 @@ func (d *File) ReadMapped(offset uint64) (p *Page, ok bool) {
 
 // Read loads one immutable page at an aligned data offset.
 func (d *File) Read(offset uint64) (p *Page, err error) {
-	if p, ok := d.ReadMapped(offset); ok {
+	var ok bool
+	if p, ok = d.ReadMapped(offset); ok {
 		return p, nil
 	}
 	if !ValidOffset(offset) {

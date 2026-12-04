@@ -391,6 +391,7 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 			t.Fatalf("pinned iterator across compaction entry %d: %v", i, itCompact.Err())
 		}
 	}
+
 	if itCompact.Next() || itCompact.Err() != nil || old.refCount() != 1 || old.closed.Load() {
 		t.Fatalf("itCompact did not release cleanly: refs=%d, err=%v", old.refCount(), itCompact.Err())
 	}
@@ -427,6 +428,7 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 			t.Fatalf("pinned iterator after Close/reopen entry %d: %v", i, itClose.Err())
 		}
 	}
+
 	if itClose.Next() || itClose.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
 		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refCount(), itClose.Err())
 	}
@@ -894,6 +896,7 @@ func Test_Store_CompactCloseWhileRebuilding(t *testing.T) {
 		for !s.closing.Load() && time.Now().Before(deadline) {
 			time.Sleep(time.Millisecond)
 		}
+
 		return nil
 	}
 
@@ -1076,6 +1079,7 @@ func Test_Store_MixedConcurrentStress(t *testing.T) {
 						return
 					}
 				}
+
 				if err = it.Err(); err != nil {
 					report(err)
 					return

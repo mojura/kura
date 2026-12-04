@@ -8,8 +8,8 @@ import (
 	"syscall"
 )
 
-func newStoreLock(dir string) (l *storeLock, err error) {
-	l = &storeLock{}
+func newStoreLock(dir string) (out *storeLock, err error) {
+	var l storeLock
 	if l.file, err = os.OpenFile(filepath.Join(dir, "LOCK"), os.O_RDWR|os.O_CREATE, 0o600); err != nil {
 		return nil, fmt.Errorf("open store lock: %w", err)
 	}
@@ -21,7 +21,7 @@ func newStoreLock(dir string) (l *storeLock, err error) {
 		return nil, err
 	}
 
-	return l, nil
+	return &l, nil
 }
 
 // storeLock keeps its file in place so every opener locks the same inode.

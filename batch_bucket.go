@@ -2,11 +2,11 @@ package kura
 
 import "github.com/mojura/enkodo"
 
-func newBatchBucket(batch *Batch, base []byte, name ...string) (bb *BatchBucket) {
-	return &BatchBucket{
-		batch:  batch,
-		prefix: encodeBucketPrefix(base, name...),
-	}
+func newBatchBucket(batch *Batch, base []byte, name ...string) (out *BatchBucket) {
+	var bb BatchBucket
+	bb.batch = batch
+	bb.prefix = encodeBucketPrefix(base, name...)
+	return &bb
 }
 
 // BatchBucket scopes Batch Put and Delete operations to a collision-safe bucket

@@ -778,6 +778,7 @@ func Test_Log_ConcurrentReadersMultiSegmentGrowth(t *testing.T) {
 			break
 		}
 	}
+
 	if err == nil {
 		err = batch.Flush()
 	}

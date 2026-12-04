@@ -26,8 +26,10 @@ const (
 	parallelFlushMin = 8
 )
 
-func newGeneration(dir string, create bool, syncMode SyncMode) (g *generation, err error) {
-	g = &generation{dir: dir, syncMode: syncMode}
+func newGeneration(dir string, create bool, syncMode SyncMode) (out *generation, err error) {
+	var g generation
+	g.dir = dir
+	g.syncMode = syncMode
 	if g.index, err = disk.NewFileWithSyncMode(filepath.Join(dir, indexFile), create, disk.SyncMode(syncMode)); err != nil {
 		return nil, err
 	}
@@ -38,9 +40,9 @@ func newGeneration(dir string, create bool, syncMode SyncMode) (g *generation, e
 
 	g.pages = cache.NewCache(g.index.Read, cachePages)
 	g.read = g.readPage
-	g.activeEpoch = newReadEpoch(g, epochTagStep)
+	g.activeEpoch = newReadEpoch(&g, epochTagStep)
 	g.refs.Store(2)
-	return g, nil
+	return &g, nil
 }
 
 // A store owns the base reference to its active generation while retired is
@@ -191,13 +193,15 @@ func (g *generation) refCount() (total int64) {
 	for _, e := range g.quarantine {
 		total += e.pinCount()
 	}
+
 	g.epochMu.Unlock()
 
 	return total
 }
 
 func (g *generation) readPage(offset uint64) (p *disk.Page, err error) {
-	if p, ok := g.index.ReadMapped(offset); ok {
+	var ok bool
+	if p, ok = g.index.ReadMapped(offset); ok {
 		return p, nil
 	}
 

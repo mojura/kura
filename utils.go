@@ -263,7 +263,7 @@ func loadGeneration(dir string, syncMode SyncMode) (g *generation, err error) {
 		return nil, fmt.Errorf("read generation manifest: %w", err)
 	}
 
-	name, ok := strings.CutSuffix(string(data), "\n")
+	var name, ok = strings.CutSuffix(string(data), "\n")
 	if !ok || !strings.HasPrefix(name, generationPrefix) || filepath.Base(name) != name || strings.ContainsAny(name, "\r\n") {
 		return nil, fmt.Errorf("invalid generation manifest in %q", dir)
 	}

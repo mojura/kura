@@ -14,12 +14,6 @@ const (
 	sortBatchMinOps = 8
 )
 
-type writeRequest struct {
-	mutations []tree.Mutation
-	barrier   func() error
-	result    chan error
-}
-
 // writer orders requests and serializes queue closure with submission.
 type writer struct {
 	mu       sync.RWMutex
@@ -78,7 +72,7 @@ func (w *writer) run(s *Store, requests <-chan writeRequest) {
 		}
 
 		batch[0] = req
-		n, barrier := w.collect(requests, &batch)
+		var n, barrier = w.collect(requests, &batch)
 		w.commit(s, batch[:n])
 		clear(batch[:n])
 		if barrier.barrier != nil {
@@ -104,7 +98,7 @@ func (w *writer) collect(requests <-chan writeRequest, batch *[groupLimit]writeR
 }
 
 func (w *writer) commit(s *Store, batch []writeRequest) {
-	err := s.commit(batch)
+	var err = s.commit(batch)
 	for _, req := range batch {
 		req.result <- err
 	}
