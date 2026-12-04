@@ -106,9 +106,10 @@ func Test_Store_MixedTreeEdits(t *testing.T) {
 	var model = make(map[string][]byte)
 	var random = rand.New(rand.NewSource(1))
 	var pool [][]byte
-	for i := 0; i < 96; i++ {
-		var key = []byte{byte(i + 50)}
-		pool = append(pool, key, bytes.Repeat(key, tree.MaxKeySize))
+	for i := 0; i < 240; i++ {
+		var key = []byte{byte(i >> 8), byte(i)}
+		var long = append(bytes.Clone(key), bytes.Repeat([]byte{byte(i)}, tree.MaxKeySize-len(key))...)
+		pool = append(pool, key, long)
 	}
 
 	var initial []tree.Mutation

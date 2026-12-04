@@ -1,13 +1,26 @@
 package kura
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mojura/kura/internal/tree"
 )
+
+func mutationsSorted(muts []tree.Mutation) (sorted bool) {
+	for i := 1; i < len(muts); i++ {
+		if bytes.Compare(muts[i-1].Key, muts[i].Key) > 0 {
+			return false
+		}
+	}
+
+	return true
+}
 
 func keyShard(key []byte) (shard uint32) {
 	var (

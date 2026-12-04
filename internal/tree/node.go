@@ -252,6 +252,61 @@ func (n Node) entryWithEnd(i, end int) (entry Entry, start int, err error) {
 	return entry, start, nil
 }
 
+// decodeCells decodes all slots in a single forward pass with cached cell bounds.
+func (n Node) decodeCells(dst []cell, parent uint64) (err error) {
+	if len(dst) != n.count || uint(n.count) > maxNodeSlots {
+		return errInvalidNode
+	}
+
+	var (
+		data = n.data[:]
+		end  = disk.PageSize
+		free = n.free
+		last = n.count - 1
+		dir  = data[nodeHeaderSize : nodeHeaderSize+n.count*slotSize]
+	)
+
+	for i := range dst {
+		if len(dir) < slotSize {
+			return errInvalidNode
+		}
+
+		var start = int(binary.LittleEndian.Uint16(dir[hintSize:slotSize]))
+		dir = dir[slotSize:]
+		if uint(start) > disk.PageSize-keyLengthSize || uint(end) > disk.PageSize || start < free || (i == last && start != free) {
+			return errInvalidNode
+		}
+
+		var keyStart = start + keyLengthSize
+		if keyStart > end {
+			return errInvalidNode
+		}
+
+		var (
+			keyLength = int(binary.LittleEndian.Uint16(data[start:keyStart]))
+			raw       = data[keyStart:end:end]
+		)
+
+		if keyLength > MaxKeySize || keyLength > len(raw) {
+			return errInvalidNode
+		}
+
+		var c = cell{key: raw[:keyLength:keyLength]}
+		if err = c.decode(n.kind, raw[keyLength:]); err != nil {
+			return err
+		}
+
+		if c.child >= parent {
+			return errInvalidNode
+		}
+
+		dst[i] = c
+		end = start
+	}
+
+	return nil
+}
+
 // cell returns key and value slices that alias immutable page data.
 func (n Node) cell(i int) (c cell, err error) {
 	var body []byte

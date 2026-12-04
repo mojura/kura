@@ -63,6 +63,65 @@ func packNode(p *disk.Page, kind nodeType, cells []cell) (err error) {
 	return nil
 }
 
+// packSortedNode writes valid, strictly sorted cells into a page in a single pass.
+// Callers must guarantee cells are strictly sorted and valid for kind.
+func packSortedNode(p *disk.Page, kind nodeType, cells []cell, usedSize int) (err error) {
+	if (kind != nodeLeaf && kind != nodeBranch) || (kind == nodeBranch && len(cells) == 0) {
+		return errInvalidNode
+	}
+
+	if usedSize < nodeHeaderSize || usedSize > disk.PageSize {
+		return errNodeTooLarge
+	}
+
+	var (
+		buf    = p[:disk.PageSize]
+		dirEnd = nodeHeaderSize + len(cells)*slotSize
+		free   = disk.PageSize
+	)
+
+	if dirEnd > disk.PageSize {
+		return errNodeTooLarge
+	}
+
+	var dir = buf[nodeHeaderSize:dirEnd]
+	for _, c := range cells {
+		if len(c.key) > MaxKeySize {
+			return errInvalidNode
+		}
+
+		var (
+			payload = c.payloadSize(kind)
+			prev    = free
+		)
+
+		free -= payload
+		if free < dirEnd || free > prev || prev > disk.PageSize {
+			return errNodeTooLarge
+		}
+
+		if len(dir) < slotSize {
+			return errNodeTooLarge
+		}
+
+		binary.BigEndian.PutUint32(dir[:hintSize], keyPrefix(c.key))
+		binary.LittleEndian.PutUint16(dir[hintSize:slotSize], uint16(free))
+		dir = dir[slotSize:]
+		c.encode(kind, buf[free:prev])
+	}
+
+	if free < dirEnd || free > disk.PageSize {
+		return errNodeTooLarge
+	}
+
+	clear(buf[dirEnd:free])
+	buf[0] = byte(kind)
+	binary.LittleEndian.PutUint16(buf[1:3], uint16(len(cells)))
+	binary.LittleEndian.PutUint16(buf[3:5], uint16(free))
+	buf[5], buf[6], buf[7] = 0, 0, 0
+	return nil
+}
+
 func nodeSize(kind nodeType, cells []cell) (size int) {
 	size = nodeHeaderSize
 	for _, c := range cells {

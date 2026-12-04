@@ -304,12 +304,8 @@ func (s *Store) commit(batch []writeRequest) (err error) {
 
 	s.writer.edit.Reset(view.generation.read, view.root)
 	defer s.writer.edit.Reset(nil, 0)
-	for _, req := range batch {
-		for _, m := range req.mutations {
-			if err = s.writer.edit.Apply(m); err != nil {
-				return err
-			}
-		}
+	if err = s.writer.applyBatch(batch); err != nil {
+		return err
 	}
 
 	s.writer.batch.Reset(view.generation.values)

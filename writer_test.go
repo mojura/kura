@@ -262,3 +262,89 @@ func Test_Store_CloseReleasesBatchBuffer(t *testing.T) {
 		t.Fatal("writer batch was not cleared on close")
 	}
 }
+
+func Test_Writer_SortedBatchPreservesDuplicateOrder(t *testing.T) {
+	var (
+		dir  = t.TempDir()
+		s    = openTestStore(t, dir)
+		ext1 = bytes.Repeat([]byte("a"), 256)
+		ext2 = bytes.Repeat([]byte("b"), 256)
+	)
+
+	if err := s.write([]tree.Mutation{
+		{Key: []byte("k-del-put"), Value: []byte("initial")},
+		{Key: []byte("k-put-del"), Value: []byte("initial")},
+		{Key: []byte("k-keep"), Value: []byte("stay")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Single unsorted batch (>= sortBatchMinOps) with Put+Put, Put+Delete, Delete+Put.
+	var single = []tree.Mutation{
+		{Key: []byte("z-tail"), Value: []byte("z")},
+		{Key: []byte("k-put-put"), Value: []byte("v1")},
+		{Key: []byte("m-mid"), Value: ext1},
+		{Key: []byte("k-put-del"), Value: []byte("updated")},
+		{Key: []byte("k-del-put"), Remove: true},
+		{Key: []byte("b-early"), Value: []byte("b")},
+		{Key: []byte("k-put-put"), Value: ext2},
+		{Key: []byte("k-put-del"), Remove: true},
+		{Key: []byte("k-del-put"), Value: []byte("reborn")},
+		{Key: []byte("a-first"), Value: []byte("a")},
+		{Key: []byte("k-toggle"), Value: []byte("t1")},
+		{Key: []byte("k-toggle"), Remove: true},
+		{Key: []byte("k-toggle"), Value: []byte("t2")},
+	}
+	if err := s.write(single); err != nil {
+		t.Fatal(err)
+	}
+
+	var want = map[string][]byte{
+		"a-first":   []byte("a"),
+		"b-early":   []byte("b"),
+		"k-del-put": []byte("reborn"),
+		"k-keep":    []byte("stay"),
+		"k-put-put": ext2,
+		"k-toggle":  []byte("t2"),
+		"m-mid":     ext1,
+		"z-tail":    []byte("z"),
+	}
+	assertStoreContents(t, s, want)
+
+	// Multi-request unsorted group (>= sortBatchMinOps) exercising duplicate keys across requests.
+	var group = []writeRequest{
+		{mutations: []tree.Mutation{{Key: []byte("z-tail"), Value: []byte("z2")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: []byte("k-put-put"), Value: []byte("inline-final")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: []byte("m-mid"), Remove: true}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: []byte("c-new"), Value: []byte("c1")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: []byte("k-toggle"), Remove: true}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: []byte("c-new"), Value: []byte("c2")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: []byte("a-first"), Remove: true}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: []byte("a-first"), Value: []byte("a2")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: []byte("k-put-del"), Value: []byte("resurrected")}}, result: make(chan error, 1)},
+	}
+	s.writer.commit(s, group)
+	for i, req := range group {
+		if err := <-req.result; err != nil {
+			t.Fatalf("group request %d: %v", i, err)
+		}
+	}
+
+	want = map[string][]byte{
+		"a-first":   []byte("a2"),
+		"b-early":   []byte("b"),
+		"c-new":     []byte("c2"),
+		"k-del-put": []byte("reborn"),
+		"k-keep":    []byte("stay"),
+		"k-put-del": []byte("resurrected"),
+		"k-put-put": []byte("inline-final"),
+		"z-tail":    []byte("z2"),
+	}
+	assertStoreContents(t, s, want)
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	assertStoreContents(t, openTestStore(t, dir), want)
+}
