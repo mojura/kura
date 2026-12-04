@@ -11,15 +11,31 @@ import (
 const durableBatchSize = 1_000
 
 // BenchmarkKuraDurableWrites measures durable single-key Put and 1,000-key
-// Batch/Apply commits on Kura (SyncFull default).
+// Batch/Apply commits on Kura under SyncFull (default) and SyncNormal.
 func BenchmarkKuraDurableWrites(b *testing.B) {
+	var modes = []struct {
+		name string
+		mode SyncMode
+	}{
+		{name: "SyncFull", mode: SyncFull},
+		{name: "SyncNormal", mode: SyncNormal},
+	}
+
+	for _, tc := range modes {
+		b.Run(tc.name, func(b *testing.B) {
+			benchmarkKuraWrites(b, Options{SyncMode: tc.mode})
+		})
+	}
+}
+
+func benchmarkKuraWrites(b *testing.B, options Options) {
 	b.Run("SinglePut", func(b *testing.B) {
 		var (
 			s   *Store
 			err error
 		)
 
-		if s, err = NewStore(b.TempDir()); err != nil {
+		if s, err = NewStoreWithOptions(b.TempDir(), options); err != nil {
 			b.Fatal(err)
 		}
 		b.Cleanup(func() {
@@ -51,7 +67,7 @@ func BenchmarkKuraDurableWrites(b *testing.B) {
 			err error
 		)
 
-		if s, err = NewStore(b.TempDir()); err != nil {
+		if s, err = NewStoreWithOptions(b.TempDir(), options); err != nil {
 			b.Fatal(err)
 		}
 		b.Cleanup(func() {

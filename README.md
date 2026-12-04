@@ -170,17 +170,17 @@ if err := store.BackupToDir("./backup"); err != nil {
 
 ## Benchmarks
 
-Measured on `Apple M3` (`darwin/arm64`, `go1.27.2`) against [bbolt v1.5.0](https://github.com/etcd-io/bbolt/tree/v1.5.0), [LMDB (`lmdb-go v1.9.4`)](https://github.com/PowerDNS/lmdb-go/tree/v1.9.4), and [BadgerDB v4.9.6](https://github.com/dgraph-io/badger/tree/v4.9.6) (3-run medians):
+Measured on `Apple M3` (`darwin/arm64`, `go1.27.3`) against [bbolt v1.5.0](https://github.com/etcd-io/bbolt/tree/v1.5.0), [LMDB (`lmdb-go v1.9.4`)](https://github.com/PowerDNS/lmdb-go/tree/v1.9.4), and [BadgerDB v4.9.6](https://github.com/dgraph-io/badger/tree/v4.9.6) (3-run medians):
 
-| Workload | Kura (`SyncFull`) | bbolt | LMDB | BadgerDB |
-| :--- | :--- | :--- | :--- | :--- |
-| **Point Read (32 B)** | **113.8 ns/op** (`1 alloc`) | 401.7 ns/op (`10 allocs`) | 867.6 ns/op (`2 allocs`) | 1,783 ns/op (`17 allocs`) |
-| **Point Read (512 B)** | **173.2 ns/op** (`1 alloc`) | 466.4 ns/op (`10 allocs`) | 921.9 ns/op (`2 allocs`) | 2,014 ns/op (`17 allocs`) |
-| **Concurrent Reads (8 goroutines)** | **8.19M reads/s** (`122 ns/op`) | 1.46M reads/s (`684 ns/op`) | 422K reads/s (`2,369 ns/op`) | 789K reads/s (`1,268 ns/op`) |
-| **Range Scan (1,000 keys)** | **60.3 µs/op** (`16.6M keys/s`) | 66.4 µs/op (`15.1M keys/s`) | 103.0 µs/op (`9.7M keys/s`) | 368.7 µs/op (`2.7M keys/s`) |
-| **Single-Key Write (durable)** | 9.34 ms/op (`107 ops/s`) | 8.08 ms/op (`124 ops/s`) | 4.11 ms/op (`244 ops/s`) | **24.8 µs/op** (`40.4K ops/s`)\* |
-| **Batched Write (1,000 keys/tx)** | 11.56 ms/op (`86.5K keys/s`) | 10.24 ms/op (`97.7K keys/s`) | 5.21 ms/op (`192K keys/s`) | **0.81 ms/op** (`1.23M keys/s`)\* |
+| Workload | Kura (`SyncFull`) | Kura (`SyncNormal`) | bbolt | LMDB | BadgerDB |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Point Read (32 B)** | **121.5 ns/op** (`1 alloc`) | *(same)* | 401.7 ns/op (`10 allocs`) | 867.6 ns/op (`2 allocs`) | 1,783 ns/op (`17 allocs`) |
+| **Point Read (512 B)** | **178.2 ns/op** (`1 alloc`) | *(same)* | 466.4 ns/op (`10 allocs`) | 921.9 ns/op (`2 allocs`) | 2,014 ns/op (`17 allocs`) |
+| **Concurrent Reads (8 goroutines)** | **8.38M reads/s** (`119 ns/op`) | *(same)* | 1.46M reads/s (`684 ns/op`) | 422K reads/s (`2,369 ns/op`) | 789K reads/s (`1,268 ns/op`) |
+| **Range Scan (1,000 keys)** | **59.2 µs/op** (`16.9M keys/s`) | *(same)* | 66.4 µs/op (`15.1M keys/s`) | 103.0 µs/op (`9.7M keys/s`) | 368.7 µs/op (`2.7M keys/s`) |
+| **Single-Key Write (durable)** | 8.11 ms/op (`123 ops/s`) | 49.9 µs/op (`20.0K ops/s`)\* | 8.08 ms/op (`124 ops/s`) | 4.11 ms/op (`244 ops/s`) | **24.8 µs/op** (`40.4K ops/s`)\* |
+| **Batched Write (1,000 keys/tx)** | 12.22 ms/op (`81.8K keys/s`) | **0.24 ms/op** (`4.18M keys/s`)\* | 10.24 ms/op (`97.7K keys/s`) | 5.21 ms/op (`192K keys/s`) | 0.81 ms/op (`1.23M keys/s`)\* |
 
-- **Reads & scans:** Warm 1,000,000-key dataset (4 B keys; 50% 32 B inline, 50% 512 B external) using caller-owned copies (`Get` / `Clone` / `ValueCopy`). Kura also offers zero-copy `View` / `*View` reads (`0 allocs/op`).
-- **Durability parity (macOS):** Kura `SyncFull` (default) and `bbolt` (`NoSync: false`) each issue 2× `F_FULLFSYNC` barriers per commit; `LMDB` issues 1× `F_FULLFSYNC` + an `O_DSYNC` metapage; \*`BadgerDB` (`SyncWrites: true`) calls `msync(MS_SYNC)` without `F_FULLFSYNC` (comparable to POSIX `fsync()` / Kura `SyncNormal`). See [durability-parity.md](benchmarks/performance/durability-parity.md) for details.
-- **Reproduce:** Third-party harnesses live in isolated modules under [`benchmarks/`](benchmarks/) (`bbolt.mod`, `lmdb.mod`, `badger.mod`) so root `go.mod` stays stdlib-only. Run with `go test -run '^$' -bench 'BenchmarkKura(ReadPaths/Million/Mixed/(GetInline|GetExternal|Scan1000)|ConcurrentPointRead/8|DurableWrites)' -benchmem -count=3 .` (and `-mod=readonly -modfile=benchmarks/<engine>.mod -tags=<engine>` for comparison engines).
+- **Reads & scans:** Warm 1,000,000-key dataset (4 B keys; 50% 32 B inline, 50% 512 B external) using caller-owned copies (`Get` / `Clone` / `ValueCopy`). Read paths are unaffected by `SyncMode`. Kura also offers zero-copy `View` / `*View` reads (`0 allocs/op`).
+- **Durability parity (macOS):** Kura `SyncFull` (default) and `bbolt` (`NoSync: false`) each issue 2× `F_FULLFSYNC` barriers per commit; `LMDB` issues 1× `F_FULLFSYNC` + an `O_DSYNC` metapage; \*Kura `SyncNormal` (`syscall.Fsync`) and `BadgerDB` (`SyncWrites: true`, `msync(MS_SYNC)`) both omit `F_FULLFSYNC` volatile drive-cache flushes (OS-crash-safe durability). See [durability-parity.md](benchmarks/performance/durability-parity.md) for details.
+- **Reproduce:** Third-party harnesses live in isolated modules under [`benchmarks/`](benchmarks/) (`bbolt.mod`, `lmdb.mod`, `badger.mod`) so root `go.mod` stays stdlib-only. Run Kura writes with `go test -run '^$' -bench '^BenchmarkKuraDurableWrites$' -benchmem -count=3 .`, reads with `go test -run '^$' -bench '^BenchmarkKuraReadPaths$/^Million$/^Mixed$/^(GetInline|GetExternal|Scan1000)$' -benchmem -count=3 .` and `go test -run '^$' -bench '^BenchmarkKuraConcurrentPointRead$/^8$' -benchmem -count=3 .`, and comparison engines with `-mod=readonly -modfile=benchmarks/<engine>.mod -tags=<engine>`.
