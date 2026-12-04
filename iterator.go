@@ -13,6 +13,7 @@ func newIterator(s *snapshot, shard uint32, start, end []byte, verifyChecksum bo
 		epoch:          s.epoch,
 		epochTag:       s.epochTag,
 		shard:          shard,
+		root:           s.root,
 		end:            bytes.Clone(end),
 		verifyChecksum: verifyChecksum,
 	}
@@ -35,6 +36,7 @@ type Iterator struct {
 	epoch          *readEpoch
 	epochTag       uint64
 	shard          uint32
+	root           uint64
 	cursor         tree.Cursor
 	end            []byte
 	keyView        []byte
@@ -45,6 +47,27 @@ type Iterator struct {
 	err            error
 	verifyChecksum bool
 	copied         bool
+}
+
+// Seek positions the iterator at the first entry with key >= target and
+// returns whether an entry is available. Check Err after it returns false.
+func (it *Iterator) Seek(key []byte) (ok bool) {
+	it.keyView, it.valueView = nil, nil
+	it.key, it.value = nil, nil
+	it.copied = false
+	if it.generation == nil || it.err != nil {
+		return false
+	}
+	if it.end != nil && bytes.Compare(key, it.end) >= 0 {
+		return it.stop(nil)
+	}
+
+	var err error
+	if err = it.cursor.Seek(it.root, key); err != nil {
+		return it.stop(err)
+	}
+
+	return it.Next()
 }
 
 // Next advances to the next entry. Check Err after it returns false.
@@ -72,19 +95,19 @@ func (it *Iterator) Next() (ok bool) {
 }
 
 // KeyView returns a read-only view of the key at the current entry. The slice
-// is valid until the next call to Next or Close and must not be modified.
+// is valid until the next call to Next, Seek, or Close and must not be modified.
 func (it *Iterator) KeyView() (key []byte) {
 	return it.keyView
 }
 
 // ValueView returns a read-only view of the value at the current entry. The
-// slice is valid until the next call to Next or Close and must not be modified.
+// slice is valid until the next call to Next, Seek, or Close and must not be modified.
 func (it *Iterator) ValueView() (value []byte) {
 	return it.valueView
 }
 
 // Key returns a caller-owned copy of the key at the current entry, or nil
-// before Next succeeds or after iteration ends.
+// before Next or Seek succeeds or after iteration ends.
 func (it *Iterator) Key() (key []byte) {
 	if it.keyView == nil && it.valueView == nil {
 		return nil
@@ -97,7 +120,7 @@ func (it *Iterator) Key() (key []byte) {
 }
 
 // Value returns a caller-owned copy of the value at the current entry, or nil
-// before Next succeeds or after iteration ends.
+// before Next or Seek succeeds or after iteration ends.
 func (it *Iterator) Value() (value []byte) {
 	if it.keyView == nil && it.valueView == nil {
 		return nil
@@ -125,6 +148,7 @@ func (it *Iterator) Close() (err error) {
 	it.epoch = nil
 	it.epochTag = 0
 	it.shard = 0
+	it.root = 0
 	it.cursor = tree.Cursor{}
 	it.end, it.keyView, it.valueView = nil, nil, nil
 	it.key, it.value, it.scratch = nil, nil, nil

@@ -63,6 +63,7 @@ type generation struct {
 	epochPool    []*readEpoch
 	readyEpochs  []*readEpoch
 	refs         atomic.Int64
+	pinnedCount  *atomic.Int64
 	retired      atomic.Bool
 	closed       atomic.Bool
 }
@@ -168,6 +169,9 @@ func (g *generation) retire() (err error) {
 func (g *generation) closeFiles() (err error) {
 	err = errors.Join(g.index.Close(), g.values.Close())
 	g.closed.Store(true)
+	if g.pinnedCount != nil {
+		g.pinnedCount.Add(-1)
+	}
 	return err
 }
 

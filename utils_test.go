@@ -10,8 +10,13 @@ import (
 
 func openTestStore(t *testing.T, dir string) (s *Store) {
 	t.Helper()
+	return openTestStoreWithOptions(t, dir, Options{})
+}
+
+func openTestStoreWithOptions(t *testing.T, dir string, options Options) (s *Store) {
+	t.Helper()
 	var err error
-	if s, err = NewStore(dir); err != nil {
+	if s, err = NewStoreWithOptions(dir, options); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

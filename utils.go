@@ -5,12 +5,25 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
+
+func validatePutSizes(keyLen, valueLen int) (err error) {
+	if keyLen > tree.MaxKeySize {
+		return ErrKeyTooLarge
+	}
+	if uint64(valueLen) > math.MaxUint32 || uint64(valueLen)+uint64(keyLen)+valuelog.HeaderSize > math.MaxInt {
+		return ErrValueTooLarge
+	}
+
+	return nil
+}
 
 func mutationsSorted(muts []tree.Mutation) (sorted bool) {
 	for i := 1; i < len(muts); i++ {
@@ -43,6 +56,19 @@ func keyShard(key []byte) (shard uint32) {
 	return (h ^ (h >> 15)) & refShardMask
 }
 
+func prefixEnd(prefix []byte) (end []byte) {
+	for i := len(prefix) - 1; i >= 0; i-- {
+		if prefix[i] < 0xff {
+			end = make([]byte, i+1)
+			copy(end, prefix[:i+1])
+			end[i]++
+			return end
+		}
+	}
+
+	return nil
+}
+
 func nextEpochTag(cur uint64) (tag uint64) {
 	tag = (cur + epochTagStep) &^ epochSealedBit
 	if tag == 0 {
@@ -60,6 +86,42 @@ func prepareStoreDirectory(path string) (dir string, err error) {
 		return "", fmt.Errorf("create store directory %q: %w", dir, err)
 	}
 	return dir, nil
+}
+
+func prepareBackupDirectory(path string) (dir string, err error) {
+	if path == "" {
+		return "", errors.New("backup directory must not be empty")
+	}
+	if dir, err = filepath.Abs(path); err != nil {
+		return "", fmt.Errorf("resolve backup directory: %w", err)
+	}
+	if err = os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create backup directory %q: %w", dir, err)
+	}
+
+	var entries []os.DirEntry
+	if entries, err = os.ReadDir(dir); err != nil {
+		return "", fmt.Errorf("read backup directory %q: %w", dir, err)
+	}
+	if len(entries) > 0 {
+		return "", fmt.Errorf("backup directory %q is not empty", dir)
+	}
+
+	return dir, nil
+}
+
+func cleanupBackup(dst *generation, dstDir string, renamed bool) (err error) {
+	if renamed {
+		var manifest = filepath.Join(dstDir, currentFile)
+		if removeErr := os.Remove(manifest); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("remove backup manifest %q: %w", manifest, removeErr))
+		}
+	}
+	if dst != nil {
+		err = errors.Join(err, dst.discard())
+	}
+
+	return err
 }
 
 func syncDirectory(path string) (err error) {

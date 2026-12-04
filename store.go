@@ -4,13 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 
+	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/tree"
-	"github.com/mojura/kura/internal/valuelog"
 )
 
 const maxPooledScratch = 1 << 20
@@ -64,6 +63,8 @@ func NewStoreWithOptions(dir string, options Options) (s *Store, err error) {
 		return nil, errors.Join(err, s.lock.close())
 	}
 
+	g.pinnedCount = &s.pinnedGenerations
+	s.pinnedGenerations.Add(1)
 	s.live.Store(&snapshot{
 		generation: g,
 		epoch:      g.activeEpoch,
@@ -80,6 +81,8 @@ type Store struct {
 	writer              writer
 	compactMu           sync.Mutex
 	closing             atomic.Bool
+	pinnedGenerations   atomic.Int64
+	compactions         atomic.Uint64
 	lock                *storeLock
 	verifyValueChecksum bool
 	syncMode            SyncMode
@@ -211,11 +214,8 @@ func (s *Store) Read(key []byte, fn func(r io.ReadSeeker) error) (err error) {
 // Keys exceeding 1,971 bytes return ErrKeyTooLarge; values exceeding the
 // supported log record size return ErrValueTooLarge.
 func (s *Store) Put(key, value []byte) (err error) {
-	if len(key) > tree.MaxKeySize {
-		return ErrKeyTooLarge
-	}
-	if uint64(len(value)) > math.MaxUint32 || uint64(len(value))+uint64(len(key))+valuelog.HeaderSize > math.MaxInt {
-		return ErrValueTooLarge
+	if err = validatePutSizes(len(key), len(value)); err != nil {
+		return err
 	}
 
 	return s.write([]tree.Mutation{{Key: key, Value: value}})
@@ -232,10 +232,35 @@ func (s *Store) Delete(key []byte) (err error) {
 	return s.write([]tree.Mutation{{Key: key, Remove: true}})
 }
 
+// Apply commits all operations in b atomically in a single snapshot, with
+// durability governed by Options.SyncMode. All operations are validated before
+// any mutation is applied; an invalid key or value returns ErrKeyTooLarge or
+// ErrValueTooLarge without modifying the store. A nil or empty batch succeeds
+// on an open store and returns ErrClosed on a closed store.
+func (s *Store) Apply(b *Batch) (err error) {
+	if s.closing.Load() {
+		return ErrClosed
+	}
+	if b == nil || b.Len() == 0 {
+		return nil
+	}
+	if err = b.validate(); err != nil {
+		return err
+	}
+
+	return s.write(b.mutations())
+}
+
 // Scan captures the current snapshot and returns an ordered iterator over
 // [start, end). A nil bound is unbounded. Close the iterator if stopping early.
 func (s *Store) Scan(start, end []byte) (it *Iterator, err error) {
 	return s.scan(start, end, s.verifyValueChecksum)
+}
+
+// ScanPrefix captures the current snapshot and returns an ordered iterator over
+// all entries whose key begins with prefix. Close the iterator if stopping early.
+func (s *Store) ScanPrefix(prefix []byte) (it *Iterator, err error) {
+	return s.Scan(prefix, prefixEnd(prefix))
 }
 
 func (s *Store) scan(start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
@@ -250,6 +275,76 @@ func (s *Store) scan(start, end []byte, verifyChecksum bool) (it *Iterator, err 
 	}
 
 	return newIterator(view, shard, start, end, verifyChecksum)
+}
+
+// Stats returns a point-in-time snapshot of store size and lifecycle metrics.
+// It is lock-free and safe to call concurrently or after Close.
+func (s *Store) Stats() (stats Stats) {
+	stats.PinnedGenerations = s.pinnedGenerations.Load()
+	stats.Compactions = s.compactions.Load()
+
+	var view = s.live.Load()
+	if view == nil {
+		return stats
+	}
+
+	var g = view.generation
+	stats.TxID = g.index.TxID()
+	stats.IndexBytes = int64(g.index.PageCount()) * disk.PageSize
+	stats.ValueLogBytes = int64(g.values.Size())
+	stats.FreeIndexBytes = int64(g.index.FreePageCount()) * disk.PageSize
+	return stats
+}
+
+// BackupToDir writes a consistent, crash-safe snapshot of the store into an
+// empty directory without blocking concurrent reads, writes, or compactions.
+// BackupToDir verifies value-log checksums unconditionally and syncs the
+// backup files with SyncFull regardless of the source store's SyncMode.
+func (s *Store) BackupToDir(dstDir string) (err error) {
+	var view *snapshot
+	if view, err = s.pin(0); err != nil {
+		return err
+	}
+
+	var it *Iterator
+	if it, err = newIterator(view, 0, nil, nil, true); err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, it.Close())
+	}()
+
+	if dstDir, err = prepareBackupDirectory(dstDir); err != nil {
+		return err
+	}
+
+	var (
+		dst     *generation
+		renamed bool
+		done    bool
+	)
+
+	defer func() {
+		if !done {
+			err = errors.Join(err, cleanupBackup(dst, dstDir, renamed))
+		}
+	}()
+
+	if dst, err = createDetachedGeneration(dstDir, SyncFull); err != nil {
+		return err
+	}
+	if _, err = dst.rebuild(it, nil); err != nil {
+		return err
+	}
+	if renamed, err = dst.publish(); err != nil {
+		return err
+	}
+	if err = dst.retire(); err != nil {
+		return err
+	}
+
+	done = true
+	return nil
 }
 
 // Compact rewrites live records into a new index and value log without pausing
@@ -551,6 +646,8 @@ func (s *Store) finishCompaction(dst *generation, rebuiltRoot uint64, manifest s
 			}
 
 			published = true
+			dst.pinnedCount = &s.pinnedGenerations
+			s.pinnedGenerations.Add(1)
 			s.live.Store(&snapshot{
 				generation: dst,
 				epoch:      dst.activeEpoch,
@@ -565,6 +662,7 @@ func (s *Store) finishCompaction(dst *generation, rebuiltRoot uint64, manifest s
 				return errors.Join(finErr, old.retire())
 			}
 
+			s.compactions.Add(1)
 			return old.retire()
 		},
 	})
