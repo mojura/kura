@@ -38,6 +38,18 @@ func (b *Bucket) Put(key, value []byte) (err error) {
 	return b.store.putPrefixed(b.prefix, key, value)
 }
 
+// Write invokes fn with a scoped io.Writer that streams the value for key in
+// the bucket directly into the store, replacing any existing entry. The writer
+// is invalidated before Write returns; calling Write on an escaped writer fails
+// with ErrClosed. If fn returns an error or panics, no change is committed.
+func (b *Bucket) Write(key []byte, fn func(w io.Writer) error) (err error) {
+	if b == nil || b.store == nil {
+		return ErrClosed
+	}
+
+	return b.store.writeStreamPrefixed(b.prefix, key, fn)
+}
+
 // PutValue encodes val with enkodo and commits the resulting bytes under key in
 // the bucket. It returns ErrClosed if the bucket has no backing store or
 // ErrNilValue if val is nil.

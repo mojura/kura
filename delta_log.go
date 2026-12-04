@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 const (
@@ -17,6 +18,8 @@ type deltaEntry struct {
 	keyLen int
 	valOff int
 	valLen int
+	ref    valuelog.Ref
+	hasRef bool
 	remove bool
 }
 
@@ -74,7 +77,7 @@ func (d *deltaLog) recordBatch(batch []writeRequest) {
 			)
 
 			d.buf = append(d.buf, m.Key...)
-			if !m.Remove {
+			if !m.Remove && !m.HasRef {
 				valOff = len(d.buf)
 				valLen = len(m.Value)
 				d.buf = append(d.buf, m.Value...)
@@ -84,6 +87,8 @@ func (d *deltaLog) recordBatch(batch []writeRequest) {
 				keyLen: keyLen,
 				valOff: valOff,
 				valLen: valLen,
+				ref:    m.Ref,
+				hasRef: m.HasRef,
 				remove: m.Remove,
 			})
 		}
@@ -132,7 +137,9 @@ func (d *deltaLog) mutation(idx int) (m tree.Mutation) {
 	var e = d.entries[idx]
 	m.Key = d.buf[e.keyOff : e.keyOff+e.keyLen : e.keyOff+e.keyLen]
 	m.Remove = e.remove
-	if !e.remove {
+	m.HasRef = e.hasRef
+	m.Ref = e.ref
+	if !e.remove && !e.hasRef {
 		m.Value = d.buf[e.valOff : e.valOff+e.valLen : e.valOff+e.valLen]
 	}
 

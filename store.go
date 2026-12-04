@@ -324,6 +324,77 @@ func (s *Store) putPrefixed(prefix, key, value []byte) (err error) {
 	return s.writeRaw([]tree.Mutation{{Key: frameBucketKey(prefix, key), Value: value}})
 }
 
+// Write invokes fn with a scoped io.Writer that streams the value for key
+// directly into the store, replacing any existing entry, with durability
+// governed by Options.SyncMode. Values up to 64 bytes are buffered and stored
+// inline; larger values stream directly to the value log without buffering the
+// full payload in memory. The writer is invalidated before Write returns;
+// calling Write on an escaped writer fails with ErrClosed. If fn returns an
+// error or panics, no change is committed.
+func (s *Store) Write(key []byte, fn func(w io.Writer) error) (err error) {
+	return s.writeStreamPrefixed(rootBucketPrefix, key, fn)
+}
+
+func (s *Store) writeStreamPrefixed(prefix, key []byte, fn func(w io.Writer) error) (err error) {
+	if s == nil {
+		return ErrClosed
+	}
+	if len(prefix)+len(key) > tree.MaxKeySize {
+		return ErrKeyTooLarge
+	}
+	if fn == nil {
+		if s.closing.Load() || s.live.Load() == nil {
+			return ErrClosed
+		}
+
+		return nil
+	}
+
+	s.txMu.RLock()
+	defer s.txMu.RUnlock()
+
+	var (
+		framedKey = frameBucketKey(prefix, key)
+		panicked  bool
+		panicVal  any
+	)
+
+	err = s.writer.submit(writeRequest{
+		barrier: func() error {
+			var (
+				view   *snapshot
+				runErr error
+			)
+
+			if view, runErr = s.writable(); runErr != nil {
+				return runErr
+			}
+
+			var sw = makeScopedWriter(view.generation.values, framedKey)
+			runErr, panicked, panicVal = runStreamCallback(&sw, fn)
+			if panicked {
+				_ = sw.abort()
+				return nil
+			}
+			if runErr != nil {
+				return errors.Join(runErr, sw.abort())
+			}
+
+			var mut tree.Mutation
+			if mut, runErr = sw.finish(); runErr != nil {
+				return errors.Join(runErr, sw.abort())
+			}
+
+			return s.commit([]writeRequest{{mutations: []tree.Mutation{mut}}})
+		},
+	})
+	if panicked {
+		panic(panicVal)
+	}
+
+	return err
+}
+
 // PutValue encodes val with enkodo and commits the resulting bytes under key.
 // It returns ErrNilValue if val is nil.
 func (s *Store) PutValue(key []byte, val enkodo.Encodee) (err error) {
@@ -882,7 +953,7 @@ func (s *Store) finishCompaction(dst *generation, rebuiltRoot uint64, manifest s
 			)
 
 			if s.writer.deltas.len() > 0 {
-				if root, finErr = s.applyCompactionDeltas(dst, root); finErr != nil {
+				if root, finErr = s.applyCompactionDeltas(old, dst, root); finErr != nil {
 					return finErr
 				}
 			}
@@ -923,10 +994,13 @@ func (s *Store) finishCompaction(dst *generation, rebuiltRoot uint64, manifest s
 	return published, keepOldDir, manifestConsumed, err
 }
 
-func (s *Store) applyCompactionDeltas(dst *generation, root uint64) (out uint64, err error) {
+func (s *Store) applyCompactionDeltas(old, dst *generation, root uint64) (out uint64, err error) {
 	var muts = s.writer.deltas.coalesced()
 	if len(muts) == 0 {
 		return root, nil
+	}
+	if err = copyCompactionStreamRefs(old.values, dst.values, muts); err != nil {
+		return 0, err
 	}
 
 	s.writer.edit.Reset(dst.read, root)
