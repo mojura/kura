@@ -4,16 +4,13 @@ import (
 	"bytes"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/mojura/kura/internal/tree"
 	"github.com/mojura/kura/internal/valuelog"
 )
 
 const (
-	groupWindow     = time.Millisecond
 	groupLimit      = 256
-	groupMinOps     = 64
 	sortBatchMinOps = 8
 )
 
@@ -91,41 +88,15 @@ func (w *writer) run(s *Store, requests <-chan writeRequest) {
 }
 
 func (w *writer) collect(requests <-chan writeRequest, batch *[groupLimit]writeRequest) (n int, barrier writeRequest) {
-	var (
-		ops  = len(batch[0].mutations)
-		done bool
-	)
-
-	for n = 1; n < len(batch) && !done; {
+	for n = 1; n < len(batch); n++ {
 		select {
 		case req, ok := <-requests:
 			if !ok || req.barrier != nil {
 				return n, req
 			}
 			batch[n] = req
-			n++
-			ops += len(req.mutations)
 		default:
-			done = true
-		}
-	}
-
-	if n == len(batch) || ops >= groupMinOps {
-		return n, barrier
-	}
-
-	timer := time.NewTimer(groupWindow)
-	defer timer.Stop()
-	for ; n < len(batch) && ops < groupMinOps; n++ {
-		select {
-		case <-timer.C:
 			return n, barrier
-		case req, ok := <-requests:
-			if !ok || req.barrier != nil {
-				return n, req
-			}
-			batch[n] = req
-			ops += len(req.mutations)
 		}
 	}
 
