@@ -36,10 +36,7 @@ import (
 )
 
 func main() {
-	store, err := kura.NewStoreWithOptions("./data", kura.Options{
-		SyncMode:            kura.SyncFull, // Default: F_FULLFSYNC on macOS, fdatasync on Linux
-		VerifyValueChecksum: true,          // Verify CRC32C on Get/GetValue/Read/Iterator reads
-	})
+	store, err := kura.NewStore("./data")
 	if err != nil {
 		log.Fatal(err)
 	}
