@@ -51,7 +51,8 @@ func BenchmarkKuraConcurrentViewPointRead(b *testing.B) {
 				return func(ops int, trace []int) error {
 					for i := range ops {
 						var mutation = d.mutations[trace[(offset+i)%len(trace)]]
-						err := s.View(mutation.Key, func(value []byte) error {
+						var stackBuf [bucketKeyStackSize]byte
+						err := s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, mutation.Key), func(value []byte) error {
 							if !bytes.Equal(value, mutation.Value) {
 								return fmt.Errorf("view key %x: length %d", mutation.Key, len(value))
 							}

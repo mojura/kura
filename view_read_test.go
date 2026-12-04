@@ -14,7 +14,7 @@ import (
 	"github.com/mojura/kura/internal/valuelog"
 )
 
-func Test_Store_View(t *testing.T) {
+func Test_Store_viewRaw(t *testing.T) {
 	var (
 		s       = openTestStore(t, t.TempDir())
 		entries = buildViewTestEntries(t, s)
@@ -23,7 +23,7 @@ func Test_Store_View(t *testing.T) {
 	for _, tc := range entries {
 		t.Run(tc.name, func(t *testing.T) {
 			var called bool
-			err := s.View(tc.key, func(val []byte) error {
+			err := s.viewRaw(frameBucketKey(rootBucketPrefix, tc.key), func(val []byte) error {
 				called = true
 				if !bytes.Equal(val, tc.value) {
 					return fmt.Errorf("value mismatch: got len %d, want %d", len(val), len(tc.value))
@@ -35,35 +35,35 @@ func Test_Store_View(t *testing.T) {
 				return nil
 			})
 			if err != nil {
-				t.Fatalf("View(%s) error: %v", tc.name, err)
+				t.Fatalf("viewRaw(%s) error: %v", tc.name, err)
 			}
 			if !called {
-				t.Fatalf("View(%s) did not invoke callback", tc.name)
+				t.Fatalf("viewRaw(%s) did not invoke callback", tc.name)
 			}
 		})
 	}
 
 	t.Run("miss", func(t *testing.T) {
 		var called bool
-		err := s.View([]byte("missing-key"), func(val []byte) error {
+		err := s.viewRaw(frameBucketKey(rootBucketPrefix, []byte("missing-key")), func(val []byte) error {
 			called = true
 			return nil
 		})
 		if !errors.Is(err, ErrNotFound) {
-			t.Fatalf("View(missing) = %v, want ErrNotFound", err)
+			t.Fatalf("viewRaw(missing) = %v, want ErrNotFound", err)
 		}
 		if called {
-			t.Fatal("View(missing) invoked callback")
+			t.Fatal("viewRaw(missing) invoked callback")
 		}
 	})
 
 	t.Run("callback_error", func(t *testing.T) {
 		var wantErr = errors.New("callback failure")
-		err := s.View(entries[0].key, func(val []byte) error {
+		err := s.viewRaw(frameBucketKey(rootBucketPrefix, entries[0].key), func(val []byte) error {
 			return wantErr
 		})
 		if !errors.Is(err, wantErr) {
-			t.Fatalf("View(callback error) = %v, want %v", err, wantErr)
+			t.Fatalf("viewRaw(callback error) = %v, want %v", err, wantErr)
 		}
 	})
 
@@ -77,15 +77,15 @@ func Test_Store_View(t *testing.T) {
 		}
 
 		var called bool
-		err := closed.View([]byte("k"), func(val []byte) error {
+		err := closed.viewRaw(frameBucketKey(rootBucketPrefix, []byte("k")), func(val []byte) error {
 			called = true
 			return nil
 		})
 		if !errors.Is(err, ErrClosed) {
-			t.Fatalf("View(closed) = %v, want ErrClosed", err)
+			t.Fatalf("viewRaw(closed) = %v, want ErrClosed", err)
 		}
 		if called {
-			t.Fatal("View(closed) invoked callback")
+			t.Fatal("viewRaw(closed) invoked callback")
 		}
 	})
 }
@@ -133,7 +133,7 @@ func Test_Store_ViewChecksumCorruption(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			err = s.View(key, func(v []byte) error {
+			err = s.viewRaw(frameBucketKey(rootBucketPrefix, key), func(v []byte) error {
 				return nil
 			})
 			if !errors.Is(err, valuelog.ErrInvalidRecord) {
@@ -321,7 +321,7 @@ func Test_Store_ViewAndReadConcurrentCompactClose(t *testing.T) {
 					var tc = entries[(id+i)%len(entries)]
 					switch i % 2 {
 					case 0:
-						err := s.View(tc.key, func(val []byte) error {
+						err := s.viewRaw(frameBucketKey(rootBucketPrefix, tc.key), func(val []byte) error {
 							if !bytes.Equal(val, tc.value) {
 								return fmt.Errorf("view mismatch for %s", tc.name)
 							}
@@ -479,8 +479,9 @@ func Test_ZeroAllocHotPaths(t *testing.T) {
 		}
 	}
 
-	assertZeroAllocs("View/inline", func() {
-		if err := s.View(inlineEntry.key, func(val []byte) error {
+	assertZeroAllocs("viewRaw/inline", func() {
+		var stackBuf [bucketKeyStackSize]byte
+		if err := s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, inlineEntry.key), func(val []byte) error {
 			if len(val) != len(inlineEntry.value) {
 				t.Fatal("bad len")
 			}
@@ -490,8 +491,9 @@ func Test_ZeroAllocHotPaths(t *testing.T) {
 		}
 	})
 
-	assertZeroAllocs("View/mapped_external", func() {
-		if err := s.View(mappedEntry.key, func(val []byte) error {
+	assertZeroAllocs("viewRaw/mapped_external", func() {
+		var stackBuf [bucketKeyStackSize]byte
+		if err := s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, mappedEntry.key), func(val []byte) error {
 			if len(val) != len(mappedEntry.value) {
 				t.Fatal("bad len")
 			}
@@ -501,8 +503,9 @@ func Test_ZeroAllocHotPaths(t *testing.T) {
 		}
 	})
 
-	assertZeroAllocs("View/unmapped_tail", func() {
-		if err := s.View(unmappedEntry.key, func(val []byte) error {
+	assertZeroAllocs("viewRaw/unmapped_tail", func() {
+		var stackBuf [bucketKeyStackSize]byte
+		if err := s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, unmappedEntry.key), func(val []byte) error {
 			if len(val) != len(unmappedEntry.value) {
 				t.Fatal("bad len")
 			}
@@ -512,8 +515,9 @@ func Test_ZeroAllocHotPaths(t *testing.T) {
 		}
 	})
 
-	assertZeroAllocs("View/miss", func() {
-		if err := s.View([]byte("absent-zero-alloc-key"), func(val []byte) error {
+	assertZeroAllocs("viewRaw/miss", func() {
+		var stackBuf [bucketKeyStackSize]byte
+		if err := s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, []byte("absent-zero-alloc-key")), func(val []byte) error {
 			t.Fatal("unexpected hit")
 			return nil
 		}); !errors.Is(err, ErrNotFound) {

@@ -852,7 +852,10 @@ func Test_Store_ErrorPathsNoFDOrGoroutineOrMmapLeaks(t *testing.T) {
 								return
 							}
 						case 1:
-							vErr := s.View(k, func([]byte) error { return nil })
+							vErr := s.View(func(tx *Tx) error {
+								_, getErr := tx.Get(k)
+								return getErr
+							})
 							if vErr != nil && !errors.Is(vErr, ErrClosed) && !errors.Is(vErr, ErrNotFound) {
 								t.Errorf("View: %v", vErr)
 								return

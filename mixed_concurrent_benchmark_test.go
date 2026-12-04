@@ -125,7 +125,8 @@ func benchmarkMixedConcurrent(b *testing.B, mode SyncMode) {
 					var opErr error
 					switch i % 2 {
 					case 0:
-						opErr = s.View(key, func(val []byte) error {
+						var stackBuf [bucketKeyStackSize]byte
+						opErr = s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, key), func(val []byte) error {
 							if len(val) == 0 {
 								return fmt.Errorf("empty value for key %d", idx)
 							}
