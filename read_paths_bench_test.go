@@ -75,8 +75,9 @@ func BenchmarkKuraViewPoint(b *testing.B) {
 				want  = d.value(key)
 			)
 
+			var stackBuf [bucketKeyStackSize]byte
 			start := time.Now()
-			err := s.View(query, func(value []byte) error {
+			err := s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, query), func(value []byte) error {
 				if !bytes.Equal(value, want) {
 					return fmt.Errorf("view key %d: length %d", key, len(value))
 				}
@@ -265,7 +266,8 @@ func benchmarkKuraView(b *testing.B, d benchmarkDataset, s *Store, kind int) {
 			want = values[q]
 		)
 
-		err := s.View(queries[q], func(value []byte) error {
+		var stackBuf [bucketKeyStackSize]byte
+		err := s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, queries[q]), func(value []byte) error {
 			if !bytes.Equal(value, want) {
 				return fmt.Errorf("view key %x: length %d", queries[q], len(value))
 			}

@@ -161,6 +161,25 @@ func prefixEnd(prefix []byte) (end []byte) {
 	return nil
 }
 
+func findOverlayIndex(overlay []txOverlayEntry, target []byte) (idx int) {
+	var (
+		lo = 0
+		hi = len(overlay)
+	)
+
+	for lo < hi {
+		var mid = int(uint(lo+hi) >> 1)
+		switch bytes.Compare(overlay[mid].key, target) < 0 {
+		case true:
+			lo = mid + 1
+		default:
+			hi = mid
+		}
+	}
+
+	return lo
+}
+
 func nextEpochTag(cur uint64) (tag uint64) {
 	tag = (cur + epochTagStep) &^ epochSealedBit
 	if tag == 0 {

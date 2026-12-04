@@ -335,7 +335,7 @@ func verifyFuzzView(t *testing.T, s *Store, key []byte, oracle map[string][]byte
 		called     bool
 	)
 
-	err := s.View(key, func(val []byte) error {
+	err := s.viewRaw(frameBucketKey(rootBucketPrefix, key), func(val []byte) error {
 		called = true
 		if !bytes.Equal(val, want) {
 			return fmt.Errorf("View len=%d, want len=%d", len(val), len(want))

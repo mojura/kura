@@ -82,7 +82,8 @@ func (b *Bucket) GetValue(key []byte, dst enkodo.Decodee) (err error) {
 		return ErrNilValue
 	}
 
-	return b.View(key, func(raw []byte) error {
+	var stackBuf [bucketKeyStackSize]byte
+	return b.store.viewRaw(joinPrefix(&stackBuf, b.prefix, key), func(raw []byte) error {
 		return enkodo.Unmarshal(raw, dst)
 	})
 }
@@ -94,18 +95,6 @@ func (b *Bucket) Delete(key []byte) (err error) {
 	}
 
 	return b.store.deletePrefixed(b.prefix, key)
-}
-
-// View invokes fn with a read-only view of the value for key in the bucket.
-// The slice passed to fn is valid only for the duration of fn and must not be
-// modified or retained after fn returns. It returns ErrNotFound when absent.
-func (b *Bucket) View(key []byte, fn func([]byte) error) (err error) {
-	if b == nil || b.store == nil {
-		return ErrClosed
-	}
-
-	var stackBuf [bucketKeyStackSize]byte
-	return b.store.viewRaw(joinPrefix(&stackBuf, b.prefix, key), fn)
 }
 
 // Read invokes fn with a scoped io.ReadSeeker over the value for key in the

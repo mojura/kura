@@ -208,7 +208,11 @@ func Test_Store_Apply_Atomicity(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for !stop.Load() {
-			var err = s.View([]byte("k/05"), func(val []byte) error {
+			var err = s.View(func(tx *Tx) error {
+				val, getErr := tx.Get([]byte("k/05"))
+				if getErr != nil {
+					return getErr
+				}
 				if _, convErr := strconv.Atoi(string(val)); convErr != nil {
 					return fmt.Errorf("view corrupted value %q: %w", string(val), convErr)
 				}

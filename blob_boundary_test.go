@@ -320,7 +320,7 @@ func verifyBlobReads(t *testing.T, s *Store, key, want []byte, wantHash [32]byte
 	}
 
 	var viewCalled bool
-	if err = s.View(key, func(val []byte) error {
+	if err = s.viewRaw(frameBucketKey(rootBucketPrefix, key), func(val []byte) error {
 		viewCalled = true
 		if cap(val) != len(val) {
 			return fmt.Errorf("View cap=%d, want %d", cap(val), len(val))
@@ -488,7 +488,7 @@ func assertBlobDeleted(t *testing.T, s *Store, key []byte) {
 	if _, err := s.Get(key); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Get deleted %s = %v, want ErrNotFound", key, err)
 	}
-	if err := s.View(key, func(val []byte) error {
+	if err := s.viewRaw(frameBucketKey(rootBucketPrefix, key), func(val []byte) error {
 		return errors.New("View callback invoked for deleted key")
 	}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("View deleted %s = %v, want ErrNotFound", key, err)

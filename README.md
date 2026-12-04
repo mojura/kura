@@ -82,16 +82,42 @@ if err := store.Apply(batch); err != nil {
 batch.Reset()
 ```
 
-### Zero-Copy Reads (`View` and `Read`)
+### Transactions (`View` and `Update`)
 
-`View` passes a read-only value slice valid only for the duration of the callback—do not retain or mutate it after `fn` returns. `Read` provides a scoped `io.ReadSeeker` for streaming large values (calling `Read` or `Seek` on an escaped reader fails with `kura.ErrReaderClosed`).
+`View` executes a lock-free read-only transaction pinned to a single committed snapshot. `Update` executes a serializable read-write transaction with read-your-own-writes visibility; buffered writes commit atomically when the callback returns `nil` and roll back on any non-nil error or panic. Both expose `Tx` and `TxBucket` with `Get`, `GetValue`, `Read`, `Put`, `PutValue`, `Delete`, `Scan`, `ScanPrefix`, `ScanBuckets`, and `Bucket`.
 
 ```go
-err := store.View([]byte("alpha"), func(val []byte) error {
-	fmt.Printf("zero-copy value: %s\n", val)
+// Read-write transaction (atomic commit on nil, rollback on error or panic):
+err := store.Update(func(tx *kura.Tx) error {
+	users := tx.Bucket("users")
+	if err := users.Put([]byte("1"), []byte("alice")); err != nil {
+		return err
+	}
+	// Read-your-own-writes works before commit:
+	val, err := users.Get([]byte("1"))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("staged user: %s\n", val)
 	return nil
 })
 
+// Lock-free read-only snapshot transaction:
+err = store.View(func(tx *kura.Tx) error {
+	val, err := tx.Bucket("users").Get([]byte("1"))
+	if err != nil {
+		return err
+	}
+	fmt.Printf("committed user: %s\n", val)
+	return nil
+})
+```
+
+### Streaming Reads (`Read`)
+
+`Read` provides a scoped `io.ReadSeeker` for streaming large values without loading them into memory (calling `Read` or `Seek` on an escaped reader fails with `kura.ErrReaderClosed`).
+
+```go
 err = store.Read([]byte("large-blob"), func(r io.ReadSeeker) error {
 	_, err := io.Copy(io.Discard, r)
 	return err

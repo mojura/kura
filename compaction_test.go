@@ -1027,7 +1027,11 @@ func Test_Store_MixedConcurrentStress(t *testing.T) {
 				var key = []byte(fmt.Sprintf("stress-%04d", (i*7+id)%keyCount))
 				switch i % 2 {
 				case 0:
-					err := s.View(key, func(val []byte) error {
+					err := s.View(func(tx *Tx) error {
+						val, getErr := tx.Get(key)
+						if getErr != nil {
+							return getErr
+						}
 						if len(val) == 0 {
 							return fmt.Errorf("empty View value for %q", key)
 						}

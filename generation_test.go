@@ -801,7 +801,7 @@ func Test_Store_ConcurrentReadersCompactCloseStress(t *testing.T) {
 
 				switch i % 4 {
 				case 0:
-					readErr := s.View(key, func(val []byte) error {
+					readErr := s.viewRaw(frameBucketKey(rootBucketPrefix, key), func(val []byte) error {
 						if !bytes.Equal(val, exp) {
 							return fmt.Errorf("View(%q) mismatch", key)
 						}
@@ -942,12 +942,20 @@ func Test_Store_EpochPinningDelaysReclamation(t *testing.T) {
 	)
 
 	go func() {
-		viewDone <- s.View(seedKey, func(val []byte) error {
+		viewDone <- s.View(func(tx *Tx) error {
+			val, getErr := tx.Get(seedKey)
+			if getErr != nil {
+				return getErr
+			}
 			if !bytes.Equal(val, model0[string(seedKey)]) {
 				return fmt.Errorf("initial View mismatch")
 			}
 			close(viewEntered)
 			<-releaseView
+			val, getErr = tx.Get(seedKey)
+			if getErr != nil {
+				return getErr
+			}
 			if !bytes.Equal(val, model0[string(seedKey)]) {
 				return fmt.Errorf("View saw overwritten T0 data")
 			}
@@ -1308,7 +1316,7 @@ func Test_Store_ConcurrentRecyclingCompactClose(t *testing.T) {
 				var key = keys[idx]
 				switch step % 4 {
 				case 0:
-					readErr := s.View(key, func(val []byte) error {
+					readErr := s.viewRaw(frameBucketKey(rootBucketPrefix, key), func(val []byte) error {
 						if !verifyVal(idx, val) {
 							return fmt.Errorf("View(%d) corrupt payload len=%d", idx, len(val))
 						}
@@ -2033,7 +2041,7 @@ func Test_Store_TailSieveCacheInvalidationAndConcurrency(t *testing.T) {
 							return
 						}
 					case 1:
-						viewErr := s.View(key, func(val []byte) error {
+						viewErr := s.viewRaw(frameBucketKey(rootBucketPrefix, key), func(val []byte) error {
 							if !verifyVal(idx, val) {
 								return fmt.Errorf("View(%d) corrupt payload", idx)
 							}

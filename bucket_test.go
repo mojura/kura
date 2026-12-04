@@ -88,9 +88,6 @@ func Test_Bucket_CRUD(t *testing.T) {
 			if _, err := b.Get(tt.key); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("initial Get = %v, want ErrNotFound", err)
 			}
-			if err := b.View(tt.key, func([]byte) error { return nil }); !errors.Is(err, ErrNotFound) {
-				t.Fatalf("initial View = %v, want ErrNotFound", err)
-			}
 			if err := b.Read(tt.key, func(io.ReadSeeker) error { return nil }); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("initial Read = %v, want ErrNotFound", err)
 			}
@@ -152,9 +149,6 @@ func Test_Bucket_NilAndClosedGuards(t *testing.T) {
 			}
 			if err := tc.b.Delete([]byte("k")); !errors.Is(err, ErrClosed) {
 				t.Fatalf("Delete = %v, want ErrClosed", err)
-			}
-			if err := tc.b.View([]byte("k"), func([]byte) error { return nil }); !errors.Is(err, ErrClosed) {
-				t.Fatalf("View = %v, want ErrClosed", err)
 			}
 			if err := tc.b.Read([]byte("k"), func(io.ReadSeeker) error { return nil }); !errors.Is(err, ErrClosed) {
 				t.Fatalf("Read = %v, want ErrClosed", err)
@@ -572,13 +566,11 @@ func Test_Bucket_Concurrent(t *testing.T) {
 					return
 				}
 
-				if err := sub.View(key, func(got []byte) error {
-					if !bytes.Equal(got, val) {
-						return fmt.Errorf("got %q, want %q", got, val)
-					}
-					return nil
-				}); err != nil {
-					t.Errorf("View: %v", err)
+				if got, err := sub.Get(key); err != nil {
+					t.Errorf("Get: %v", err)
+					return
+				} else if !bytes.Equal(got, val) {
+					t.Errorf("Get: got %q, want %q", got, val)
 					return
 				}
 
@@ -684,9 +676,6 @@ func Test_Store_RootBucketIsolation(t *testing.T) {
 		for _, bucketKey := range []string{"alice", "ord-1", "admin"} {
 			if _, err = s.Get([]byte(bucketKey)); !errors.Is(err, ErrNotFound) {
 				t.Fatalf("root Get(%q) = %v, want ErrNotFound", bucketKey, err)
-			}
-			if err = s.View([]byte(bucketKey), func([]byte) error { return nil }); !errors.Is(err, ErrNotFound) {
-				t.Fatalf("root View(%q) = %v, want ErrNotFound", bucketKey, err)
 			}
 		}
 
@@ -806,9 +795,9 @@ func Test_Store_RootBucketIsolation(t *testing.T) {
 		}
 		assertStoreValue(t, s, bigKey, bigVal)
 
-		if err := s.View(bigKey, func(val []byte) error {
+		if err := s.viewRaw(frameBucketKey(rootBucketPrefix, bigKey), func(val []byte) error {
 			if !bytes.Equal(val, bigVal) {
-				return fmt.Errorf("View mismatch: got %d bytes, want %d", len(val), len(bigVal))
+				return fmt.Errorf("viewRaw mismatch: got %d bytes, want %d", len(val), len(bigVal))
 			}
 			return nil
 		}); err != nil {
@@ -904,25 +893,26 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		}
 	}
 
-	t.Run("Store.View", func(t *testing.T) {
+	t.Run("Store.viewRaw", func(t *testing.T) {
 		var total int
 		var fn = func(val []byte) error {
 			total += len(val)
 			return nil
 		}
 
-		if err = s.View(keys[0], fn); err != nil {
+		var stackBuf [bucketKeyStackSize]byte
+		if err = s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, keys[0]), fn); err != nil {
 			t.Fatal(err)
 		}
-		if err = s.View(keys[1], fn); err != nil {
+		if err = s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, keys[1]), fn); err != nil {
 			t.Fatal(err)
 		}
 
 		var allocs = testing.AllocsPerRun(100, func() {
-			if err = s.View(keys[10], fn); err != nil {
+			if err = s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, keys[10]), fn); err != nil {
 				t.Fatal(err)
 			}
-			if err = s.View(keys[11], fn); err != nil {
+			if err = s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, keys[11]), fn); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -930,7 +920,7 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 			t.Fatal("expected non-zero bytes read")
 		}
 		if allocs != 0 {
-			t.Fatalf("Store.View allocated %.2f allocs/op, want 0", allocs)
+			t.Fatalf("Store.viewRaw allocated %.2f allocs/op, want 0", allocs)
 		}
 	})
 
@@ -969,26 +959,27 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		}
 	})
 
-	t.Run("Bucket.View", func(t *testing.T) {
+	t.Run("Bucket.viewRaw", func(t *testing.T) {
 		var total int
 		var fn = func(val []byte) error {
 			total += len(val)
 			return nil
 		}
 
+		var stackBuf [bucketKeyStackSize]byte
 		// Warmup inline and external lookups.
-		if err = b.View(keys[0], fn); err != nil {
+		if err = s.viewRaw(joinPrefix(&stackBuf, b.prefix, keys[0]), fn); err != nil {
 			t.Fatal(err)
 		}
-		if err = b.View(keys[1], fn); err != nil {
+		if err = s.viewRaw(joinPrefix(&stackBuf, b.prefix, keys[1]), fn); err != nil {
 			t.Fatal(err)
 		}
 
 		var allocs = testing.AllocsPerRun(100, func() {
-			if err = b.View(keys[10], fn); err != nil {
+			if err = s.viewRaw(joinPrefix(&stackBuf, b.prefix, keys[10]), fn); err != nil {
 				t.Fatal(err)
 			}
-			if err = b.View(keys[11], fn); err != nil {
+			if err = s.viewRaw(joinPrefix(&stackBuf, b.prefix, keys[11]), fn); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -996,7 +987,7 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 			t.Fatal("expected non-zero bytes read")
 		}
 		if allocs != 0 {
-			t.Fatalf("Bucket.View allocated %.2f allocs/op, want 0", allocs)
+			t.Fatalf("Bucket.viewRaw allocated %.2f allocs/op, want 0", allocs)
 		}
 	})
 
@@ -1506,14 +1497,15 @@ func BenchmarkStore_View(b *testing.B) {
 		return nil
 	}
 
-	if err = s.View(key, fn); err != nil {
+	var stackBuf [bucketKeyStackSize]byte
+	if err = s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, key), fn); err != nil {
 		b.Fatal(err)
 	}
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err = s.View(key, fn); err != nil {
+		if err = s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, key), fn); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -1546,14 +1538,15 @@ func BenchmarkBucket_View(b *testing.B) {
 		return nil
 	}
 
-	if err = bucket.View(key, fn); err != nil {
+	var stackBuf [bucketKeyStackSize]byte
+	if err = s.viewRaw(joinPrefix(&stackBuf, bucket.prefix, key), fn); err != nil {
 		b.Fatal(err)
 	}
 
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if err = bucket.View(key, fn); err != nil {
+		if err = s.viewRaw(joinPrefix(&stackBuf, bucket.prefix, key), fn); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -1674,15 +1667,6 @@ func assertBucketValue(t *testing.T, b *Bucket, key, want []byte) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("Get(%q) = %x, want %x", key, got, want)
-	}
-
-	if err = b.View(key, func(view []byte) error {
-		if !bytes.Equal(view, want) {
-			return fmt.Errorf("View(%q) = %x, want %x", key, view, want)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
 
 	if err = b.Read(key, func(r io.ReadSeeker) error {
