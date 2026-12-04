@@ -66,6 +66,9 @@ type File struct {
 	writeRuns         []pageRun
 	reclaimBuf        []uint64
 	freePages         uint64
+	txID              atomic.Uint64
+	pageCount         atomic.Uint64
+	freeCount         atomic.Uint64
 	activeMinRun      uint64
 	allocGen          uint64
 	writeErr          error
@@ -112,6 +115,22 @@ func (d *File) FreePages() (count int) {
 	return int(d.freePages)
 }
 
+// TxID returns the latest committed transaction ID. It is safe for concurrent use.
+func (d *File) TxID() (id uint64) {
+	return d.txID.Load()
+}
+
+// PageCount returns the current committed page count. It is safe for concurrent use.
+func (d *File) PageCount() (count uint64) {
+	return d.pageCount.Load()
+}
+
+// FreePageCount returns the number of recycled page offsets available for reuse.
+// It is safe for concurrent use.
+func (d *File) FreePageCount() (count uint64) {
+	return d.freeCount.Load()
+}
+
 // Reclaim returns unreachable, durable, reader-drained page offsets to the
 // free list for reuse by subsequent commits.
 func (d *File) Reclaim(offsets []uint64) (err error) {
@@ -131,6 +150,7 @@ func (d *File) Reclaim(offsets []uint64) (err error) {
 
 	d.reclaimBuf = append(d.reclaimBuf[:0], offsets...)
 	d.runsMerge, d.freePages = mergeFreeRuns(d.runsMerge, d.runs, d.reclaimBuf)
+	d.freeCount.Store(d.freePages)
 	d.runs, d.runsMerge = d.runsMerge, d.runs[:0]
 	d.reclaimBuf = d.reclaimBuf[:0]
 	d.rebuildAllocRuns()
@@ -213,6 +233,8 @@ func (d *File) initialize() (err error) {
 
 	d.nextOffset = DataStart
 	d.written = DataStart
+	d.txID.Store(d.meta.TxID)
+	d.pageCount.Store(d.meta.PageCount)
 	return nil
 }
 
@@ -248,6 +270,9 @@ func (d *File) recover() (err error) {
 	if !found {
 		return errInvalidSuperblocks
 	}
+
+	d.txID.Store(d.meta.TxID)
+	d.pageCount.Store(d.meta.PageCount)
 
 	// Preserve orphaned tail pages and leave a partial tail page unused.
 	d.nextOffset = (size + PageSize - 1) / PageSize * PageSize
@@ -566,9 +591,12 @@ func (d *File) publish(m Metadata, end, reusedPages uint64, usedRuns int, remRun
 			d.allocRuns = d.allocRuns[:tailStart]
 		}
 		d.freePages -= reusedPages
+		d.freeCount.Store(d.freePages)
 		d.allocGen++
 	}
 	d.meta = m
+	d.txID.Store(m.TxID)
+	d.pageCount.Store(m.PageCount)
 	d.metaOffset = metaOffset
 	d.nextOffset = end
 	if end >= d.nextMapSize.Load() {
@@ -719,6 +747,7 @@ func (d *File) Close() (err error) {
 	d.writeRuns = nil
 	d.reclaimBuf = nil
 	d.freePages = 0
+	d.freeCount.Store(0)
 	d.allocGen++
 
 	if table != nil {

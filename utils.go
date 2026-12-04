@@ -88,6 +88,42 @@ func prepareStoreDirectory(path string) (dir string, err error) {
 	return dir, nil
 }
 
+func prepareBackupDirectory(path string) (dir string, err error) {
+	if path == "" {
+		return "", errors.New("backup directory must not be empty")
+	}
+	if dir, err = filepath.Abs(path); err != nil {
+		return "", fmt.Errorf("resolve backup directory: %w", err)
+	}
+	if err = os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("create backup directory %q: %w", dir, err)
+	}
+
+	var entries []os.DirEntry
+	if entries, err = os.ReadDir(dir); err != nil {
+		return "", fmt.Errorf("read backup directory %q: %w", dir, err)
+	}
+	if len(entries) > 0 {
+		return "", fmt.Errorf("backup directory %q is not empty", dir)
+	}
+
+	return dir, nil
+}
+
+func cleanupBackup(dst *generation, dstDir string, renamed bool) (err error) {
+	if renamed {
+		var manifest = filepath.Join(dstDir, currentFile)
+		if removeErr := os.Remove(manifest); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("remove backup manifest %q: %w", manifest, removeErr))
+		}
+	}
+	if dst != nil {
+		err = errors.Join(err, dst.discard())
+	}
+
+	return err
+}
+
 func syncDirectory(path string) (err error) {
 	var f *os.File
 	if f, err = os.Open(path); err != nil {
