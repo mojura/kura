@@ -68,3 +68,10 @@ go test -mod=readonly -modfile=benchmarks/lmdb.mod -tags=lmdb -run '^$' -bench '
 go test -run '^$' -bench '^BenchmarkKura(View)?ReadPaths/Million/Mixed' -benchmem -benchtime=500ms -count=3 .
 go test -run '^$' -bench '^BenchmarkKuraConcurrent(View)?PointRead$' -benchmem -benchtime=500ms -count=3 .
 ```
+
+## 5. `PASS-1` Postmortem (`O_DSYNC` Superblock Experiment)
+
+- **Darwin `O_DSYNC` semantics:** On Darwin XNU, `O_DSYNC` (`0x400000`) invokes `VNOP_FSYNC` (`fsync(2)` drive-submission only), **not** `F_FULLFSYNC` volatile drive-cache flush.
+- **APFS 4 KiB superblock `pwrite` measurements:** `pwrite(O_DSYNC)` = `36.2 µs/op`, `pwrite+Fsync` = `32.1 µs/op`, `pwrite+F_BARRIERFSYNC` = `326.3 µs/op`, `pwrite+F_FULLFSYNC` = `4,272.5 µs/op`.
+- **Decision:** `PASS-1` was rejected to preserve 100% `SyncFull` power-loss durability guarantees on macOS.
+- **Linux note:** Potential Linux `O_DSYNC` single-syscall savings cannot be benchmarked on this macOS host.

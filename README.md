@@ -66,6 +66,22 @@ func main() {
 
 Keys may contain up to 1,971 bytes (including the empty key). `Get`, `View`, and `Read` return `kura.ErrNotFound` when a key is absent; `Delete` succeeds if the key is already absent. `Store` methods are safe for concurrent use, and concurrent `Put` / `Delete` calls are automatically grouped into atomic commits by the writer queue.
 
+### Atomic Batches (`Batch` and `Apply`)
+
+Use `NewBatch` and `Store.Apply` to commit multiple `Put` and `Delete` operations atomically in a single snapshot. Operations are validated upfront before any mutation is applied, and a `Batch` may be reused after `Apply` returns via `Reset()`:
+
+```go
+batch := kura.NewBatch()
+batch.Put([]byte("user:1"), []byte("alice"))
+batch.Put([]byte("user:2"), []byte("bob"))
+batch.Delete([]byte("user:0"))
+
+if err := store.Apply(batch); err != nil {
+	log.Fatal(err)
+}
+batch.Reset()
+```
+
 ### Zero-Copy Reads (`View` and `Read`)
 
 `View` passes a read-only value slice valid only for the duration of the callback—do not retain or mutate it after `fn` returns. `Read` provides a scoped `io.ReadSeeker` for streaming large values (calling `Read` or `Seek` on an escaped reader fails with `kura.ErrReaderClosed`).
@@ -82,19 +98,19 @@ err = store.Read([]byte("large-blob"), func(r io.ReadSeeker) error {
 })
 ```
 
-### Range Scans (`Scan`)
+### Range Scans (`Scan`, `ScanPrefix`, and `Iterator.Seek`)
 
-`Scan(start, end)` captures a point-in-time snapshot and iterates in ascending byte order over `[start, end)`. A `nil` bound is unbounded. An `Iterator` releases its snapshot on exhaustion, error, or `Close()`—always `defer it.Close()` when stopping early, and use an iterator from a single goroutine.
+`Scan(start, end)` captures a point-in-time snapshot and iterates in ascending byte order over `[start, end)` (a `nil` bound is unbounded), while `ScanPrefix(prefix)` scans all keys starting with `prefix`. Call `it.Seek(key)` to jump directly to the first entry with `key >= target` within the iterator's bounds. An `Iterator` releases its snapshot on exhaustion, error, or `Close()`—always `defer it.Close()` when stopping early, and use an iterator from a single goroutine.
 
 ```go
-it, err := store.Scan([]byte("a"), []byte("z"))
+it, err := store.ScanPrefix([]byte("user:"))
 if err != nil {
 	log.Fatal(err)
 }
 defer it.Close()
 
-for it.Next() {
-	// Zero-copy views (valid until the next Next() or Close()):
+for ok := it.Seek([]byte("user:2")); ok; ok = it.Next() {
+	// Zero-copy views (valid until the next Next(), Seek(), or Close()):
 	kView, vView := it.KeyView(), it.ValueView()
 	_ = kView
 	_ = vView
@@ -126,6 +142,21 @@ if err := store.Compact(); err != nil {
 ```
 
 Existing readers and open `Iterator`s continue using their original snapshot until they finish and release it.
+
+### Metrics and Hot Backups (`Stats` and `BackupToDir`)
+
+`Stats()` returns a lock-free snapshot of committed transaction ID, index/value-log byte sizes, recyclable free index bytes, pinned generations, and completed compactions. `BackupToDir(dstDir)` writes a consistent, `SyncFull`-durable snapshot to an empty directory without blocking concurrent reads, writes, or compactions while unconditionally verifying value-log checksums:
+
+```go
+stats := store.Stats()
+fmt.Printf("tx=%d index=%dB valuelog=%dB free=%dB pinned=%d compactions=%d\n",
+	stats.TxID, stats.IndexBytes, stats.ValueLogBytes,
+	stats.FreeIndexBytes, stats.PinnedGenerations, stats.Compactions)
+
+if err := store.BackupToDir("./backup"); err != nil {
+	log.Fatal(err)
+}
+```
 
 ## Architecture
 
