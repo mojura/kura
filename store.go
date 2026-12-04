@@ -83,6 +83,7 @@ type Store struct {
 	syncMode            SyncMode
 	scratchPool         sync.Pool
 	compactHook         func() error
+	publishManifestHook func(dst *generation, manifest string) (bool, error)
 }
 
 // Get returns a caller-owned copy of a value from one committed snapshot.
@@ -532,7 +533,12 @@ func (s *Store) finishCompaction(dst *generation, rebuiltRoot uint64, manifest s
 			}
 
 			var renamed bool
-			renamed, finErr = dst.publishManifest(manifest)
+			switch {
+			case s.publishManifestHook != nil:
+				renamed, finErr = s.publishManifestHook(dst, manifest)
+			default:
+				renamed, finErr = dst.publishManifest(manifest)
+			}
 			manifestConsumed = renamed
 			if !renamed {
 				return finErr

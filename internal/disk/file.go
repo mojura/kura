@@ -55,29 +55,41 @@ func NewFileWithSyncMode(path string, create bool, mode SyncMode) (d *File, err 
 
 // File serves concurrent immutable page reads. The writer owns its commit state.
 type File struct {
-	file         *os.File
-	meta         Metadata
-	metaOffset   uint64
-	nextOffset   uint64
-	written      uint64
-	runs         []pageRun
-	runsMerge    []pageRun
-	allocRuns    []pageRun
-	writeRuns    []pageRun
-	reclaimBuf   []uint64
-	freePages    uint64
-	activeMinRun uint64
-	allocGen     uint64
-	writeErr     error
-	nextMapSize  atomic.Uint64
-	segments     atomic.Pointer[segmentTable]
-	mapMu        sync.Mutex
-	mapDisabled  bool
-	closed       bool
-	syncMode     SyncMode
-	mapFn        func(offset int64, length int) ([]byte, error)
-	syncFn       func() error
-	writeFn      func(offset uint64, pages []byte) error
+	file              *os.File
+	meta              Metadata
+	metaOffset        uint64
+	nextOffset        uint64
+	written           uint64
+	runs              []pageRun
+	runsMerge         []pageRun
+	allocRuns         []pageRun
+	writeRuns         []pageRun
+	reclaimBuf        []uint64
+	freePages         uint64
+	activeMinRun      uint64
+	allocGen          uint64
+	writeErr          error
+	nextMapSize       atomic.Uint64
+	segments          atomic.Pointer[segmentTable]
+	mapMu             sync.Mutex
+	mapDisabled       bool
+	closed            bool
+	syncMode          SyncMode
+	mapFn             func(offset int64, length int) ([]byte, error)
+	syncFn            func() error
+	writeFn           func(offset uint64, pages []byte) error
+	superblockWriteFn func(offset uint64, page []byte, write func([]byte) (int, error)) error
+}
+
+// SetFaultHooks installs optional cold-path hooks for fault-injection tests.
+func (d *File) SetFaultHooks(
+	writeFn func(offset uint64, pages []byte) error,
+	syncFn func() error,
+	superblockWriteFn func(offset uint64, page []byte, write func([]byte) (int, error)) error,
+) {
+	d.writeFn = writeFn
+	d.syncFn = syncFn
+	d.superblockWriteFn = superblockWriteFn
 }
 
 // Metadata returns the current commit state for the writer or opener.
@@ -666,7 +678,15 @@ func (d *File) syncData() (err error) {
 func (d *File) writeAndSyncSuperblock(m Metadata, metaOffset uint64) (err error) {
 	var p Page
 	m.encode(&p)
-	if _, err = d.file.WriteAt(p[:], int64(metaOffset)); err != nil {
+	switch {
+	case d.superblockWriteFn != nil:
+		err = d.superblockWriteFn(metaOffset, p[:], func(data []byte) (int, error) {
+			return d.file.WriteAt(data, int64(metaOffset))
+		})
+	default:
+		_, err = d.file.WriteAt(p[:], int64(metaOffset))
+	}
+	if err != nil {
 		return fmt.Errorf("write index superblock at %d: %w", metaOffset, err)
 	}
 
