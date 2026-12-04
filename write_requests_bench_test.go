@@ -71,7 +71,8 @@ func benchmarkWriteRequests(b *testing.B, mutations []tree.Mutation, seed *bench
 	)
 
 	b.ResetTimer()
-	if concurrent {
+	switch concurrent {
+	case true:
 		var request atomic.Uint64
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
@@ -81,7 +82,7 @@ func benchmarkWriteRequests(b *testing.B, mutations []tree.Mutation, seed *bench
 				}
 			}
 		})
-	} else {
+	default:
 		for i := range b.N {
 			if err := benchmarkWriteRequest(s, mutations, i, width); err != nil {
 				b.Fatal(err)

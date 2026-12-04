@@ -278,12 +278,15 @@ func benchmarkMixedConcurrent(b *testing.B, mode SyncMode) {
 		for i := range pointLocal {
 			readStats.merge(&pointLocal[i])
 		}
+
 		for i := range scanLocal {
 			scanStats.merge(&scanLocal[i])
 		}
+
 		for i := range writeLocal {
 			writeStats.merge(&writeLocal[i])
 		}
+
 		compactStats.merge(&compactLocal)
 	}
 

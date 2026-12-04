@@ -764,6 +764,7 @@ func Test_File_PageRecyclingAndCoalescing(t *testing.T) {
 		for i := 329; i >= 200; i-- {
 			reclaim = append(reclaim, DataStart+uint64(i)*PageSize)
 		}
+
 		for i := 10; i < 150; i++ {
 			reclaim = append(reclaim, DataStart+uint64(i)*PageSize)
 		}
@@ -812,9 +813,11 @@ func Test_File_PageRecyclingAndCoalescing(t *testing.T) {
 		for i := 10; i < 150; i++ {
 			wantOffsets = append(wantOffsets, DataStart+uint64(i)*PageSize)
 		}
+
 		for i := 200; i < 205; i++ {
 			wantOffsets = append(wantOffsets, DataStart+uint64(i)*PageSize)
 		}
+
 		if !slices.Equal(offsets, wantOffsets) {
 			closeTestDisk(t, d)
 			t.Fatalf("allocated offsets mismatch")
@@ -892,9 +895,11 @@ func Test_File_PageRecyclingAndCoalescing(t *testing.T) {
 		for i := 202; i < 330; i++ {
 			wantOffsets = append(wantOffsets, DataStart+uint64(i)*PageSize)
 		}
+
 		for i := range 12 {
 			wantOffsets = append(wantOffsets, beforeNext+uint64(i)*PageSize)
 		}
+
 		if !slices.Equal(offsets, wantOffsets) {
 			closeTestDisk(t, d)
 			t.Fatalf("extended-run offsets mismatch")
@@ -905,6 +910,7 @@ func Test_File_PageRecyclingAndCoalescing(t *testing.T) {
 			binary.LittleEndian.PutUint64(pages[i*PageSize:], off+0x200)
 			binary.LittleEndian.PutUint64(pages[i*PageSize+PageSize-8:], ^(off + 0x200))
 		}
+
 		if pending, err = d.StageCommitPages(offsets[139], offsets, pages); err != nil {
 			closeTestDisk(t, d)
 			t.Fatal(err)
@@ -968,9 +974,11 @@ func Test_File_PageRecyclingAndCoalescing(t *testing.T) {
 				reclaim = append(reclaim, base+uint64(j)*PageSize)
 			}
 		}
+
 		for i := 97; i <= 160; i++ {
 			reclaim = append(reclaim, DataStart+uint64(i)*PageSize)
 		}
+
 		if err := d.Reclaim(reclaim); err != nil {
 			t.Fatal(err)
 		}
@@ -985,6 +993,7 @@ func Test_File_PageRecyclingAndCoalescing(t *testing.T) {
 		for i, off := range offsets {
 			binary.LittleEndian.PutUint64(pages[i*PageSize:], off+0x300)
 		}
+
 		pending, err := d.StageCommitPages(offsets[73], offsets, pages)
 		if err != nil {
 			t.Fatal(err)
@@ -1014,6 +1023,7 @@ func Test_File_PageRecyclingAndCoalescing(t *testing.T) {
 				reclaim = append(reclaim, base+uint64(j)*PageSize)
 			}
 		}
+
 		if err := d.Reclaim(reclaim); err != nil {
 			closeTestDisk(t, d)
 			t.Fatal(err)
@@ -1030,6 +1040,7 @@ func Test_File_PageRecyclingAndCoalescing(t *testing.T) {
 			binary.LittleEndian.PutUint64(pages[i*PageSize:], off+0x400)
 			binary.LittleEndian.PutUint64(pages[i*PageSize+PageSize-8:], ^(off + 0x400))
 		}
+
 		pending, err := d.StageCommitPages(offsets[len(offsets)-1], offsets, pages)
 		if err != nil {
 			closeTestDisk(t, d)
@@ -1069,6 +1080,7 @@ func Test_File_PageRecyclingAndCoalescing(t *testing.T) {
 		for i := range reclaim {
 			reclaim[i] = DataStart + uint64(i)*PageSize
 		}
+
 		if err := d.Reclaim(reclaim); err != nil {
 			t.Fatal(err)
 		}
@@ -1102,6 +1114,7 @@ func Test_File_StageCommitPagesFailurePreservesFreeList(t *testing.T) {
 		for i := range reclaim {
 			reclaim[i] = DataStart + uint64(i)*PageSize
 		}
+
 		if err := d.Reclaim(reclaim); err != nil {
 			closeTestDisk(t, d)
 			t.Fatal(err)
@@ -1152,6 +1165,7 @@ func Test_File_StageCommitPagesFailurePreservesFreeList(t *testing.T) {
 		for i := range reclaim {
 			reclaim[i] = DataStart + uint64(i)*PageSize
 		}
+
 		if err := d.Reclaim(reclaim); err != nil {
 			closeTestDisk(t, d)
 			t.Fatal(err)
@@ -1207,6 +1221,7 @@ func Test_File_RecycleMappedSegment(t *testing.T) {
 	for i := range reclaim {
 		reclaim[i] = target + uint64(i)*PageSize
 	}
+
 	if err := d.Reclaim(reclaim); err != nil {
 		t.Fatal(err)
 	}
@@ -1459,12 +1474,13 @@ func Test_File_SingleValidSuperblockReopenAndRecycleWindow(t *testing.T) {
 				if gotMeta.TxID != 3 && gotMeta.TxID != 4 {
 					t.Fatalf("reopened TxID = %d, want 3 or 4", gotMeta.TxID)
 				}
-				if gotMeta.TxID == 4 {
+				switch gotMeta.TxID {
+				case 4:
 					p, readErr := reopened.Read(recycled)
 					if readErr != nil || binary.LittleEndian.Uint64(p[:8]) != 0xbeefcafe {
 						t.Fatalf("reopened TxID=4 recycled page mismatch: err=%v", readErr)
 					}
-				} else {
+				default:
 					assertDiskPage(t, reopened, DataStart+141*PageSize, false)
 				}
 			}

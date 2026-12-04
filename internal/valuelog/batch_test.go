@@ -13,6 +13,7 @@ func Test_Batch_AppendRecords(t *testing.T) {
 		direct = openTestLog(t)
 		batch  = MakeBatch(log)
 	)
+
 	const smallRecord = HeaderSize + 1 + 512
 	var tests = []struct {
 		key     string

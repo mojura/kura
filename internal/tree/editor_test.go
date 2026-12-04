@@ -352,6 +352,7 @@ func Test_Editor_RetiredCaptureAndRecycling(t *testing.T) {
 					t.Fatalf("retired offset %d remained live in new root %d", off, root)
 				}
 			}
+
 			for off := range oldLive {
 				_, inNew := newLive[off]
 				_, inRet := seen[off]
@@ -424,6 +425,7 @@ func Test_Editor_RetiredCaptureAndRecycling(t *testing.T) {
 		binary.BigEndian.PutUint32(prefix[:], uint32(i))
 		pool[i] = append(prefix[:], bytes.Repeat([]byte{'x'}, 120)...)
 	}
+
 	for round := range 40 {
 		var batch = make([]Mutation, 0, 32)
 		for range 32 {
@@ -545,6 +547,7 @@ func Test_Editor_ApplySorted(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+
 			commitA(&edA, nil)
 
 			var sorted = slices.Clone(unsorted)
@@ -572,6 +575,7 @@ func Test_Editor_ApplySorted(t *testing.T) {
 						t.Fatalf("retired offset %d still live", off)
 					}
 				}
+
 				for off := range oldLiveB {
 					if _, inNew := newLive[off]; !inNew {
 						if _, inRet := seen[off]; !inRet {
@@ -650,6 +654,7 @@ func Test_Editor_ApplySorted(t *testing.T) {
 		binary.BigEndian.PutUint32(key, uint32(i*3))
 		clearBatch = append(clearBatch, Mutation{Key: key, Remove: true})
 	}
+
 	applyPair(clearBatch)
 	if *rootB != 0 {
 		t.Fatalf("expected empty root after clearing all keys, got %d", *rootB)
@@ -663,6 +668,7 @@ func Test_Editor_ApplySorted(t *testing.T) {
 		binary.BigEndian.PutUint32(key, uint32(i+1))
 		unsplitBatch[i] = Mutation{Key: key, Value: make([]byte, 46)}
 	}
+
 	applyPair(unsplitBatch)
 }
 

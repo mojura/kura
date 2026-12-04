@@ -494,6 +494,7 @@ func Test_Store_Update(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+
 		if err := s.Bucket("empty-me").Put([]byte("only"), []byte("val")); err != nil {
 			t.Fatal(err)
 		}
@@ -579,6 +580,7 @@ func Test_Store_Update(t *testing.T) {
 				}
 				gotPairs = append(gotPairs, k+"="+string(it.ValueView()))
 			}
+
 			if err := errors.Join(it.Err(), it.Close()); err != nil {
 				return err
 			}

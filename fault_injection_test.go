@@ -165,13 +165,14 @@ func Test_Store_SimulatedPowerLossStateMachine(t *testing.T) {
 				}
 				var wErr = s.write(muts)
 				g.stageIndex = nil
-				if wErr != nil {
+				switch {
+				case wErr != nil:
 					if !errors.Is(wErr, errCrash) {
 						t.Fatalf("cycle %d: unexpected fault A error: %v", cycle, wErr)
 					}
 					crashHits[0]++
 					reopenAndVerify(cycle, dir)
-				} else {
+				default:
 					// No-op batch (e.g. deleting absent keys) did not enter stageIndex.
 					oracle = nextOracle
 				}
@@ -183,13 +184,14 @@ func Test_Store_SimulatedPowerLossStateMachine(t *testing.T) {
 				}
 				var wErr = s.write(muts)
 				g.publishIndex = nil
-				if wErr != nil {
+				switch {
+				case wErr != nil:
 					if !errors.Is(wErr, errCrash) {
 						t.Fatalf("cycle %d: unexpected fault B error: %v", cycle, wErr)
 					}
 					crashHits[1]++
 					reopenAndVerify(cycle, dir)
-				} else {
+				default:
 					oracle = nextOracle
 				}
 
@@ -204,13 +206,14 @@ func Test_Store_SimulatedPowerLossStateMachine(t *testing.T) {
 				})
 				var wErr = s.write(muts)
 				g.index.SetFaultHooks(nil, nil, nil)
-				if wErr != nil {
+				switch {
+				case wErr != nil:
 					if !errors.Is(wErr, errCrash) {
 						t.Fatalf("cycle %d: unexpected fault C error: %v", cycle, wErr)
 					}
 					crashHits[2]++
 					reopenAndVerify(cycle, dir)
-				} else {
+				default:
 					oracle = nextOracle
 				}
 
@@ -300,6 +303,7 @@ func Test_Store_SimulatedPowerLossStateMachine(t *testing.T) {
 			t.Fatalf("crash scenario %d never executed in %d cycles (hits=%v)", i, cycles, crashHits)
 		}
 	}
+
 	if compacts == 0 || reopens < 50 {
 		t.Fatalf("insufficient state machine coverage: compacts=%d, reopens=%d", compacts, reopens)
 	}

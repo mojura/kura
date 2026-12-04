@@ -204,6 +204,7 @@ func Test_Store_BlobBoundary_MultiBlobCombined(t *testing.T) {
 	for i, item := range spec {
 		verifyBlobReads(t, s, item.key, blobs[i], hashes[i])
 	}
+
 	verifyBlobScan(t, s, spec, blobs, hashes)
 
 	// Reopen and verify all 5 multi-MB blobs simultaneously.
@@ -218,6 +219,7 @@ func Test_Store_BlobBoundary_MultiBlobCombined(t *testing.T) {
 	for i, item := range spec {
 		verifyBlobReads(t, s, item.key, blobs[i], hashes[i])
 	}
+
 	verifyBlobScan(t, s, spec, blobs, hashes)
 
 	// Overwrite 16 MiB and 8 MiB, delete 4 MiB, then compact and verify reclaimed log size.
