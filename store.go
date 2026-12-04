@@ -1,6 +1,7 @@
 package kura
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -325,6 +326,76 @@ func (s *Store) Scan(start, end []byte) (it *Iterator, err error) {
 // iterator if stopping early.
 func (s *Store) ScanPrefix(prefix []byte) (it *Iterator, err error) {
 	return s.scanKeyPrefix(rootBucketPrefix, prefix)
+}
+
+// ScanBuckets invokes fn for each direct non-empty top-level child bucket
+// (including buckets that only contain non-empty sub-buckets) in framed key
+// order from one committed snapshot. It skips bucket contents via O(log N)
+// seeks and stops immediately, returning the error, if fn returns a non-nil
+// error.
+func (s *Store) ScanBuckets(fn func(name string, b *Bucket) error) (err error) {
+	return s.scanBuckets(rootBucketPrefix, fn)
+}
+
+func (s *Store) scanBuckets(parentPrefix []byte, fn func(name string, b *Bucket) error) (err error) {
+	if s == nil || s.live.Load() == nil {
+		return ErrClosed
+	}
+	if fn == nil {
+		return nil
+	}
+
+	var (
+		pathLen    = len(parentPrefix) - 1
+		childStart = make([]byte, pathLen+1)
+	)
+
+	copy(childStart, parentPrefix[:pathLen])
+	childStart[pathLen] = bucketSegmentSep
+
+	var (
+		childEnd = prefixEnd(childStart)
+		it       *Iterator
+	)
+
+	if it, err = s.scanRaw(childStart, childEnd, nil, false); err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, it.Close())
+	}()
+
+	var (
+		nextSeek []byte
+		hasEntry = it.Next()
+	)
+
+	for hasEntry {
+		var (
+			raw        = it.KeyView()
+			rest       = raw[len(childStart):]
+			nameLen, n = binary.Uvarint(rest)
+		)
+
+		if n <= 0 || nameLen > uint64(len(rest)-n) {
+			return fmt.Errorf("invalid bucket key framing")
+		}
+
+		var (
+			nameEnd = n + int(nameLen)
+			name    = string(rest[n:nameEnd])
+			child   = newBucket(s, parentPrefix, name)
+		)
+
+		nextSeek = prefixEnd(raw[:len(childStart)+nameEnd])
+		if err = fn(name, child); err != nil {
+			return err
+		}
+
+		hasEntry = it.Seek(nextSeek)
+	}
+
+	return it.Err()
 }
 
 func (s *Store) scanPrefixed(prefix, start, end []byte) (it *Iterator, err error) {

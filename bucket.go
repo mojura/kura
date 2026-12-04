@@ -141,3 +141,16 @@ func (b *Bucket) ScanPrefix(prefix []byte) (it *Iterator, err error) {
 
 	return b.store.scanKeyPrefix(b.prefix, prefix)
 }
+
+// ScanBuckets invokes fn for each direct non-empty child bucket under b
+// (including buckets that only contain non-empty sub-buckets) in framed key
+// order from one committed snapshot. It skips bucket contents via O(log N)
+// seeks and stops immediately, returning the error, if fn returns a non-nil
+// error.
+func (b *Bucket) ScanBuckets(fn func(name string, b *Bucket) error) (err error) {
+	if b == nil || b.store == nil {
+		return ErrClosed
+	}
+
+	return b.store.scanBuckets(b.prefix, fn)
+}
