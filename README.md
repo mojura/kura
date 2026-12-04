@@ -148,7 +148,11 @@ All results below were measured on the same machine (`Apple M3`, `darwin/arm64`,
   - **Zero-copy:** Kura `View` / `KeyView` / `ValueView` vs. LMDB `RawRead` (in-memory/mmap slice valid only within the callback/transaction). `bbolt` does not expose a standalone zero-copy read API in this harness; its benchmark uses `db.View` with `bytes.Clone`.
   - **Caller-owned:** Kura `Get` / `Scan` (`Key()` + `Value()`) vs. `bbolt` (`bytes.Clone`) vs. LMDB `Copied` (`env.View`).
 - **Writes:** 1,000,000 keys in batches of `4,096` into a fresh store, 3-run medians with `-benchtime=1x -count=3`.
-- **Durability disclosure:** On macOS (`darwin`), Kura `SyncFull` (default), `bbolt` (`NoSync = false`), and `LMDB` (`Flags = 0`) all flush via `F_FULLFSYNC` (`os.File.Sync` / `MDB_FDATASYNC`). Kura `SyncNormal` (`syscall.Fsync` without `F_FULLFSYNC` on macOS) is reported alongside `SyncFull` and clearly labeled.
+- **Durability disclosure (macOS `darwin`):**
+  - **Kura `SyncFull` (default)** calls `os.File.Sync()` (`fcntl(fd, F_FULLFSYNC)` via Go's runtime on `darwin`), executing **2 sequential `F_FULLFSYNC` barrier phases** per commit (`values.Sync()` and index page flush/sync concurrently, followed by superblock sync).
+  - **`bbolt` (`v1.5.0`, `NoSync = false`)** calls `db.file.Sync()` twice sequentially per commit (`boltsync_unix.go` -> `os.File.Sync()` -> `F_FULLFSYNC`, once for data pages and once for the meta page), matching Kura `SyncFull`'s 2-barrier `F_FULLFSYNC` ceiling on Apple NVMe.
+  - **`LMDB` (`lmdb-go v1.9.4`, `Flags = 0`)** defines `MDB_FDATASYNC(fd)` as `fcntl(fd, F_FULLFSYNC)` on `__APPLE__` (`lmdb/mdb.c:131-132`), issuing **1 `F_FULLFSYNC`** per commit for flushed data pages (`mdb_env_sync`, `mdb.c:2599`) followed by an `O_DSYNC` `pwrite` for the 64-byte metapage (`mdb_env_write_meta`, `mdb.c:3973`, `4310`, `444`) rather than a second `F_FULLFSYNC` (`msync` is only used under `MDB_WRITEMAP`, which also calls `MDB_FDATASYNC` when `MS_SYNC` is set). That 1-vs-2 `F_FULLFSYNC` barrier difference explains LMDB's ~2× sequential batch throughput over 2-barrier `F_FULLFSYNC` engines.
+  - **Kura `SyncNormal`** calls `syscall.Fsync` directly without `F_FULLFSYNC`, preserving strict write+sync ordering (`OS`-crash-safe, matching POSIX `fsync()` / SQLite `PRAGMA synchronous = NORMAL`). See [durability-parity.md](benchmarks/performance/durability-parity.md) for full syscall citations and Stage 4 validation numbers.
 
 ### Point Reads & Range Scans (1M Keys, Mixed Workload)
 
@@ -186,16 +190,16 @@ All results below were measured on the same machine (`Apple M3`, `darwin/arm64`,
 
 | Workload | Engine / Durability | Throughput | Elapsed | Index Size (`index/raw`) | Value Log | Total Disk Size |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **SequentialWrite** | Kura (`SyncFull`, default) | **291,388 writes/s** | 3.43 s | 38.8 MB (`14.07%`) | 263.0 MB | 301.8 MB |
-| **SequentialWrite** | Kura (`SyncNormal`, `fsync`) | **6,357,666 writes/s** | 0.16 s | 38.8 MB (`14.07%`) | 263.0 MB | 301.8 MB |
-| **SequentialWrite** | `bbolt` (`F_FULLFSYNC`) | 283,047 writes/s | 3.53 s | 588.8 MB (`213.3%`) | — | 588.8 MB |
-| **SequentialWrite** | `LMDB` (`F_FULLFSYNC`) | 580,487 writes/s | 1.72 s | 293.1 MB (`106.2%`) | — | 293.1 MB |
-| **RandomWrite** | Kura (`SyncFull`, default) | **172,919 writes/s** | 5.78 s | 244.2 MB (`88.47%`) | 263.0 MB | 507.2 MB |
-| **RandomWrite** | Kura (`SyncNormal`, `fsync`) | **474,255 writes/s** | 2.11 s | 244.2 MB (`88.47%`) | 263.0 MB | 507.2 MB |
-| **RandomWrite** | `bbolt` (`F_FULLFSYNC`) | 53,136 writes/s | 18.82 s | 496.9 MB (`180.0%`) | — | 496.9 MB |
-| **RandomWrite** | `LMDB` (`F_FULLFSYNC`) | 63,009 writes/s | 15.87 s | 548.3 MB (`198.7%`) | — | 548.3 MB |
+| **SequentialWrite** | Kura (`SyncFull`, default, 2× `F_FULLFSYNC` phases) | **283,788 writes/s** | 3.52 s | 38.8 MB (`14.07%`) | 263.0 MB | 301.8 MB |
+| **SequentialWrite** | Kura (`SyncNormal`, `syscall.Fsync`) | **6,366,377 writes/s** | 0.16 s | 38.8 MB (`14.07%`) | 263.0 MB | 301.8 MB |
+| **SequentialWrite** | `bbolt` (2× `F_FULLFSYNC`) | 277,703 writes/s | 3.60 s | 588.8 MB (`213.3%`) | — | 588.8 MB |
+| **SequentialWrite** | `LMDB` (1× `F_FULLFSYNC` + `O_DSYNC` meta) | 579,727 writes/s | 1.72 s | 293.1 MB (`106.2%`) | — | 293.1 MB |
+| **RandomWrite** | Kura (`SyncFull`, default, 2× `F_FULLFSYNC` phases) | **170,277 writes/s** | 5.87 s | 244.2 MB (`88.47%`) | 263.0 MB | 507.2 MB |
+| **RandomWrite** | Kura (`SyncNormal`, `syscall.Fsync`) | **461,935 writes/s** | 2.16 s | 244.2 MB (`88.47%`) | 263.0 MB | 507.2 MB |
+| **RandomWrite** | `bbolt` (2× `F_FULLFSYNC`) | 51,895 writes/s | 19.27 s | 496.9 MB (`180.0%`) | — | 496.9 MB |
+| **RandomWrite** | `LMDB` (1× `F_FULLFSYNC` + `O_DSYNC` meta) | 61,571 writes/s | 16.24 s | 548.3 MB (`198.7%`) | — | 548.3 MB |
 
-Under strict `F_FULLFSYNC`, Kura's `RandomWrite` throughput is **2.7× faster than LMDB** and **3.3× faster than bbolt**. Switching to `SyncNormal` yields **6.36M writes/s** sequentially and **474K writes/s** randomly.
+Under strict `F_FULLFSYNC`, Kura `SyncFull` matches `bbolt` on `SequentialWrite` (2-barrier Apple NVMe `F_FULLFSYNC` ceiling) while achieving **2.8× faster `RandomWrite` than LMDB** and **3.3× faster `RandomWrite` than bbolt** thanks to its smaller CoW index footprint. With POSIX `fsync()` durability (`SyncNormal`), Kura reaches **6.37M writes/s** sequentially and **462K writes/s** randomly.
 
 ### Reproducing the Benchmarks
 
