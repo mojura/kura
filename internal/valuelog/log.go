@@ -30,12 +30,26 @@ const (
 	tailBlockCount      = segmentSize / tailBlockSize
 )
 
-// ErrInvalidRecord indicates a malformed or out-of-bounds record.
-var ErrInvalidRecord = errors.New("invalid value log record")
+var (
+	// ErrInvalidRecord indicates a malformed or out-of-bounds record.
+	ErrInvalidRecord = errors.New("invalid value log record")
+	// ErrInvalidSyncMode indicates an unrecognized SyncMode value.
+	ErrInvalidSyncMode = errors.New("invalid sync mode")
+)
 
-// NewLog opens a value log or creates one exclusively.
+// NewLog opens a value log or creates one exclusively using SyncFull.
 func NewLog(path string, create bool) (v *Log, err error) {
-	v = &Log{}
+	return NewLogWithSyncMode(path, create, SyncFull)
+}
+
+// NewLogWithSyncMode opens a value log or creates one exclusively using the
+// specified sync mode.
+func NewLogWithSyncMode(path string, create bool, mode SyncMode) (v *Log, err error) {
+	if !mode.Valid() {
+		return nil, ErrInvalidSyncMode
+	}
+
+	v = &Log{syncMode: mode}
 	v.nextMapSize.Store(segmentSize)
 	if v.file, err = os.OpenFile(path, openFlags(create), 0o600); err != nil {
 		return nil, fmt.Errorf("open value log %q: %w", path, err)
@@ -62,6 +76,7 @@ type Log struct {
 	mapMu       sync.Mutex
 	mapDisabled bool
 	closed      atomic.Bool
+	syncMode    SyncMode
 	mapFn       func(offset int64, length int) ([]byte, error)
 	syncFn      func() error
 }
@@ -681,7 +696,7 @@ func (v *Log) sync() (err error) {
 		return v.syncFn()
 	}
 
-	return v.file.Sync()
+	return syncFile(v.file, v.syncMode)
 }
 
 // Close releases the log after its last reader finishes.
