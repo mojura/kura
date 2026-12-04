@@ -1,12 +1,22 @@
 package disk
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
 	"os"
+	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
+)
+
+const (
+	minAllocRunPages  = 128
+	freeHeadroomMult  = 8
+	parallelWriteRuns = 8
+	maxWriteWorkers   = 4
 )
 
 var (
@@ -33,19 +43,28 @@ func NewFile(path string, create bool) (d *File, err error) {
 
 // File serves concurrent immutable page reads. The writer owns its commit state.
 type File struct {
-	file        *os.File
-	meta        Metadata
-	metaOffset  uint64
-	nextOffset  uint64
-	written     uint64
-	writeErr    error
-	nextMapSize atomic.Uint64
-	segments    atomic.Pointer[segmentTable]
-	mapMu       sync.Mutex
-	mapDisabled bool
-	closed      bool
-	mapFn       func(offset int64, length int) ([]byte, error)
-	syncFn      func() error
+	file         *os.File
+	meta         Metadata
+	metaOffset   uint64
+	nextOffset   uint64
+	written      uint64
+	runs         []pageRun
+	runsMerge    []pageRun
+	allocRuns    []pageRun
+	writeRuns    []pageRun
+	reclaimBuf   []uint64
+	freePages    uint64
+	activeMinRun uint64
+	allocGen     uint64
+	writeErr     error
+	nextMapSize  atomic.Uint64
+	segments     atomic.Pointer[segmentTable]
+	mapMu        sync.Mutex
+	mapDisabled  bool
+	closed       bool
+	mapFn        func(offset int64, length int) ([]byte, error)
+	syncFn       func() error
+	writeFn      func(offset uint64, pages []byte) error
 }
 
 // Metadata returns the current commit state for the writer or opener.
@@ -56,6 +75,82 @@ func (d *File) Metadata() (out Metadata) {
 // NextOffset returns the writer's next append position.
 func (d *File) NextOffset() (offset uint64) {
 	return d.nextOffset
+}
+
+// MakeAllocator returns a non-mutating offset allocator for the next commit.
+func (d *File) MakeAllocator() (a PageAllocator) {
+	return makePageAllocator(d.allocRuns, d.nextOffset)
+}
+
+// FreePages reports the number of recycled page offsets currently available.
+func (d *File) FreePages() (count int) {
+	return int(d.freePages)
+}
+
+// Reclaim returns unreachable, durable, reader-drained page offsets to the
+// free list for reuse by subsequent commits.
+func (d *File) Reclaim(offsets []uint64) (err error) {
+	if d.writeErr != nil {
+		return d.writeErr
+	}
+	if len(offsets) == 0 {
+		return nil
+	}
+
+	var limit = d.meta.PageCount * PageSize
+	for _, offset := range offsets {
+		if !ValidOffset(offset) || offset >= limit {
+			return errInvalidPageOffset
+		}
+	}
+
+	d.reclaimBuf = append(d.reclaimBuf[:0], offsets...)
+	d.runsMerge, d.freePages = mergeFreeRuns(d.runsMerge, d.runs, d.reclaimBuf)
+	d.runs, d.runsMerge = d.runsMerge, d.runs[:0]
+	d.reclaimBuf = d.reclaimBuf[:0]
+	d.rebuildAllocRuns()
+	return nil
+}
+
+func (d *File) rebuildAllocRuns() {
+	var usedPages uint64
+	if d.meta.PageCount > 2+d.freePages {
+		usedPages = d.meta.PageCount - 2 - d.freePages
+	}
+
+	var minRun = uint64(minAllocRunPages)
+	if d.freePages >= freeHeadroomMult*usedPages {
+		for _, candidate := range []uint64{16, 8, 4, 1} {
+			var sum uint64
+			for _, r := range d.runs {
+				if r.count >= candidate {
+					sum += r.count
+				}
+			}
+			minRun = candidate
+			if sum >= d.freePages/2 {
+				break
+			}
+		}
+	}
+
+	d.activeMinRun = minRun
+	d.allocRuns = d.allocRuns[:0]
+	for _, r := range d.runs {
+		if r.count >= minRun {
+			d.allocRuns = append(d.allocRuns, r)
+		}
+	}
+
+	slices.SortFunc(d.allocRuns, func(a, b pageRun) int {
+		if c := cmp.Compare(a.count, b.count); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(b.start, a.start)
+	})
+
+	d.allocGen++
 }
 
 // WriteError reports why further commits require reopening the index.
@@ -192,18 +287,61 @@ func (d *File) Commit(root uint64, pages []byte) (err error) {
 // the superblock. Callers must invoke PublishCommit only after external
 // dependencies are also durable.
 func (d *File) StageCommit(root uint64, pages []byte) (pending PendingCommit, err error) {
+	return d.stageCommit(root, nil, pages, true)
+}
+
+// StageCommitPages validates, writes coalesced recycled and appended pages, and
+// syncs index data without writing the superblock.
+func (d *File) StageCommitPages(root uint64, offsets []uint64, pages []byte) (pending PendingCommit, err error) {
+	return d.stageCommit(root, offsets, pages, false)
+}
+
+func (d *File) stageCommit(root uint64, offsets []uint64, pages []byte, sequential bool) (pending PendingCommit, err error) {
 	if d.writeErr != nil {
 		return pending, d.writeErr
 	}
-
-	if len(pages)%PageSize != 0 || d.nextOffset > math.MaxInt64 || uint64(len(pages)) > math.MaxInt64-d.nextOffset || d.meta.TxID == math.MaxUint64 {
+	if len(pages)%PageSize != 0 || d.nextOffset > math.MaxInt64 || d.meta.TxID == math.MaxUint64 {
 		return pending, ErrInvalidCommit
 	}
 
-	var end = d.nextOffset + uint64(len(pages))
-	var count = d.meta.PageCount
-	if len(pages) != 0 {
-		count = end / PageSize
+	var (
+		end         uint64
+		count       = d.meta.PageCount
+		reusedPages uint64
+		usedRuns    int
+		remRun      pageRun
+	)
+
+	switch sequential {
+	case true:
+		if uint64(len(pages)) > math.MaxInt64-d.nextOffset {
+			return pending, ErrInvalidCommit
+		}
+
+		end = d.nextOffset + uint64(len(pages))
+		if len(pages) != 0 {
+			count = end / PageSize
+		}
+	default:
+		if len(offsets) != len(pages)/PageSize {
+			return pending, ErrInvalidCommit
+		}
+
+		var check = d.MakeAllocator()
+		for _, off := range offsets {
+			if off != check.Next() || check.nextOffset > math.MaxInt64 {
+				return pending, ErrInvalidCommit
+			}
+		}
+
+		end = check.nextOffset
+		usedRuns = len(d.allocRuns) - len(check.runs)
+		remRun = check.cur
+		var appended = (end - d.nextOffset) / PageSize
+		reusedPages = uint64(len(offsets)) - appended
+		if appended > 0 {
+			count = end / PageSize
+		}
 	}
 
 	var m = Metadata{TxID: d.meta.TxID + 1, Root: root, PageCount: count}
@@ -212,7 +350,13 @@ func (d *File) StageCommit(root uint64, pages []byte) (pending PendingCommit, er
 	}
 
 	if len(pages) != 0 {
-		if err = d.WritePages(d.nextOffset, pages); err != nil {
+		switch sequential {
+		case true:
+			err = d.WritePages(d.nextOffset, pages)
+		default:
+			err = d.writeCoalescedPages(offsets, pages)
+		}
+		if err != nil {
 			d.writeErr = err
 			return pending, err
 		}
@@ -224,6 +368,10 @@ func (d *File) StageCommit(root uint64, pages []byte) (pending PendingCommit, er
 
 	pending.meta = m
 	pending.end = end
+	pending.reusedPages = reusedPages
+	pending.usedRuns = usedRuns
+	pending.remRun = remRun
+	pending.allocGen = d.allocGen
 	pending.staged = true
 	return pending, nil
 }
@@ -234,11 +382,11 @@ func (d *File) PublishCommit(pending PendingCommit) (err error) {
 	if d.writeErr != nil {
 		return d.writeErr
 	}
-	if !pending.staged || pending.meta.TxID != d.meta.TxID+1 || pending.end < d.nextOffset || pending.end%PageSize != 0 || !pending.meta.valid(pending.end/PageSize) {
+	if !pending.staged || pending.allocGen != d.allocGen || pending.meta.TxID != d.meta.TxID+1 || pending.end < d.nextOffset || pending.end%PageSize != 0 || pending.usedRuns > len(d.allocRuns) || pending.reusedPages > d.freePages || !pending.meta.valid(pending.end/PageSize) {
 		return ErrInvalidCommit
 	}
 
-	return d.publish(pending.meta, pending.end)
+	return d.publish(pending.meta, pending.end, pending.reusedPages, pending.usedRuns, pending.remRun)
 }
 
 // CommitBuilt publishes pages streamed to a fresh, unpublished index.
@@ -258,7 +406,7 @@ func (d *File) CommitBuilt(root, end uint64) (err error) {
 			return err
 		}
 	}
-	if err = d.publish(m, end); err != nil {
+	if err = d.publish(m, end, 0, 0, pageRun{}); err != nil {
 		return err
 	}
 
@@ -268,6 +416,10 @@ func (d *File) CommitBuilt(root, end uint64) (err error) {
 
 // WritePages writes an append range before publishing its root.
 func (d *File) WritePages(offset uint64, pages []byte) (err error) {
+	if d.writeFn != nil {
+		return d.writeFn(offset, pages)
+	}
+
 	var n int
 	n, err = d.file.WriteAt(pages, int64(offset))
 	if n > 0 && offset <= math.MaxUint64-uint64(n) {
@@ -280,7 +432,83 @@ func (d *File) WritePages(offset uint64, pages []byte) (err error) {
 	return nil
 }
 
-func (d *File) publish(m Metadata, end uint64) (err error) {
+func (d *File) writeCoalescedPages(offsets []uint64, pages []byte) (err error) {
+	d.writeRuns = d.writeRuns[:0]
+	var start int
+	for start < len(offsets) {
+		var end = start + 1
+		for end < len(offsets) && offsets[end] == offsets[end-1]+PageSize {
+			end++
+		}
+
+		d.writeRuns = append(d.writeRuns, pageRun{
+			start: uint64(start),
+			count: uint64(end - start),
+		})
+		start = end
+	}
+
+	if d.writeFn != nil || len(d.writeRuns) < parallelWriteRuns || runtime.GOMAXPROCS(0) <= 1 {
+		for _, r := range d.writeRuns {
+			var idx = int(r.start)
+			var cnt = int(r.count)
+			if err = d.WritePages(offsets[idx], pages[idx*PageSize:(idx+cnt)*PageSize]); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
+	var workers = min(maxWriteWorkers, runtime.GOMAXPROCS(0), len(d.writeRuns))
+	var (
+		next    atomic.Int64
+		wg      sync.WaitGroup
+		errs    [maxWriteWorkers]error
+		written [maxWriteWorkers]uint64
+	)
+
+	wg.Add(workers)
+	for w := range workers {
+		go func(id int) {
+			defer wg.Done()
+			for {
+				var i = int(next.Add(1) - 1)
+				if i >= len(d.writeRuns) {
+					return
+				}
+
+				var (
+					r      = d.writeRuns[i]
+					idx    = int(r.start)
+					cnt    = int(r.count)
+					offset = offsets[idx]
+					slice  = pages[idx*PageSize : (idx+cnt)*PageSize]
+					n      int
+					wErr   error
+				)
+
+				n, wErr = d.file.WriteAt(slice, int64(offset))
+				if n > 0 && offset <= math.MaxUint64-uint64(n) {
+					written[id] = max(written[id], offset+uint64(n))
+				}
+				if wErr != nil {
+					errs[id] = fmt.Errorf("append index pages at %d: %w", offset, wErr)
+					return
+				}
+			}
+		}(w)
+	}
+
+	wg.Wait()
+	for i := range workers {
+		d.written = max(d.written, written[i])
+	}
+
+	return errors.Join(errs[:workers]...)
+}
+
+func (d *File) publish(m Metadata, end, reusedPages uint64, usedRuns int, remRun pageRun) (err error) {
 	var metaOffset = PageSize - d.metaOffset
 	if err = d.writeAndSyncSuperblock(m, metaOffset); err != nil {
 		// A failed sync can leave either superblock durable. Reopen to recover.
@@ -288,6 +516,33 @@ func (d *File) publish(m Metadata, end uint64) (err error) {
 		return err
 	}
 
+	if usedRuns > 0 {
+		var tailStart = len(d.allocRuns) - usedRuns
+		for i := tailStart; i < len(d.allocRuns); i++ {
+			var ar = d.allocRuns[i]
+			var idx, found = slices.BinarySearchFunc(d.runs, ar.start, func(r pageRun, target uint64) int {
+				return cmp.Compare(r.start, target)
+			})
+			if found {
+				switch i == tailStart && remRun.count > 0 {
+				case true:
+					d.runs[idx] = remRun
+				default:
+					d.runs[idx].count = 0
+				}
+			}
+		}
+
+		switch remRun.count > 0 && remRun.count >= d.activeMinRun {
+		case true:
+			d.allocRuns[tailStart] = remRun
+			d.allocRuns = d.allocRuns[:tailStart+1]
+		default:
+			d.allocRuns = d.allocRuns[:tailStart]
+		}
+		d.freePages -= reusedPages
+		d.allocGen++
+	}
 	d.meta = m
 	d.metaOffset = metaOffset
 	d.nextOffset = end
@@ -424,6 +679,14 @@ func (d *File) Close() (err error) {
 	d.nextMapSize.Store(math.MaxUint64)
 	var table = d.segments.Swap(nil)
 	d.mapMu.Unlock()
+
+	d.runs = nil
+	d.runsMerge = nil
+	d.allocRuns = nil
+	d.writeRuns = nil
+	d.reclaimBuf = nil
+	d.freePages = 0
+	d.allocGen++
 
 	if table != nil {
 		err = unmapSegments(*table)

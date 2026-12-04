@@ -55,6 +55,36 @@ func (c *Cache) Read(offset uint64) (p *disk.Page, err error) {
 	return p, nil
 }
 
+// Invalidate removes cached pages at offsets so reused page slots never serve
+// stale data.
+func (c *Cache) Invalidate(offsets []uint64) {
+	if len(c.buckets) == 0 || len(offsets) == 0 {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.order.Len() == 0 {
+		return
+	}
+
+	for _, offset := range offsets {
+		var f = c.lookup(offset)
+		if f == nil {
+			continue
+		}
+
+		c.remove(f)
+		if c.hand == f.elem {
+			c.hand = f.elem.Prev()
+		}
+
+		c.order.Remove(f.elem)
+		f.elem = nil
+	}
+}
+
 func (c *Cache) bucket(offset uint64) (b *atomic.Pointer[cacheBucket]) {
 	// Fold the upper bits of the multiplicative hash into the bucket index.
 	var hash = (offset / disk.PageSize) * 0x9e3779b97f4a7c15
@@ -87,7 +117,7 @@ func (c *Cache) insert(f *cacheFrame) {
 	copy(*frames, previous)
 	(*frames)[len(previous)] = f
 	b.Store(frames)
-	c.order.PushFront(f)
+	f.elem = c.order.PushFront(f)
 }
 
 func (c *Cache) remove(f *cacheFrame) {
@@ -127,6 +157,7 @@ func (c *Cache) evict() (evicted bool) {
 
 		c.remove(f)
 		c.order.Remove(victim)
+		f.elem = nil
 		return true
 	}
 

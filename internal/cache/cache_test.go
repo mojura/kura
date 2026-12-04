@@ -136,3 +136,53 @@ func Test_Cache_concurrentReads(t *testing.T) {
 		t.Errorf("cache retained %d frames, capacity is 7", c.order.Len())
 	}
 }
+
+func Test_Cache_Invalidate(t *testing.T) {
+	var version byte = 1
+	var c = NewCache(func(offset uint64) (*disk.Page, error) {
+		var p = new(disk.Page)
+		p[0] = byte((offset-disk.DataStart)/disk.PageSize) + version
+		return p, nil
+	}, 3)
+
+	// Fill cache and trigger one eviction so c.hand points at an active element.
+	for i := range 4 {
+		var off = uint64(disk.DataStart + i*disk.PageSize)
+		if _, err := c.Read(off); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if c.hand == nil {
+		t.Fatal("expected non-nil eviction hand after eviction")
+	}
+
+	var handOffset = c.hand.Value.(*cacheFrame).offset
+	version = 100
+	c.Invalidate([]uint64{handOffset, disk.DataStart + 99*disk.PageSize})
+
+	if c.lookup(handOffset) != nil {
+		t.Fatalf("invalidated hand offset %d remained cached", handOffset)
+	}
+	if c.order.Len() != 2 {
+		t.Fatalf("cache order length = %d, want 2", c.order.Len())
+	}
+
+	// Re-reading the invalidated offset loads the fresh page; adding another triggers eviction safely.
+	p, err := c.Read(handOffset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := byte((handOffset-disk.DataStart)/disk.PageSize) + version; p[0] != want {
+		t.Fatalf("reloaded page = %d, want %d", p[0], want)
+	}
+
+	for i := 4; i < 7; i++ {
+		if _, err = c.Read(uint64(disk.DataStart + i*disk.PageSize)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c.order.Len() != 3 {
+		t.Fatalf("cache order length after refill = %d, want 3", c.order.Len())
+	}
+}
