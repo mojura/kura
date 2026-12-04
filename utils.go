@@ -1,12 +1,34 @@
 package kura
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
+
+func keyShard(key []byte) (shard uint32) {
+	var (
+		n = len(key)
+		h = uint32(n)
+	)
+
+	switch {
+	case n >= 4:
+		h ^= binary.LittleEndian.Uint32(key)
+		if n > 4 {
+			h ^= binary.LittleEndian.Uint32(key[n-4:]) * 0x9e3779b1
+		}
+	case n > 0:
+		h ^= uint32(key[0]) | uint32(key[n-1])<<8
+	}
+
+	h ^= h >> 16
+	h *= 0x85ebca6b
+	return (h ^ (h >> 15)) & refShardMask
+}
 
 func prepareStoreDirectory(path string) (dir string, err error) {
 	if dir, err = filepath.Abs(path); err != nil {
@@ -71,7 +93,7 @@ func createStoreGeneration(dir string) (g *generation, err error) {
 		if !renamed {
 			return nil, errors.Join(err, g.discard())
 		}
-		return nil, errors.Join(err, g.release())
+		return nil, errors.Join(err, g.retire())
 	}
 
 	return g, nil

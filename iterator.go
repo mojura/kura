@@ -7,8 +7,8 @@ import (
 	"github.com/mojura/kura/internal/tree"
 )
 
-func newIterator(s *snapshot, start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
-	it = &Iterator{generation: s.generation, end: bytes.Clone(end), verifyChecksum: verifyChecksum}
+func newIterator(s *snapshot, shard uint32, start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
+	it = &Iterator{generation: s.generation, shard: shard, end: bytes.Clone(end), verifyChecksum: verifyChecksum}
 	if end != nil && bytes.Compare(start, end) >= 0 {
 		return it, it.Close()
 	}
@@ -24,6 +24,7 @@ func newIterator(s *snapshot, start, end []byte, verifyChecksum bool) (it *Itera
 // snapshot on exhaustion, on an error, or when closed. Use it in one goroutine.
 type Iterator struct {
 	generation     *generation
+	shard          uint32
 	cursor         tree.Cursor
 	end            []byte
 	keyView        []byte
@@ -107,8 +108,9 @@ func (it *Iterator) Close() (err error) {
 		return nil
 	}
 
-	err = it.generation.release()
+	err = it.generation.release(it.shard)
 	it.generation = nil
+	it.shard = 0
 	it.cursor = tree.Cursor{}
 	it.end, it.keyView, it.valueView = nil, nil, nil
 	it.key, it.value, it.scratch = nil, nil, nil

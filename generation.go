@@ -21,6 +21,9 @@ const (
 	indexFile        = "index"
 	valueFile        = "values.log"
 	cachePages       = 1024
+	refShardCount    = 32
+	refShardMask     = refShardCount - 1
+	refShardSealed   = -(1 << 50)
 )
 
 func newGeneration(dir string, create bool) (g *generation, err error) {
@@ -35,43 +38,103 @@ func newGeneration(dir string, create bool) (g *generation, err error) {
 
 	g.pages = cache.NewCache(g.index.Read, cachePages)
 	g.read = g.readPage
-	g.refs.Store(1)
+	g.remainingShards.Store(refShardCount)
 	return g, nil
 }
 
-// A store owns one reference to its active generation. Each reader pins the
-// generation so the index and value log stay open for its entire snapshot.
+// A store owns the base reference to its active generation while retired is
+// false. Readers pin a sharded reference so the index and value log stay open
+// for their entire snapshot until retirement and all active releases finish.
 type generation struct {
-	dir        string
-	index      *disk.File
-	values     *valuelog.Log
-	pages      *cache.Cache
-	read       tree.Reader
-	refs       atomic.Int64
-	syncValues func() error
-	stageIndex func(uint64, []byte) (disk.PendingCommit, error)
+	dir             string
+	index           *disk.File
+	values          *valuelog.Log
+	pages           *cache.Cache
+	read            tree.Reader
+	syncValues      func() error
+	stageIndex      func(uint64, []byte) (disk.PendingCommit, error)
+	_               [128]byte
+	shards          [refShardCount]refShard
+	remainingShards atomic.Int32
+	retired         atomic.Bool
+	closed          atomic.Bool
 }
 
-func (g *generation) retain() (ok bool) {
-	for refs := g.refs.Load(); refs > 0; refs = g.refs.Load() {
-		if g.refs.CompareAndSwap(refs, refs+1) {
+type refShard struct {
+	count atomic.Int64
+	_     [120]byte
+}
+
+func (g *generation) retain(shard uint32) (ok bool) {
+	var s = &g.shards[shard&refShardMask]
+	for {
+		var v = s.count.Load()
+		if v < 0 {
+			return false
+		}
+		if s.count.CompareAndSwap(v, v+1) {
 			return true
 		}
 	}
-
-	return false
 }
 
-func (g *generation) release() (err error) {
-	if g.refs.Add(-1) != 0 {
+func (g *generation) release(shard uint32) (err error) {
+	if g.shards[shard&refShardMask].count.Add(-1) != refShardSealed {
 		return nil
 	}
 
-	return errors.Join(g.index.Close(), g.values.Close())
+	return g.releaseFinal()
+}
+
+func (g *generation) releaseFinal() (err error) {
+	if g.remainingShards.Add(-1) == 0 {
+		return g.closeFiles()
+	}
+
+	return nil
+}
+
+func (g *generation) retire() (err error) {
+	if !g.retired.CompareAndSwap(false, true) {
+		return nil
+	}
+
+	for i := range g.shards {
+		if g.shards[i].count.Add(refShardSealed) == refShardSealed {
+			if g.remainingShards.Add(-1) == 0 {
+				return g.closeFiles()
+			}
+		}
+	}
+
+	return nil
+}
+
+func (g *generation) closeFiles() (err error) {
+	err = errors.Join(g.index.Close(), g.values.Close())
+	g.closed.Store(true)
+	return err
 }
 
 func (g *generation) discard() (err error) {
-	return errors.Join(g.release(), removeGeneration(g.dir))
+	return errors.Join(g.retire(), removeGeneration(g.dir))
+}
+
+func (g *generation) refCount() (total int64) {
+	if !g.retired.Load() {
+		total = 1
+	}
+
+	for i := range g.shards {
+		var c = g.shards[i].count.Load()
+		if c < 0 {
+			c -= refShardSealed
+		}
+
+		total += c
+	}
+
+	return total
 }
 
 func (g *generation) readPage(offset uint64) (p *disk.Page, err error) {

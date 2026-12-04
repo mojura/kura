@@ -107,17 +107,20 @@ func benchmarkParallelGet(b *testing.B, s *Store, d benchmarkDataset, trace []in
 }
 
 func benchmarkParallelPin(b *testing.B, s *Store) {
+	var workers atomic.Uint32
 	b.RunParallel(func(pb *testing.PB) {
+		var shard = workers.Add(1) - 1
 		for pb.Next() {
-			view, err := s.pin()
+			view, err := s.pin(shard)
 			if err != nil {
 				b.Error(err)
 				return
 			}
-			if err = view.generation.release(); err != nil {
+			if err = view.generation.release(shard); err != nil {
 				b.Error(err)
 				return
 			}
+			shard++
 		}
 	})
 }

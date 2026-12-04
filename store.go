@@ -70,12 +70,16 @@ type Store struct {
 // Get returns a caller-owned copy of a value from one committed snapshot.
 // It returns ErrNotFound when the key is absent.
 func (s *Store) Get(key []byte) (value []byte, err error) {
-	var view *snapshot
-	if view, err = s.pin(); err != nil {
+	var (
+		shard = keyShard(key)
+		view  *snapshot
+	)
+
+	if view, err = s.pin(shard); err != nil {
 		return nil, err
 	}
 	defer func() {
-		if releaseErr := view.generation.release(); releaseErr != nil {
+		if releaseErr := view.generation.release(shard); releaseErr != nil {
 			err = errors.Join(err, releaseErr)
 		}
 	}()
@@ -88,12 +92,16 @@ func (s *Store) Get(key []byte) (value []byte, err error) {
 // must not be modified or retained after fn returns. It returns ErrNotFound
 // when the key is absent.
 func (s *Store) View(key []byte, fn func(val []byte) error) (err error) {
-	var view *snapshot
-	if view, err = s.pin(); err != nil {
+	var (
+		shard = keyShard(key)
+		view  *snapshot
+	)
+
+	if view, err = s.pin(shard); err != nil {
 		return err
 	}
 	defer func() {
-		if releaseErr := view.generation.release(); releaseErr != nil {
+		if releaseErr := view.generation.release(shard); releaseErr != nil {
 			err = errors.Join(err, releaseErr)
 		}
 	}()
@@ -111,7 +119,7 @@ func (s *Store) View(key []byte, fn func(val []byte) error) (err error) {
 		ok  bool
 	)
 
-	if val, ok, err = view.generation.values.ReadMappedView(entry.Key, entry.Ref, s.verifyValueChecksum); err != nil {
+	if val, ok, err = view.generation.values.ReadDirectView(entry.Key, entry.Ref, s.verifyValueChecksum); err != nil {
 		return err
 	}
 	if ok {
@@ -132,12 +140,16 @@ func (s *Store) View(key []byte, fn func(val []byte) error) (err error) {
 // Read or Seek on an escaped reader fails with ErrReaderClosed. It returns
 // ErrNotFound when the key is absent.
 func (s *Store) Read(key []byte, fn func(r io.ReadSeeker) error) (err error) {
-	var view *snapshot
-	if view, err = s.pin(); err != nil {
+	var (
+		shard = keyShard(key)
+		view  *snapshot
+	)
+
+	if view, err = s.pin(shard); err != nil {
 		return err
 	}
 	defer func() {
-		if releaseErr := view.generation.release(); releaseErr != nil {
+		if releaseErr := view.generation.release(shard); releaseErr != nil {
 			err = errors.Join(err, releaseErr)
 		}
 	}()
@@ -202,12 +214,17 @@ func (s *Store) Scan(start, end []byte) (it *Iterator, err error) {
 }
 
 func (s *Store) scan(start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
+	var shard = keyShard(start)
+	if len(start) == 0 {
+		shard = keyShard(end)
+	}
+
 	var view *snapshot
-	if view, err = s.pin(); err != nil {
+	if view, err = s.pin(shard); err != nil {
 		return nil, err
 	}
 
-	return newIterator(view, start, end, verifyChecksum)
+	return newIterator(view, shard, start, end, verifyChecksum)
 }
 
 // Compact rewrites live records into a new index and value log. It pauses
@@ -229,16 +246,16 @@ func (s *Store) Close() (err error) {
 		return nil
 	}
 
-	return errors.Join(view.generation.release(), s.lock.close())
+	return errors.Join(view.generation.retire(), s.lock.close())
 }
 
-func (s *Store) pin() (view *snapshot, err error) {
+func (s *Store) pin(shard uint32) (view *snapshot, err error) {
 	for {
 		view = s.live.Load()
 		if view == nil {
 			return nil, ErrClosed
 		}
-		if view.generation.retain() {
+		if view.generation.retain(shard) {
 			return view, nil
 		}
 	}
@@ -346,7 +363,7 @@ func (s *Store) compact() (err error) {
 		// Keep both generations because either manifest may survive a crash.
 		err = fmt.Errorf("compaction publication requires reopen: %w", err)
 		dst.index.BlockWrites(err)
-		return errors.Join(err, old.release())
+		return errors.Join(err, old.retire())
 	}
 
 	// Readers with old snapshots keep the unlinked files open.
