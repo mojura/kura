@@ -111,6 +111,7 @@ func mergeFreeRuns(dst, existing []pageRun, added []uint64) (out []pageRun, tota
 		for i < len(existing) && existing[i].count == 0 {
 			i++
 		}
+
 		if i >= len(existing) && j >= len(added) {
 			break
 		}
@@ -145,6 +146,7 @@ func mergeFreeRuns(dst, existing []pageRun, added []uint64) (out []pageRun, tota
 				}
 				break
 			}
+
 			push(start, count)
 		}
 	}

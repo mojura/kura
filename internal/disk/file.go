@@ -172,6 +172,7 @@ func (d *File) rebuildAllocRuns() {
 					sum += r.count
 				}
 			}
+
 			minRun = candidate
 			if sum >= d.freePages/2 {
 				break
@@ -307,7 +308,8 @@ func (d *File) ReadMapped(offset uint64) (p *Page, ok bool) {
 
 // Read loads one immutable page at an aligned data offset.
 func (d *File) Read(offset uint64) (p *Page, err error) {
-	if p, ok := d.ReadMapped(offset); ok {
+	var ok bool
+	if p, ok = d.ReadMapped(offset); ok {
 		return p, nil
 	}
 	if !ValidOffset(offset) {

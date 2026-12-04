@@ -1,11 +1,11 @@
 package cache
 
 import (
-	"github.com/mojura/kura/internal/disk"
-
 	"container/list"
 	"sync"
 	"sync/atomic"
+
+	"github.com/mojura/kura/internal/disk"
 )
 
 // NewCache wraps a reader of immutable pages with a bounded SIEVE cache.

@@ -247,7 +247,7 @@ func splitCellsWithSize(kind nodeType, cells []cell, size int) (i, leftSize int,
 }
 
 func upsertCell(cells []cell, c cell) (out []cell) {
-	i, found := findCell(cells, c.key)
+	var i, found = findCell(cells, c.key)
 	if found {
 		cells[i] = c
 		return cells
