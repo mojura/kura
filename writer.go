@@ -1,6 +1,8 @@
 package kura
 
 import (
+	"bytes"
+	"slices"
 	"sync"
 	"time"
 
@@ -9,9 +11,10 @@ import (
 )
 
 const (
-	groupWindow = time.Millisecond
-	groupLimit  = 256
-	groupMinOps = 64
+	groupWindow     = time.Millisecond
+	groupLimit      = 256
+	groupMinOps     = 64
+	sortBatchMinOps = 8
 )
 
 type writeRequest struct {
@@ -27,6 +30,8 @@ type writer struct {
 	done     chan struct{}
 	edit     tree.Editor
 	batch    valuelog.Batch
+	muts     []tree.Mutation
+	order    []int
 }
 
 func (w *writer) start(s *Store) {
@@ -58,6 +63,8 @@ func (w *writer) stop() {
 	w.requests = nil
 	<-w.done
 	w.batch = valuelog.Batch{}
+	w.muts = nil
+	w.order = nil
 }
 
 func (w *writer) run(s *Store, requests <-chan writeRequest) {
@@ -126,4 +133,68 @@ func (w *writer) commit(s *Store, batch []writeRequest) {
 	for _, req := range batch {
 		req.result <- err
 	}
+}
+
+func (w *writer) applyBatch(batch []writeRequest) (err error) {
+	if len(batch) == 1 {
+		return w.applyMutations(batch[0].mutations)
+	}
+
+	var total int
+	for _, req := range batch {
+		total += len(req.mutations)
+	}
+
+	if total < sortBatchMinOps {
+		for _, req := range batch {
+			for _, m := range req.mutations {
+				if err = w.edit.Apply(m); err != nil {
+					return err
+				}
+			}
+		}
+
+		return nil
+	}
+
+	w.muts = slices.Grow(w.muts[:0], total)
+	defer func() {
+		clear(w.muts)
+		w.muts = w.muts[:0]
+	}()
+
+	for _, req := range batch {
+		w.muts = append(w.muts, req.mutations...)
+	}
+
+	return w.applyMutations(w.muts)
+}
+
+func (w *writer) applyMutations(muts []tree.Mutation) (err error) {
+	if len(muts) < sortBatchMinOps || mutationsSorted(muts) {
+		for _, m := range muts {
+			if err = w.edit.Apply(m); err != nil {
+				return err
+			}
+		}
+
+		return nil
+	}
+
+	w.order = slices.Grow(w.order[:0], len(muts))[:len(muts)]
+	for i := range w.order {
+		w.order[i] = i
+	}
+
+	slices.SortStableFunc(w.order, func(a, b int) int {
+		return bytes.Compare(muts[a].Key, muts[b].Key)
+	})
+
+	for _, i := range w.order {
+		if err = w.edit.Apply(muts[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
