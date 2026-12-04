@@ -191,13 +191,15 @@ func (g *generation) refCount() (total int64) {
 	for _, e := range g.quarantine {
 		total += e.pinCount()
 	}
+
 	g.epochMu.Unlock()
 
 	return total
 }
 
 func (g *generation) readPage(offset uint64) (p *disk.Page, err error) {
-	if p, ok := g.index.ReadMapped(offset); ok {
+	var ok bool
+	if p, ok = g.index.ReadMapped(offset); ok {
 		return p, nil
 	}
 

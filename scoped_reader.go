@@ -25,6 +25,7 @@ type scopedReader struct {
 	closed  bool
 }
 
+// Read implements io.Reader over the pinned value until the callback returns.
 func (r *scopedReader) Read(p []byte) (n int, err error) {
 	if r.closed {
 		return 0, ErrReaderClosed
@@ -38,6 +39,7 @@ func (r *scopedReader) Read(p []byte) (n int, err error) {
 	}
 }
 
+// Seek implements io.Seeker over the pinned value until the callback returns.
 func (r *scopedReader) Seek(offset int64, whence int) (pos int64, err error) {
 	if r.closed {
 		return 0, ErrReaderClosed
