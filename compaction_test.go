@@ -1152,3 +1152,348 @@ func Test_Store_MixedConcurrentStress(t *testing.T) {
 	})
 	assertStoreContents(t, reopened, want)
 }
+
+func Test_Store_CompactPhase2ErrorDisablesAndFreesDeltaLog(t *testing.T) {
+	t.Run("corrupt value checksum in oldGen cleans deltaLog", func(t *testing.T) {
+		const count = 64
+		var (
+			dir  = t.TempDir()
+			s, _ = NewStoreWithOptions(dir, Options{SyncMode: SyncNone})
+			keys = make([][]byte, count)
+			vals = make([][]byte, count)
+		)
+
+		var seed = make([]tree.Mutation, count)
+		for i := range count {
+			var prefix = fmt.Sprintf("corrupt-%04d-", i)
+			keys[i] = append([]byte(prefix), bytes.Repeat([]byte{'k'}, 100-len(prefix))...)
+			vals[i] = bytes.Repeat([]byte{byte(i + 1)}, 512)
+			seed[i] = tree.Mutation{Key: keys[i], Value: vals[i]}
+		}
+
+		if err := s.write(seed); err != nil {
+			_ = s.Close()
+			t.Fatal(err)
+		}
+
+		var genDir = s.live.Load().generation.dir
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Corrupt the final key's value record in values.log so Phase 2 fails mid-rebuild.
+		var logFile, err = os.OpenFile(filepath.Join(genDir, valueFile), os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var info os.FileInfo
+		if info, err = logFile.Stat(); err != nil {
+			_ = logFile.Close()
+			t.Fatal(err)
+		}
+		_, wErr := logFile.WriteAt([]byte{0xff}, info.Size()-16)
+		if err = errors.Join(wErr, logFile.Close()); err != nil {
+			t.Fatal(err)
+		}
+
+		if s, err = NewStoreWithOptions(dir, Options{SyncMode: SyncNone}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if closeErr := s.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		}()
+
+		var (
+			oldGen     = s.live.Load().generation
+			origRead   = oldGen.read
+			readNum    atomic.Int64
+			writesDone = make(chan struct{})
+			deltaErr   error
+		)
+
+		// Depth is 2 (1 root branch + 3 leaves): calls 1-2 occur in MakeCursor inside
+		// startCompaction; call 3 occurs in dst.rebuild during Phase 2. Spawn concurrent
+		// writes on call 1 without blocking the writer, then wait for them on call 3.
+		oldGen.read = func(offset uint64) (*disk.Page, error) {
+			switch readNum.Add(1) {
+			case 1:
+				go func() {
+					defer close(writesDone)
+					var bigVal = bytes.Repeat([]byte{'b'}, 5<<20)
+					if putErr := s.Put([]byte("phase2-big"), bigVal); putErr != nil {
+						deltaErr = putErr
+					}
+
+					var smallDeletes = make([]tree.Mutation, maxRetainedDeltaEntries+128)
+					for i := range smallDeletes {
+						smallDeletes[i] = tree.Mutation{Key: []byte("absent"), Remove: true}
+					}
+
+					if writeErr := s.write(smallDeletes); writeErr != nil && deltaErr == nil {
+						deltaErr = writeErr
+					}
+				}()
+			case 3:
+				<-writesDone
+			}
+
+			return origRead(offset)
+		}
+
+		if err = s.Compact(); !errors.Is(err, valuelog.ErrInvalidRecord) {
+			<-writesDone
+			t.Fatalf("Compact on corrupt value = %v, want %v", err, valuelog.ErrInvalidRecord)
+		}
+		<-writesDone
+		if deltaErr != nil {
+			t.Fatalf("concurrent Phase 2 writes failed: %v", deltaErr)
+		}
+
+		if s.writer.deltas.active || s.writer.deltas.len() != 0 ||
+			cap(s.writer.deltas.buf) != 0 || cap(s.writer.deltas.entries) != 0 ||
+			cap(s.writer.deltas.muts) != 0 || cap(s.writer.deltas.order) != 0 {
+			t.Fatalf("deltaLog leaked after Phase 2 corruption: active=%t len=%d caps=(%d,%d,%d,%d)",
+				s.writer.deltas.active, s.writer.deltas.len(),
+				cap(s.writer.deltas.buf), cap(s.writer.deltas.entries),
+				cap(s.writer.deltas.muts), cap(s.writer.deltas.order))
+		}
+
+		// Subsequent writes must succeed without recording into deltaLog.
+		if err = s.Put([]byte("after-abort"), []byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+		if s.writer.deltas.active || s.writer.deltas.len() != 0 {
+			t.Fatalf("deltaLog remained active after abort: active=%t len=%d",
+				s.writer.deltas.active, s.writer.deltas.len())
+		}
+	})
+
+	t.Run("phase 3 failure disables and frees deltaLog", func(t *testing.T) {
+		var (
+			dir          = t.TempDir()
+			s, err       = NewStoreWithOptions(dir, Options{SyncMode: SyncNone})
+			errUncertain = errors.New("injected phase 3 writable failure")
+		)
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if closeErr := s.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		}()
+
+		if err = s.Put([]byte("seed"), bytes.Repeat([]byte{'s'}, 256)); err != nil {
+			t.Fatal(err)
+		}
+
+		var oldGen = s.live.Load().generation
+		s.compactHook = func() error {
+			var muts = make([]tree.Mutation, maxRetainedDeltaEntries+64)
+			for i := range muts {
+				muts[i] = tree.Mutation{Key: []byte("d"), Remove: true}
+			}
+
+			if writeErr := s.write(muts); writeErr != nil {
+				return writeErr
+			}
+
+			oldGen.index.BlockWrites(errUncertain)
+			return nil
+		}
+
+		if err = s.Compact(); !errors.Is(err, errUncertain) {
+			t.Fatalf("Compact phase 3 failure = %v, want %v", err, errUncertain)
+		}
+		if s.writer.deltas.active || s.writer.deltas.len() != 0 ||
+			cap(s.writer.deltas.buf) != 0 || cap(s.writer.deltas.entries) != 0 ||
+			cap(s.writer.deltas.muts) != 0 || cap(s.writer.deltas.order) != 0 {
+			t.Fatalf("deltaLog leaked after Phase 3 failure: active=%t len=%d caps=(%d,%d,%d,%d)",
+				s.writer.deltas.active, s.writer.deltas.len(),
+				cap(s.writer.deltas.buf), cap(s.writer.deltas.entries),
+				cap(s.writer.deltas.muts), cap(s.writer.deltas.order))
+		}
+	})
+}
+
+func Test_Store_CompactDeltaCoalescingInvariants(t *testing.T) {
+	t.Run("tombstones, insert-delete, delete-put, multi-overwrite, and parallel ApplySorted", func(t *testing.T) {
+		const (
+			seedCount = 420
+			extSize   = 4096
+		)
+
+		var (
+			dir  = t.TempDir()
+			s    = openTestStore(t, dir)
+			want = make(map[string][]byte, seedCount)
+		)
+
+		var seed = make([]tree.Mutation, seedCount)
+		for i := range seedCount {
+			var key = []byte(fmt.Sprintf("dc-%04d", i))
+			var val = bytes.Repeat([]byte{byte(i + 1)}, 32)
+			if i%2 == 1 {
+				val = bytes.Repeat([]byte{byte(i + 1)}, 256)
+			}
+			seed[i] = tree.Mutation{Key: key, Value: val}
+			want[string(key)] = val
+		}
+
+		if err := s.write(seed); err != nil {
+			t.Fatal(err)
+		}
+
+		// Record exact Phase 2 delta operations inside compactHook.
+		var finalExt = bytes.Repeat([]byte{0x99}, extSize)
+		s.compactHook = func() error {
+			// 1. Key in snapRoot -> Put(v2) -> Delete (must remove from dst).
+			if err := s.Put([]byte("dc-0000"), bytes.Repeat([]byte{0x11}, extSize)); err != nil {
+				return err
+			}
+			if err := s.Delete([]byte("dc-0000")); err != nil {
+				return err
+			}
+			delete(want, "dc-0000")
+
+			// 2. Key inserted and deleted wholly inside Phase 2 (must not appear or bloat dst.values).
+			if err := s.Put([]byte("phase2-ephemeral"), bytes.Repeat([]byte{0x22}, 16<<10)); err != nil {
+				return err
+			}
+			if err := s.Delete([]byte("phase2-ephemeral")); err != nil {
+				return err
+			}
+
+			// 3. Key in snapRoot -> Delete -> Put (must survive with new value).
+			if err := s.Delete([]byte("dc-0001")); err != nil {
+				return err
+			}
+			var reborn = bytes.Repeat([]byte{0x33}, 512)
+			if err := s.Put([]byte("dc-0001"), reborn); err != nil {
+				return err
+			}
+			want["dc-0001"] = reborn
+
+			// 4. Multi-overwrite on same key (only final external value written to dst.values).
+			for rev := byte(1); rev <= 4; rev++ {
+				if err := s.Put([]byte("dc-0002"), bytes.Repeat([]byte{rev}, extSize)); err != nil {
+					return err
+				}
+			}
+
+			if err := s.Put([]byte("dc-0002"), finalExt); err != nil {
+				return err
+			}
+			want["dc-0002"] = finalExt
+
+			// 5. Large (>256 unique keys) unsorted batch exercising parallel Editor.ApplySorted.
+			var large = make([]tree.Mutation, 0, 320)
+			for i := 319; i >= 10; i-- {
+				var key = []byte(fmt.Sprintf("dc-%04d", i))
+				switch {
+				case i%4 == 0:
+					large = append(large, tree.Mutation{Key: key, Remove: true})
+					delete(want, string(key))
+				default:
+					var val = []byte(fmt.Sprintf("updated-%04d", i))
+					large = append(large, tree.Mutation{Key: key, Value: val})
+					want[string(key)] = val
+				}
+			}
+
+			return s.write(large)
+		}
+
+		if err := s.Compact(); err != nil {
+			t.Fatal(err)
+		}
+		s.compactHook = nil
+
+		assertStoreContents(t, s, want)
+
+		// Verify dst.values contains only Phase 2 snapRoot records plus final coalesced external
+		// deltas (dc-0001 reborn and final dc-0002), excluding phase2-ephemeral and superseded puts.
+		var wantLogSize uint64
+		for _, m := range seed {
+			if len(m.Value) > valuelog.InlineLimit {
+				wantLogSize += uint64(valuelog.HeaderSize + len(m.Key) + len(m.Value))
+			}
+		}
+
+		wantLogSize += uint64(valuelog.HeaderSize + len("dc-0001") + len(want["dc-0001"]))
+		wantLogSize += uint64(valuelog.HeaderSize + len("dc-0002") + len(finalExt))
+
+		if got := s.live.Load().generation.values.Size(); got != wantLogSize {
+			t.Fatalf("dst value log size = %d, want %d (coalesced final values only)", got, wantLogSize)
+		}
+
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if closeErr := reopened.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		}()
+
+		assertStoreContents(t, reopened, want)
+	})
+
+	t.Run("phase 2 deletes all keys down to root 0", func(t *testing.T) {
+		const count = 32
+		var (
+			dir = t.TempDir()
+			s   = openTestStore(t, dir)
+		)
+
+		var seed = make([]tree.Mutation, count)
+		for i := range count {
+			seed[i] = tree.Mutation{
+				Key:   []byte(fmt.Sprintf("all-%02d", i)),
+				Value: bytes.Repeat([]byte{byte(i + 1)}, 256),
+			}
+		}
+
+		if err := s.write(seed); err != nil {
+			t.Fatal(err)
+		}
+
+		s.compactHook = func() error {
+			// Overwrite some, insert+delete a new key, and delete every seeded key.
+			if err := s.Put([]byte("all-00"), bytes.Repeat([]byte{0xaa}, 512)); err != nil {
+				return err
+			}
+			if err := s.Put([]byte("ephemeral"), bytes.Repeat([]byte{0xbb}, 512)); err != nil {
+				return err
+			}
+
+			var dels = make([]tree.Mutation, 0, count+1)
+			for i := range count {
+				dels = append(dels, tree.Mutation{Key: seed[i].Key, Remove: true})
+			}
+
+			dels = append(dels, tree.Mutation{Key: []byte("ephemeral"), Remove: true})
+			return s.write(dels)
+		}
+
+		if err := s.Compact(); err != nil {
+			t.Fatal(err)
+		}
+		s.compactHook = nil
+
+		var view = s.live.Load()
+		if view.root != 0 || view.generation.index.Metadata().Root != 0 {
+			t.Fatalf("expected empty root=0 after Phase 2 delete-all, got view=%d meta=%d",
+				view.root, view.generation.index.Metadata().Root)
+		}
+		assertStoreContents(t, s, nil)
+	})
+}

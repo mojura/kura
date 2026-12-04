@@ -1321,3 +1321,153 @@ func Test_File_SyncMode(t *testing.T) {
 		})
 	}
 }
+
+func Test_File_SingleValidSuperblockReopenAndRecycleWindow(t *testing.T) {
+	var tests = []struct {
+		name      string
+		tearSlot0 bool
+	}{
+		{name: "publish sync error leaves prior slot intact", tearSlot0: false},
+		{name: "torn slot 0 falls back to prior slot", tearSlot0: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				path        = filepath.Join(t.TempDir(), "index")
+				d           = openTestDisk(t, path, true)
+				errMetaSync = errors.New("injected superblock sync failure")
+			)
+
+			// TxID 1 (Slot 1): pages [DataStart, DataStart+140*PageSize).
+			var pages = makePatternPages(DataStart, 140)
+			if err := d.Commit(DataStart, pages); err != nil {
+				closeTestDisk(t, d)
+				t.Fatal(err)
+			}
+
+			// TxID 2 (Slot 0): new page outside TxID 1's range.
+			var page2 = makePatternPages(DataStart+140*PageSize, 1)
+			if err := d.Commit(DataStart+140*PageSize, page2); err != nil {
+				closeTestDisk(t, d)
+				t.Fatal(err)
+			}
+			closeTestDisk(t, d)
+
+			// Tear Slot 1 so reopen boots with Slot 0 as the only valid superblock on disk.
+			var rawFile, err = os.OpenFile(path, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var torn [32]byte
+			_, wErr := rawFile.WriteAt(torn[:], PageSize)
+			if err = errors.Join(wErr, rawFile.Close()); err != nil {
+				t.Fatal(err)
+			}
+
+			d = openTestDisk(t, path, false)
+			if d.Metadata().TxID != 2 || d.metaOffset != 0 || d.FreePages() != 0 {
+				closeTestDisk(t, d)
+				t.Fatalf("single-slot reopen state: meta=%+v, metaOffset=%d, free=%d", d.Metadata(), d.metaOffset, d.FreePages())
+			}
+
+			// TxID 3 (Slot 1): appends new page and replaces TxID 2, restoring 2 valid superblocks.
+			var page3 = makePatternPages(DataStart+141*PageSize, 1)
+			if err = d.Commit(DataStart+141*PageSize, page3); err != nil {
+				closeTestDisk(t, d)
+				t.Fatal(err)
+			}
+			if d.Metadata().TxID != 3 || d.metaOffset != PageSize {
+				closeTestDisk(t, d)
+				t.Fatalf("after TxID 3: meta=%+v, metaOffset=%d", d.Metadata(), d.metaOffset)
+			}
+
+			// Reclaim pages from TxID 1/2 (unused by TxID 3).
+			var reclaim = make([]uint64, 140)
+			for i := range reclaim {
+				reclaim[i] = DataStart + uint64(i)*PageSize
+			}
+
+			if err = d.Reclaim(reclaim); err != nil {
+				closeTestDisk(t, d)
+				t.Fatal(err)
+			}
+
+			var (
+				alloc    = d.MakeAllocator()
+				recycled = alloc.Next()
+				recPage  [PageSize]byte
+			)
+
+			binary.LittleEndian.PutUint64(recPage[:], 0xbeefcafe)
+			var syncCalls int
+			d.syncFn = func() error {
+				syncCalls++
+				if syncCalls == 1 {
+					return d.file.Sync()
+				}
+				if tt.tearSlot0 {
+					var bad = [16]byte{0xff, 0xff, 0xff, 0xff}
+					if _, tearErr := d.file.WriteAt(bad[:], 0); tearErr != nil {
+						return tearErr
+					}
+				}
+				return errMetaSync
+			}
+
+			pending, err := d.StageCommitPages(recycled, []uint64{recycled}, recPage[:])
+			if err != nil {
+				closeTestDisk(t, d)
+				t.Fatal(err)
+			}
+
+			if err = d.PublishCommit(pending); !errors.Is(err, errMetaSync) || !errors.Is(d.WriteError(), errMetaSync) {
+				closeTestDisk(t, d)
+				t.Fatalf("PublishCommit error=%v, WriteError=%v, want %v", err, d.WriteError(), errMetaSync)
+			}
+			if d.FreePages() != 140 || d.Metadata().TxID != 3 {
+				closeTestDisk(t, d)
+				t.Fatalf("failed PublishCommit mutated state: free=%d, meta=%+v", d.FreePages(), d.Metadata())
+			}
+
+			// Subsequent writes and reclaims must fail closed until reopen.
+			if err = d.Reclaim([]uint64{DataStart + 140*PageSize}); !errors.Is(err, errMetaSync) {
+				closeTestDisk(t, d)
+				t.Fatalf("Reclaim after WriteError = %v, want %v", err, errMetaSync)
+			}
+			if _, err = d.StageCommit(0, nil); !errors.Is(err, errMetaSync) {
+				closeTestDisk(t, d)
+				t.Fatalf("StageCommit after WriteError = %v, want %v", err, errMetaSync)
+			}
+			if err = d.PublishCommit(pending); !errors.Is(err, errMetaSync) {
+				closeTestDisk(t, d)
+				t.Fatalf("PublishCommit after WriteError = %v, want %v", err, errMetaSync)
+			}
+
+			closeTestDisk(t, d)
+			reopened := openTestDisk(t, path, false)
+			defer closeTestDisk(t, reopened)
+			switch tt.tearSlot0 {
+			case true:
+				if reopened.Metadata() != (Metadata{TxID: 3, Root: DataStart + 141*PageSize, PageCount: 144}) {
+					t.Fatalf("reopened metadata = %+v, want TxID=3", reopened.Metadata())
+				}
+				assertDiskPage(t, reopened, DataStart+141*PageSize, false)
+			default:
+				var gotMeta = reopened.Metadata()
+				if gotMeta.TxID != 3 && gotMeta.TxID != 4 {
+					t.Fatalf("reopened TxID = %d, want 3 or 4", gotMeta.TxID)
+				}
+				if gotMeta.TxID == 4 {
+					p, readErr := reopened.Read(recycled)
+					if readErr != nil || binary.LittleEndian.Uint64(p[:8]) != 0xbeefcafe {
+						t.Fatalf("reopened TxID=4 recycled page mismatch: err=%v", readErr)
+					}
+				} else {
+					assertDiskPage(t, reopened, DataStart+141*PageSize, false)
+				}
+			}
+		})
+	}
+}

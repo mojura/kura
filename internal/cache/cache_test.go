@@ -186,3 +186,95 @@ func Test_Cache_Invalidate(t *testing.T) {
 		t.Fatalf("cache order length after refill = %d, want 3", c.order.Len())
 	}
 }
+
+func Test_Cache_ConcurrentReadAndInvalidate(t *testing.T) {
+	const pageCount = 32
+	var (
+		mu       sync.RWMutex
+		versions [pageCount]byte
+	)
+
+	for i := range versions {
+		versions[i] = 1
+	}
+
+	var c = NewCache(func(offset uint64) (*disk.Page, error) {
+		var idx = int((offset - disk.DataStart) / disk.PageSize)
+		mu.RLock()
+		var ver = versions[idx]
+		mu.RUnlock()
+
+		var p = new(disk.Page)
+		p[0] = byte(idx)
+		p[1] = ver
+		return p, nil
+	}, 12)
+
+	var (
+		stop = make(chan struct{})
+		wg   sync.WaitGroup
+	)
+
+	// Readers continuously read pages not currently being invalidated/rewritten,
+	// exercising lock-free bucket lookups and TryLock insertions concurrently with Invalidate.
+	for r := range 6 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+
+				// Readers access [16..31] concurrently while the writer rotates and
+				// invalidates [0..15] across shared buckets.
+				var idx = 16 + (id+i)%16
+				var off = uint64(disk.DataStart + idx*disk.PageSize)
+				var p, err = c.Read(off)
+				if err != nil {
+					t.Errorf("Read(%d): %v", idx, err)
+					return
+				}
+				if p[0] != byte(idx) || p[1] != 1 {
+					t.Errorf("Read(%d) got (%d, %d), want (%d, 1)", idx, p[0], p[1], idx)
+					return
+				}
+			}
+		}(r)
+	}
+
+	for round := byte(2); round <= 25; round++ {
+		var offsets = make([]uint64, 16)
+		for i := range 16 {
+			offsets[i] = uint64(disk.DataStart + i*disk.PageSize)
+		}
+
+		c.Invalidate(offsets)
+
+		mu.Lock()
+		for i := range 16 {
+			versions[i] = round
+		}
+
+		mu.Unlock()
+
+		for i := range 16 {
+			var p, err = c.Read(offsets[i])
+			if err != nil {
+				close(stop)
+				wg.Wait()
+				t.Fatal(err)
+			}
+			if p[0] != byte(i) || p[1] != round {
+				close(stop)
+				wg.Wait()
+				t.Fatalf("after Invalidate(%d) round %d: got (%d, %d)", i, round, p[0], p[1])
+			}
+		}
+	}
+
+	close(stop)
+	wg.Wait()
+}
