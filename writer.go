@@ -19,7 +19,7 @@ const (
 
 type writeRequest struct {
 	mutations []tree.Mutation
-	compact   bool
+	barrier   func() error
 	result    chan error
 }
 
@@ -30,6 +30,7 @@ type writer struct {
 	done     chan struct{}
 	edit     tree.Editor
 	batch    valuelog.Batch
+	deltas   deltaLog
 	muts     []tree.Mutation
 	sorted   []tree.Mutation
 	order    []int
@@ -63,6 +64,7 @@ func (w *writer) stop() {
 	close(w.requests)
 	w.requests = nil
 	<-w.done
+	w.deltas.stop()
 	w.batch = valuelog.Batch{}
 	w.muts = nil
 	w.sorted = nil
@@ -73,8 +75,8 @@ func (w *writer) run(s *Store, requests <-chan writeRequest) {
 	defer close(w.done)
 	var batch [groupLimit]writeRequest
 	for req := range requests {
-		if req.compact {
-			req.result <- s.compact()
+		if req.barrier != nil {
+			req.result <- req.barrier()
 			continue
 		}
 
@@ -82,8 +84,8 @@ func (w *writer) run(s *Store, requests <-chan writeRequest) {
 		n, barrier := w.collect(requests, &batch)
 		w.commit(s, batch[:n])
 		clear(batch[:n])
-		if barrier.compact {
-			barrier.result <- s.compact()
+		if barrier.barrier != nil {
+			barrier.result <- barrier.barrier()
 		}
 	}
 }
@@ -97,7 +99,7 @@ func (w *writer) collect(requests <-chan writeRequest, batch *[groupLimit]writeR
 	for n = 1; n < len(batch) && !done; {
 		select {
 		case req, ok := <-requests:
-			if !ok || req.compact {
+			if !ok || req.barrier != nil {
 				return n, req
 			}
 			batch[n] = req
@@ -119,7 +121,7 @@ func (w *writer) collect(requests <-chan writeRequest, batch *[groupLimit]writeR
 		case <-timer.C:
 			return n, barrier
 		case req, ok := <-requests:
-			if !ok || req.compact {
+			if !ok || req.barrier != nil {
 				return n, req
 			}
 			batch[n] = req

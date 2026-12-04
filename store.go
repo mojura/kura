@@ -76,10 +76,13 @@ func NewStoreWithOptions(dir string, options Options) (s *Store, err error) {
 type Store struct {
 	live                atomic.Pointer[snapshot]
 	writer              writer
+	compactMu           sync.Mutex
+	closing             atomic.Bool
 	lock                *storeLock
 	verifyValueChecksum bool
 	syncMode            SyncMode
 	scratchPool         sync.Pool
+	compactHook         func() error
 }
 
 // Get returns a caller-owned copy of a value from one committed snapshot.
@@ -242,19 +245,110 @@ func (s *Store) scan(start, end []byte, verifyChecksum bool) (it *Iterator, err 
 	return newIterator(view, shard, start, end, verifyChecksum)
 }
 
-// Compact rewrites live records into a new index and value log. It pauses
-// writes while rebuilding and leaves existing reader snapshots available.
-// A failure syncing the published manifest requires reopening before writes.
+// Compact rewrites live records into a new index and value log without pausing
+// concurrent writes during the rebuild, then applies any mutations committed in
+// the meantime before publishing the new generation. Existing reader snapshots
+// remain available. A failure syncing the published manifest requires reopening
+// before writes.
 func (s *Store) Compact() (err error) {
-	return s.writer.submit(writeRequest{compact: true})
+	s.compactMu.Lock()
+	defer s.compactMu.Unlock()
+
+	if s.closing.Load() {
+		return ErrClosed
+	}
+
+	var (
+		it         *Iterator
+		holdEpoch  *readEpoch
+		holdTag    uint64
+		oldDir     string
+		recording  bool
+		published  bool
+		keepOldDir bool
+		dst        *generation
+		manifest   string
+	)
+
+	if it, holdEpoch, holdTag, oldDir, err = s.startCompaction(); err != nil {
+		return err
+	}
+	recording = true
+
+	defer func() {
+		if recording {
+			_ = s.abortCompaction()
+		}
+		if it != nil {
+			err = errors.Join(err, it.Close())
+		}
+		if holdEpoch != nil {
+			err = errors.Join(err, holdEpoch.release(0, holdTag))
+		}
+		if manifest != "" && !published {
+			err = errors.Join(err, removeManifest(manifest))
+		}
+		if dst != nil && !published {
+			err = errors.Join(err, dst.discard())
+		}
+	}()
+
+	if dst, err = createDetachedGeneration(filepath.Dir(oldDir), s.syncMode); err != nil {
+		return err
+	}
+
+	var rebuiltRoot uint64
+	if rebuiltRoot, err = dst.rebuild(it, &s.closing); err != nil {
+		return err
+	}
+	if s.compactHook != nil {
+		if err = s.compactHook(); err != nil {
+			return err
+		}
+	}
+	if s.closing.Load() {
+		return ErrClosed
+	}
+
+	if manifest, err = dst.preparePublish(); err != nil {
+		return err
+	}
+
+	var manifestConsumed bool
+	published, keepOldDir, manifestConsumed, err = s.finishCompaction(dst, rebuiltRoot, manifest)
+	recording = false
+	if manifestConsumed {
+		manifest = ""
+	}
+	if err != nil {
+		return err
+	}
+
+	if it != nil {
+		err = errors.Join(err, it.Close())
+		it = nil
+	}
+	if holdEpoch != nil {
+		err = errors.Join(err, holdEpoch.release(0, holdTag))
+		holdEpoch = nil
+	}
+	if !keepOldDir {
+		err = errors.Join(err, removeGeneration(oldDir))
+	}
+
+	return err
 }
 
 // Close drains accepted writes before stopping the store. Previously opened
 // iterators stay valid and release their files when they finish.
 func (s *Store) Close() (err error) {
+	s.closing.Store(true)
 	s.writer.mu.Lock()
-	defer s.writer.mu.Unlock()
 	s.writer.stop()
+	s.writer.mu.Unlock()
+
+	s.compactMu.Lock()
+	defer s.compactMu.Unlock()
 
 	view := s.live.Swap(nil)
 	if view == nil {
@@ -333,6 +427,9 @@ func (s *Store) commit(batch []writeRequest) (err error) {
 	if root, err = view.generation.commit(&s.writer.edit, &s.writer.batch); err != nil {
 		return err
 	}
+	if s.writer.deltas.active {
+		s.writer.deltas.recordBatch(batch)
+	}
 
 	if root != view.root {
 		var retired = s.writer.edit.Retired()
@@ -359,61 +456,133 @@ func (s *Store) commit(batch []writeRequest) (err error) {
 	return nil
 }
 
-func (s *Store) compact() (err error) {
-	var view *snapshot
-	if view, err = s.writable(); err != nil {
-		return err
-	}
+func (s *Store) startCompaction() (it *Iterator, holdEpoch *readEpoch, holdTag uint64, oldDir string, err error) {
+	err = s.writer.submit(writeRequest{
+		barrier: func() error {
+			if s.closing.Load() {
+				return ErrClosed
+			}
 
-	var (
-		old = view.generation
-		dst *generation
-	)
+			var (
+				view     *snapshot
+				startErr error
+			)
 
-	if dst, err = createDetachedGeneration(filepath.Dir(old.dir), s.syncMode); err != nil {
-		return err
-	}
+			if view, startErr = s.writable(); startErr != nil {
+				return startErr
+			}
+			if !view.epoch.retain(0, view.epochTag) {
+				return ErrClosed
+			}
+			if !view.epoch.retain(0, view.epochTag) {
+				return errors.Join(ErrClosed, view.epoch.release(0, view.epochTag))
+			}
 
-	var published bool
-	defer func() {
-		if !published {
-			err = errors.Join(err, dst.discard())
-		}
-	}()
+			// Compaction always verifies value-log checksums before copying records.
+			if it, startErr = newIterator(view, 0, nil, nil, true); startErr != nil {
+				return errors.Join(startErr, view.epoch.release(0, view.epochTag))
+			}
 
-	var root uint64
-	if root, err = s.rebuild(dst); err != nil {
-		return err
-	}
-
-	published, err = dst.publish()
-	if !published {
-		return err
-	}
-
-	s.live.Store(&snapshot{
-		generation: dst,
-		epoch:      dst.activeEpoch,
-		epochTag:   dst.activeEpoch.tag,
-		root:       root,
+			holdEpoch = view.epoch
+			holdTag = view.epochTag
+			oldDir = view.generation.dir
+			s.writer.deltas.start()
+			return nil
+		},
 	})
-	if err != nil {
-		// Keep both generations because either manifest may survive a crash.
-		err = fmt.Errorf("compaction publication requires reopen: %w", err)
-		dst.index.BlockWrites(err)
-		return errors.Join(err, old.retire())
-	}
-
-	// Readers with old snapshots keep the unlinked files open.
-	return old.discard()
+	return it, holdEpoch, holdTag, oldDir, err
 }
 
-func (s *Store) rebuild(dst *generation) (root uint64, err error) {
-	var it *Iterator
-	// Compaction always verifies value-log checksums before copying records.
-	if it, err = s.scan(nil, nil, true); err != nil {
+func (s *Store) abortCompaction() (err error) {
+	return s.writer.submit(writeRequest{
+		barrier: func() error {
+			s.writer.deltas.stop()
+			return nil
+		},
+	})
+}
+
+func (s *Store) finishCompaction(dst *generation, rebuiltRoot uint64, manifest string) (published, keepOldDir, manifestConsumed bool, err error) {
+	err = s.writer.submit(writeRequest{
+		barrier: func() error {
+			defer s.writer.deltas.stop()
+
+			if s.closing.Load() {
+				return ErrClosed
+			}
+
+			var (
+				view   *snapshot
+				finErr error
+			)
+
+			if view, finErr = s.writable(); finErr != nil {
+				return finErr
+			}
+
+			var (
+				old  = view.generation
+				root = rebuiltRoot
+			)
+
+			if s.writer.deltas.len() > 0 {
+				if root, finErr = s.applyCompactionDeltas(dst, root); finErr != nil {
+					return finErr
+				}
+			}
+
+			var renamed bool
+			renamed, finErr = dst.publishManifest(manifest)
+			manifestConsumed = renamed
+			if !renamed {
+				return finErr
+			}
+
+			published = true
+			s.live.Store(&snapshot{
+				generation: dst,
+				epoch:      dst.activeEpoch,
+				epochTag:   dst.activeEpoch.tag,
+				root:       root,
+			})
+			if finErr != nil {
+				// Keep both generations because either manifest may survive a crash.
+				finErr = fmt.Errorf("compaction publication requires reopen: %w", finErr)
+				dst.index.BlockWrites(finErr)
+				keepOldDir = true
+				return errors.Join(finErr, old.retire())
+			}
+
+			return old.retire()
+		},
+	})
+	return published, keepOldDir, manifestConsumed, err
+}
+
+func (s *Store) applyCompactionDeltas(dst *generation, root uint64) (out uint64, err error) {
+	var muts = s.writer.deltas.coalesced()
+	if len(muts) == 0 {
+		return root, nil
+	}
+
+	s.writer.edit.Reset(dst.read, root)
+	defer s.writer.edit.Reset(nil, 0)
+	if err = s.writer.edit.ApplySorted(muts); err != nil {
 		return 0, err
 	}
-	defer func() { err = errors.Join(err, it.Close()) }()
-	return dst.rebuild(it)
+
+	s.writer.batch.Reset(dst.values)
+	defer s.writer.batch.Reset(nil)
+	if out, err = dst.commit(&s.writer.edit, &s.writer.batch); err != nil {
+		return 0, err
+	}
+
+	if retired := s.writer.edit.Retired(); len(retired) > 0 {
+		dst.pages.Invalidate(retired)
+		if err = dst.index.Reclaim(retired); err != nil {
+			return 0, err
+		}
+	}
+
+	return out, nil
 }
