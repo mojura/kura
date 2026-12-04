@@ -3,11 +3,17 @@ package kura
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/tree"
@@ -515,5 +521,466 @@ func Test_Store_VerifyValueChecksum(t *testing.T) {
 				t.Fatalf("Scan on corrupted key did not return ErrInvalidRecord: %v", it.Err())
 			}
 		})
+	}
+}
+
+func countOpenFDs(t *testing.T) (count int, supported bool) {
+	t.Helper()
+	var fdDir string
+	switch runtime.GOOS {
+	case "darwin":
+		fdDir = "/dev/fd"
+	case "linux":
+		fdDir = "/proc/self/fd"
+	default:
+		return 0, false
+	}
+
+	entries, err := os.ReadDir(fdDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", fdDir, err)
+	}
+
+	return len(entries), true
+}
+
+func assertNoMappedDirLeak(t *testing.T, dir string) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return
+	}
+
+	data, err := os.ReadFile("/proc/self/maps")
+	if err != nil {
+		t.Fatalf("read /proc/self/maps: %v", err)
+	}
+	if strings.Contains(string(data), dir) {
+		t.Fatalf("process retained mmap referencing %q", dir)
+	}
+}
+
+func waitGoroutinesAtMost(t *testing.T, limit int) {
+	t.Helper()
+	var deadline = time.Now().Add(2 * time.Second)
+	for runtime.NumGoroutine() > limit && time.Now().Before(deadline) {
+		runtime.Gosched()
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if got := runtime.NumGoroutine(); got > limit {
+		var buf = make([]byte, 64<<10)
+		var n = runtime.Stack(buf, true)
+		t.Fatalf("leaked goroutines: got %d, baseline <= %d\n%s", got, limit, buf[:n])
+	}
+}
+
+func Test_Store_ErrorPathsNoFDOrGoroutineOrMmapLeaks(t *testing.T) {
+	// Settle any transient runtime goroutines from earlier tests before capturing baseline.
+	runtime.GC()
+	var baseGoroutines = runtime.NumGoroutine()
+	var baseFDs, hasFDs = countOpenFDs(t)
+
+	t.Run("NewStoreWithOptions error paths", func(t *testing.T) {
+		var subGoroutines = runtime.NumGoroutine()
+		var (
+			root       = t.TempDir()
+			missingDir = filepath.Join(root, "no-such-parent", "store")
+			filePath   = filepath.Join(root, "regular-file")
+		)
+
+		if err := os.WriteFile(filePath, []byte("not a dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Create a multi-segment (>4 MiB) store so partial recovery errors exercise unmapping.
+		var partialDir = filepath.Join(root, "partial-open")
+		seedStore, err := NewStoreWithOptions(partialDir, Options{SyncMode: SyncNone})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var seed = make([]tree.Mutation, 2400)
+		var bigVal = bytes.Repeat([]byte{'v'}, 2048)
+		for i := range seed {
+			var prefix = fmt.Sprintf("leak-%05d-", i)
+			var key = append([]byte(prefix), bytes.Repeat([]byte{'k'}, 1800-len(prefix))...)
+			seed[i] = tree.Mutation{Key: key, Value: bigVal}
+		}
+
+		if err = seedStore.write(seed); err != nil {
+			_ = seedStore.Close()
+			t.Fatal(err)
+		}
+
+		var genDir = seedStore.live.Load().generation.dir
+		if size := seedStore.live.Load().generation.index.Metadata().PageCount * disk.PageSize; size <= 4<<20 {
+			_ = seedStore.Close()
+			t.Fatalf("expected > 4 MiB index for mmap partial-open test, got %d", size)
+		}
+		if err = seedStore.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Remove values.log while leaving valid >4 MiB mapped index intact.
+		if err = os.Remove(filepath.Join(genDir, valueFile)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Prepare invalid CURRENT and corrupt-index directories.
+		var badManifestDir = filepath.Join(root, "bad-manifest")
+		if err = os.Mkdir(badManifestDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(badManifestDir, currentFile), []byte("../escape\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var missingGenDir = filepath.Join(root, "missing-gen")
+		if err = os.Mkdir(missingGenDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(missingGenDir, currentFile), []byte("gen-does-not-exist\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var corruptIdxDir = filepath.Join(root, "corrupt-index")
+		if err = os.MkdirAll(filepath.Join(corruptIdxDir, "gen-bad"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(corruptIdxDir, currentFile), []byte("gen-bad\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(corruptIdxDir, "gen-bad", indexFile), make([]byte, disk.DataStart), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Locked directory check.
+		var lockedDir = filepath.Join(root, "locked")
+		owner, err := NewStore(lockedDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for range 4 {
+			if _, err = NewStoreWithOptions(root, Options{SyncMode: SyncMode(99)}); !errors.Is(err, ErrInvalidSyncMode) {
+				_ = owner.Close()
+				t.Fatalf("invalid SyncMode = %v, want ErrInvalidSyncMode", err)
+			}
+			if _, err = NewStore(missingDir); err == nil {
+				_ = owner.Close()
+				t.Fatal("expected missing parent dir to fail")
+			}
+			if _, err = NewStore(filePath); err == nil {
+				_ = owner.Close()
+				t.Fatal("expected regular file path to fail")
+			}
+			if _, err = NewStore(lockedDir); !errors.Is(err, ErrStoreLocked) {
+				_ = owner.Close()
+				t.Fatalf("locked store = %v, want ErrStoreLocked", err)
+			}
+			if _, err = NewStore(badManifestDir); err == nil {
+				_ = owner.Close()
+				t.Fatal("expected bad manifest to fail")
+			}
+			if _, err = NewStore(missingGenDir); err == nil {
+				_ = owner.Close()
+				t.Fatal("expected missing generation dir to fail")
+			}
+			if _, err = NewStore(corruptIdxDir); err == nil {
+				_ = owner.Close()
+				t.Fatal("expected corrupt index to fail")
+			}
+			if _, err = NewStore(partialDir); err == nil {
+				_ = owner.Close()
+				t.Fatal("expected missing values.log after index mmap to fail")
+			}
+		}
+
+		if err = owner.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		assertNoMappedDirLeak(t, root)
+		waitGoroutinesAtMost(t, subGoroutines)
+		if hasFDs {
+			if gotFDs, _ := countOpenFDs(t); gotFDs != baseFDs {
+				t.Fatalf("open FDs after NewStore errors = %d, want %d", gotFDs, baseFDs)
+			}
+		}
+	})
+
+	t.Run("failed Compact cleans multi-segment dst FDs and mmaps", func(t *testing.T) {
+		var subGoroutines = runtime.NumGoroutine()
+		var dir = t.TempDir()
+		s, err := NewStoreWithOptions(dir, Options{SyncMode: SyncNone})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Build >4 MiB index and >4 MiB values.log so dst.rebuild maps segments in both files.
+		var seed = make([]tree.Mutation, 2400)
+		var bigVal = bytes.Repeat([]byte{'m'}, 2048)
+		for i := range seed {
+			var prefix = fmt.Sprintf("cmp-leak-%05d-", i)
+			var key = append([]byte(prefix), bytes.Repeat([]byte{'k'}, 1800-len(prefix))...)
+			seed[i] = tree.Mutation{Key: key, Value: bigVal}
+		}
+
+		if err = s.write(seed); err != nil {
+			_ = s.Close()
+			t.Fatal(err)
+		}
+
+		var (
+			oldGen         = s.live.Load().generation
+			errPhase2      = errors.New("injected phase 2 compact failure")
+			errPhase3      = errors.New("injected phase 3 compact failure")
+			openFDs, _     = countOpenFDs(t)
+			openGoroutines = runtime.NumGoroutine()
+		)
+
+		s.compactHook = func() error {
+			return errPhase2
+		}
+
+		for range 3 {
+			if err = s.Compact(); !errors.Is(err, errPhase2) {
+				_ = s.Close()
+				t.Fatalf("Compact phase 2 = %v, want %v", err, errPhase2)
+			}
+
+			entries, globErr := filepath.Glob(filepath.Join(dir, generationPrefix+"*"))
+			if globErr != nil || len(entries) != 1 || entries[0] != oldGen.dir {
+				_ = s.Close()
+				t.Fatalf("leftover dst dirs after failed Compact: %v, %v", entries, globErr)
+			}
+			manifests, mErr := filepath.Glob(filepath.Join(dir, ".current-*"))
+			if mErr != nil || len(manifests) != 0 {
+				_ = s.Close()
+				t.Fatalf("leftover temp manifests: %v, %v", manifests, mErr)
+			}
+		}
+
+		if hasFDs {
+			if gotFDs, _ := countOpenFDs(t); gotFDs != openFDs {
+				_ = s.Close()
+				t.Fatalf("open FDs after failed Phase 2 Compact = %d, want %d", gotFDs, openFDs)
+			}
+		}
+		waitGoroutinesAtMost(t, openGoroutines)
+
+		// Also fail in Phase 3 (after preparePublish created manifest and dst mapped segments).
+		s.compactHook = func() error {
+			oldGen.index.BlockWrites(errPhase3)
+			return nil
+		}
+		if err = s.Compact(); !errors.Is(err, errPhase3) {
+			_ = s.Close()
+			t.Fatalf("Compact phase 3 = %v, want %v", err, errPhase3)
+		}
+
+		manifests, mErr := filepath.Glob(filepath.Join(dir, ".current-*"))
+		if mErr != nil || len(manifests) != 0 {
+			_ = s.Close()
+			t.Fatalf("leftover temp manifests after Phase 3 failure: %v, %v", manifests, mErr)
+		}
+
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, mapped := oldGen.index.ReadMapped(disk.DataStart); mapped {
+			t.Fatal("index remained mapped after Close")
+		}
+		if _, mapped, _ := oldGen.values.ReadMappedView(seed[0].Key, valuelog.Ref{Offset: 0, Length: uint32(len(bigVal))}, false); mapped {
+			t.Fatal("values log remained mapped after Close")
+		}
+
+		assertNoMappedDirLeak(t, dir)
+		waitGoroutinesAtMost(t, subGoroutines)
+		if hasFDs {
+			if gotFDs, _ := countOpenFDs(t); gotFDs != baseFDs {
+				t.Fatalf("open FDs after Compact/Close = %d, want %d", gotFDs, baseFDs)
+			}
+		}
+	})
+
+	t.Run("concurrent Close with readers writers and compactors", func(t *testing.T) {
+		var subGoroutines = runtime.NumGoroutine()
+		const keyCount = 64
+		for round := range 4 {
+			var dir = t.TempDir()
+			s, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true, SyncMode: SyncNone})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var keys = make([][]byte, keyCount)
+			var seed = make([]tree.Mutation, keyCount)
+			var val = bytes.Repeat([]byte{byte(round + 1)}, 256)
+			for i := range keyCount {
+				keys[i] = []byte(fmt.Sprintf("close-race-%03d", i))
+				seed[i] = tree.Mutation{Key: keys[i], Value: val}
+			}
+
+			if err = s.write(seed); err != nil {
+				_ = s.Close()
+				t.Fatal(err)
+			}
+
+			var (
+				gensMu sync.Mutex
+				gens   = []*generation{s.live.Load().generation}
+				wg     sync.WaitGroup
+			)
+
+			// Readers (Get, View, Read, Scan).
+			for r := range 4 {
+				wg.Add(1)
+				go func(id int) {
+					defer wg.Done()
+					for step := 0; ; step++ {
+						var k = keys[(id+step)%keyCount]
+						switch step % 4 {
+						case 0:
+							_, gErr := s.Get(k)
+							if gErr != nil && !errors.Is(gErr, ErrClosed) && !errors.Is(gErr, ErrNotFound) {
+								t.Errorf("Get: %v", gErr)
+								return
+							}
+							if errors.Is(gErr, ErrClosed) {
+								return
+							}
+						case 1:
+							vErr := s.View(k, func([]byte) error { return nil })
+							if vErr != nil && !errors.Is(vErr, ErrClosed) && !errors.Is(vErr, ErrNotFound) {
+								t.Errorf("View: %v", vErr)
+								return
+							}
+							if errors.Is(vErr, ErrClosed) {
+								return
+							}
+						case 2:
+							rErr := s.Read(k, func(rd io.ReadSeeker) error {
+								_, ioErr := io.ReadAll(rd)
+								return ioErr
+							})
+							if rErr != nil && !errors.Is(rErr, ErrClosed) && !errors.Is(rErr, ErrNotFound) {
+								t.Errorf("Read: %v", rErr)
+								return
+							}
+							if errors.Is(rErr, ErrClosed) {
+								return
+							}
+						default:
+							it, sErr := s.Scan(k, nil)
+							if sErr != nil {
+								if !errors.Is(sErr, ErrClosed) {
+									t.Errorf("Scan: %v", sErr)
+								}
+								return
+							}
+							for it.Next() {
+							}
+
+							if closeErr := errors.Join(it.Err(), it.Close()); closeErr != nil {
+								t.Errorf("Scan close: %v", closeErr)
+								return
+							}
+						}
+					}
+				}(r)
+			}
+
+			// Writers.
+			for w := range 2 {
+				wg.Add(1)
+				go func(id int) {
+					defer wg.Done()
+					for step := 0; ; step++ {
+						var k = keys[(id*17+step)%keyCount]
+						var wErr error
+						switch step % 3 {
+						case 0:
+							wErr = s.Delete(k)
+						default:
+							wErr = s.Put(k, val)
+						}
+						if wErr != nil {
+							if !errors.Is(wErr, ErrClosed) {
+								t.Errorf("writer: %v", wErr)
+							}
+							return
+						}
+					}
+				}(w)
+			}
+
+			// Compactor.
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					var cErr = s.Compact()
+					if live := s.live.Load(); live != nil {
+						gensMu.Lock()
+						gens = append(gens, live.generation)
+						gensMu.Unlock()
+					}
+					if cErr != nil {
+						if !errors.Is(cErr, ErrClosed) {
+							t.Errorf("Compact: %v", cErr)
+						}
+						return
+					}
+				}
+			}()
+
+			time.Sleep(15 * time.Millisecond)
+
+			// Concurrent double Close.
+			var closeErrs = make(chan error, 2)
+			for range 2 {
+				go func() {
+					closeErrs <- s.Close()
+				}()
+			}
+
+			for range 2 {
+				if cErr := <-closeErrs; cErr != nil {
+					wg.Wait()
+					t.Fatalf("round %d Close: %v", round, cErr)
+				}
+			}
+
+			wg.Wait()
+
+			gensMu.Lock()
+			for i, g := range gens {
+				if !g.retired.Load() || !g.closed.Load() || g.refCount() != 0 || g.refs.Load() != 0 {
+					gensMu.Unlock()
+					t.Fatalf("round %d gen %d leaked: retired=%t closed=%t refCount=%d refs=%d",
+						round, i, g.retired.Load(), g.closed.Load(), g.refCount(), g.refs.Load())
+				}
+			}
+
+			gensMu.Unlock()
+
+			assertNoMappedDirLeak(t, dir)
+		}
+
+		waitGoroutinesAtMost(t, subGoroutines)
+		if hasFDs {
+			if gotFDs, _ := countOpenFDs(t); gotFDs != baseFDs {
+				t.Fatalf("open FDs after concurrent Close stress = %d, want %d", gotFDs, baseFDs)
+			}
+		}
+	})
+
+	waitGoroutinesAtMost(t, baseGoroutines)
+	if hasFDs {
+		if gotFDs, _ := countOpenFDs(t); gotFDs != baseFDs {
+			t.Fatalf("open FDs at end of leak audit = %d, want %d", gotFDs, baseFDs)
+		}
 	}
 }
