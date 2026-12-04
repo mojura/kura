@@ -3,6 +3,8 @@ package tree
 import (
 	"bytes"
 	"encoding/binary"
+	"math/rand"
+	"slices"
 	"testing"
 
 	"github.com/mojura/kura/internal/disk"
@@ -187,8 +189,9 @@ func Test_Editor_Reset(t *testing.T) {
 	}
 
 	reused.Reset(nil, 0)
-	if len(reused.dirty) != 0 || len(reused.cells) != 0 || len(reused.packed) != 0 {
-		t.Fatalf("Reset did not clear lengths: dirty=%d cells=%d packed=%d", len(reused.dirty), len(reused.cells), len(reused.packed))
+	if len(reused.dirty) != 0 || len(reused.cells) != 0 || len(reused.packed) != 0 || len(reused.offsets) != 0 || len(reused.retired) != 0 {
+		t.Fatalf("Reset did not clear lengths: dirty=%d cells=%d packed=%d offsets=%d retired=%d",
+			len(reused.dirty), len(reused.cells), len(reused.packed), len(reused.offsets), len(reused.retired))
 	}
 }
 
@@ -237,4 +240,427 @@ func Test_packNode_reusedPage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Test_Editor_RetiredCaptureAndRecycling(t *testing.T) {
+	var (
+		pages      = make(map[uint64]*disk.Page)
+		nextOffset = uint64(disk.DataStart)
+		free       []uint64
+		root       uint64
+		read       Reader = func(offset uint64) (*disk.Page, error) {
+			p, ok := pages[offset]
+			if !ok {
+				return nil, errInvalidNode
+			}
+
+			return p, nil
+		}
+		appendValue = func(_, value []byte) (valuelog.Ref, error) {
+			return valuelog.Ref{Offset: 4096, Length: uint32(len(value))}, nil
+		}
+		collectLive = func(r uint64) map[uint64]struct{} {
+			t.Helper()
+			var live = make(map[uint64]struct{})
+			var walk func(offset uint64)
+			walk = func(offset uint64) {
+				if offset == 0 {
+					return
+				}
+
+				if _, seen := live[offset]; seen {
+					t.Fatalf("duplicate live page offset %d", offset)
+				}
+				live[offset] = struct{}{}
+
+				n, err := read.ReadNode(offset)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n.IsBranch() {
+					for i := 0; i < n.Count(); i++ {
+						child, childErr := n.Child(i, offset)
+						if childErr != nil {
+							t.Fatal(childErr)
+						}
+						walk(child)
+					}
+				}
+			}
+
+			walk(r)
+			return live
+		}
+		applyCommit = func(muts []Mutation) (retired []uint64, written []uint64) {
+			t.Helper()
+			var oldLive = collectLive(root)
+			var edit = MakeEditor(read, root)
+			for _, m := range muts {
+				if err := edit.Apply(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			slices.Sort(free)
+			slices.Reverse(free)
+			var alloc = disk.MakePageAllocator(free, nextOffset)
+			newRoot, offsets, packed, _, err := edit.EncodePages(&alloc, appendValue)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			retired = slices.Clone(edit.Retired())
+			var seen = make(map[uint64]struct{}, len(retired))
+			for _, off := range retired {
+				if off == 0 || off&dirtyOffset != 0 {
+					t.Fatalf("invalid retired offset %d", off)
+				}
+				if _, dup := seen[off]; dup {
+					t.Fatalf("duplicate retired offset %d", off)
+				}
+				seen[off] = struct{}{}
+				if _, wasLive := oldLive[off]; !wasLive {
+					t.Fatalf("retired offset %d was not live in previous root", off)
+				}
+			}
+
+			var used = make(map[uint64]struct{}, len(offsets))
+			for i, off := range offsets {
+				var p disk.Page
+				copy(p[:], packed[i*disk.PageSize:(i+1)*disk.PageSize])
+				pages[off] = &p
+				if off < nextOffset {
+					used[off] = struct{}{}
+				}
+			}
+
+			var rem = free[:0]
+			for _, off := range free {
+				if _, ok := used[off]; !ok {
+					rem = append(rem, off)
+				}
+			}
+
+			free = rem
+			nextOffset += uint64(len(offsets)-len(used)) * disk.PageSize
+			root = newRoot
+
+			var newLive = collectLive(root)
+			for _, off := range retired {
+				if _, stillLive := newLive[off]; stillLive {
+					t.Fatalf("retired offset %d remained live in new root %d", off, root)
+				}
+			}
+			for off := range oldLive {
+				_, inNew := newLive[off]
+				_, inRet := seen[off]
+				if !inNew && !inRet {
+					t.Fatalf("unreachable old page %d was missed by Retired()", off)
+				}
+			}
+
+			free = append(free, retired...)
+			return retired, slices.Clone(offsets)
+		}
+	)
+
+	// 1. Initial insert from empty root retires nothing.
+	var k1 = bytes.Repeat([]byte{'a'}, MaxKeySize)
+	var k2 = bytes.Repeat([]byte{'b'}, MaxKeySize)
+	var k3 = bytes.Repeat([]byte{'c'}, MaxKeySize)
+	var val = bytes.Repeat([]byte{1}, valuelog.InlineLimit)
+
+	retired, written := applyCommit([]Mutation{{Key: k1, Value: val}})
+	if len(retired) != 0 || len(written) != 1 || written[0] != disk.DataStart {
+		t.Fatalf("initial commit retired=%v written=%v", retired, written)
+	}
+
+	// 2. No-op delete retires nothing.
+	retired, written = applyCommit([]Mutation{{Key: []byte("missing"), Remove: true}})
+	if len(retired) != 0 || len(written) != 0 {
+		t.Fatalf("no-op delete retired=%v written=%v", retired, written)
+	}
+
+	// 3. Overwrite replaces the single leaf page.
+	retired, _ = applyCommit([]Mutation{{Key: k1, Value: bytes.Repeat([]byte{2}, valuelog.InlineLimit)}})
+	if !slices.Equal(retired, []uint64{disk.DataStart}) {
+		t.Fatalf("overwrite retired = %v, want [%d]", retired, disk.DataStart)
+	}
+
+	// 4. Split leaf and create branch root (reuses disk.DataStart for one leaf!).
+	retired, _ = applyCommit([]Mutation{
+		{Key: k2, Value: val},
+		{Key: k3, Value: val},
+	})
+	if len(retired) != 1 {
+		t.Fatalf("split commit retired = %v, want 1 page", retired)
+	}
+
+	// 5. Delete k2 so right leaf shrinks to [k3], then delete k1 for a pure 0-write root collapse.
+	retired, written = applyCommit([]Mutation{{Key: k2, Remove: true}})
+	if len(written) == 0 || len(retired) == 0 {
+		t.Fatalf("shrink commit retired=%v written=%v", retired, written)
+	}
+
+	var rootBeforeCollapse = root
+	retired, written = applyCommit([]Mutation{{Key: k1, Remove: true}})
+	if len(written) != 0 || len(retired) != 2 || !slices.Contains(retired, rootBeforeCollapse) {
+		t.Fatalf("root collapse retired=%v written=%v, want root %d + emptied leaf retired and 0 written", retired, written, rootBeforeCollapse)
+	}
+
+	// 6. Delete final key k3 -> root=0, all live pages retired.
+	var lastLeaf = root
+	retired, written = applyCommit([]Mutation{{Key: k3, Remove: true}})
+	if root != 0 || len(written) != 0 || !slices.Equal(retired, []uint64{lastLeaf}) {
+		t.Fatalf("empty collapse root=%d retired=%v written=%v", root, retired, written)
+	}
+
+	// 7. Randomized churn with splits, updates, deletes, and active recycling.
+	var rng = rand.New(rand.NewSource(7))
+	var pool = make([][]byte, 300)
+	for i := range pool {
+		var prefix [4]byte
+		binary.BigEndian.PutUint32(prefix[:], uint32(i))
+		pool[i] = append(prefix[:], bytes.Repeat([]byte{'x'}, 120)...)
+	}
+	for round := range 40 {
+		var batch = make([]Mutation, 0, 32)
+		for range 32 {
+			var key = pool[rng.Intn(len(pool))]
+			switch rng.Intn(3) == 0 {
+			case true:
+				batch = append(batch, Mutation{Key: key, Remove: true})
+			default:
+				batch = append(batch, Mutation{Key: key, Value: bytes.Repeat([]byte{byte(round)}, 24)})
+			}
+		}
+
+		applyCommit(batch)
+	}
+}
+
+func Test_Editor_ApplySorted(t *testing.T) {
+	var newEnv = func() (read Reader, root *uint64, pages map[uint64]*disk.Page, nextOffset *uint64, commit func(*Editor, func(uint64))) {
+		pages = make(map[uint64]*disk.Page)
+		var r uint64
+		var next uint64 = disk.DataStart
+		root = &r
+		nextOffset = &next
+		read = func(offset uint64) (*disk.Page, error) {
+			p, ok := pages[offset]
+			if !ok {
+				return nil, errInvalidNode
+			}
+
+			return p, nil
+		}
+		var appendValue = func(_, value []byte) (valuelog.Ref, error) {
+			return valuelog.Ref{Offset: 8192, Length: uint32(len(value))}, nil
+		}
+		commit = func(edit *Editor, checkRetired func(uint64)) {
+			t.Helper()
+			var alloc = disk.MakePageAllocator(nil, next)
+			newRoot, offsets, packed, _, err := edit.EncodePages(&alloc, appendValue)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for i, off := range offsets {
+				var p disk.Page
+				copy(p[:], packed[i*disk.PageSize:(i+1)*disk.PageSize])
+				pages[off] = &p
+			}
+
+			if n := len(offsets); n > 0 {
+				next = offsets[n-1] + disk.PageSize
+			}
+			r = newRoot
+			if checkRetired != nil {
+				checkRetired(newRoot)
+			}
+		}
+
+		return read, root, pages, nextOffset, commit
+	}
+
+	var scanAll = func(read Reader, root uint64) (out []string) {
+		t.Helper()
+		var c, err = MakeCursor(read, root, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for {
+			var entry, found, nextErr = c.Next()
+			if nextErr != nil {
+				t.Fatal(nextErr)
+			}
+			if !found {
+				return out
+			}
+
+			out = append(out, string(entry.Key)+"="+string(entry.Value))
+		}
+	}
+
+	var collectLive = func(read Reader, r uint64) (live map[uint64]struct{}) {
+		t.Helper()
+		live = make(map[uint64]struct{})
+		var walk func(uint64)
+		walk = func(off uint64) {
+			if off == 0 {
+				return
+			}
+			live[off] = struct{}{}
+			n, err := read.ReadNode(off)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n.IsBranch() {
+				for i := 0; i < n.Count(); i++ {
+					child, childErr := n.Child(i, off)
+					if childErr != nil {
+						t.Fatal(childErr)
+					}
+					walk(child)
+				}
+			}
+		}
+
+		walk(r)
+		return live
+	}
+
+	var (
+		readA, rootA, _, _, commitA = newEnv()
+		readB, rootB, _, _, commitB = newEnv()
+		applyPair                   = func(unsorted []Mutation) {
+			t.Helper()
+			var oldLiveB = collectLive(readB, *rootB)
+
+			var edA = MakeEditor(readA, *rootA)
+			for _, m := range unsorted {
+				if err := edA.Apply(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			commitA(&edA, nil)
+
+			var sorted = slices.Clone(unsorted)
+			slices.SortStableFunc(sorted, func(a, b Mutation) int {
+				return bytes.Compare(a.Key, b.Key)
+			})
+
+			var edB = MakeEditor(readB, *rootB)
+			if err := edB.ApplySorted(sorted); err != nil {
+				t.Fatal(err)
+			}
+			var retired = slices.Clone(edB.Retired())
+			commitB(&edB, func(newRoot uint64) {
+				var newLive = collectLive(readB, newRoot)
+				var seen = make(map[uint64]struct{}, len(retired))
+				for _, off := range retired {
+					if _, dup := seen[off]; dup {
+						t.Fatalf("duplicate retired offset %d", off)
+					}
+					seen[off] = struct{}{}
+					if _, wasLive := oldLiveB[off]; !wasLive {
+						t.Fatalf("retired offset %d was not previously live", off)
+					}
+					if _, stillLive := newLive[off]; stillLive {
+						t.Fatalf("retired offset %d still live", off)
+					}
+				}
+				for off := range oldLiveB {
+					if _, inNew := newLive[off]; !inNew {
+						if _, inRet := seen[off]; !inRet {
+							t.Fatalf("missed retired offset %d", off)
+						}
+					}
+				}
+			})
+
+			var gotA = scanAll(readA, *rootA)
+			var gotB = scanAll(readB, *rootB)
+			if !slices.Equal(gotA, gotB) {
+				t.Fatalf("Apply vs ApplySorted mismatch: got %d entries, want %d", len(gotB), len(gotA))
+			}
+		}
+	)
+
+	// Round 1: initial bulk insert causing multi-way splits + duplicate operations.
+	var batch1 = make([]Mutation, 0, 500)
+	for i := range 360 {
+		var key = make([]byte, 120)
+		binary.BigEndian.PutUint32(key, uint32(i*3))
+		batch1 = append(batch1, Mutation{Key: key, Value: []byte{byte(i)}})
+	}
+	// Duplicates: Put+Put, Put+Delete, Delete+Put, Delete missing.
+	var kDup0 = make([]byte, 120)
+	binary.BigEndian.PutUint32(kDup0, 0)
+	var kDup1 = make([]byte, 120)
+	binary.BigEndian.PutUint32(kDup1, 3)
+	var kDup2 = make([]byte, 120)
+	binary.BigEndian.PutUint32(kDup2, 6)
+	var kMissing = make([]byte, 120)
+	binary.BigEndian.PutUint32(kMissing, 999999)
+	batch1 = append(batch1,
+		Mutation{Key: kDup0, Value: []byte("dup-final")},
+		Mutation{Key: kDup1, Remove: true},
+		Mutation{Key: kDup2, Remove: true},
+		Mutation{Key: kDup2, Value: []byte("resurrected")},
+		Mutation{Key: kMissing, Remove: true},
+	)
+	applyPair(batch1)
+
+	// Confirm the tree has >= 8 children at root so subsequent >=256 batches exercise applySortedParallel.
+	rootNode, err := readB.ReadNode(*rootB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rootNode.IsBranch() || rootNode.Count() < maxEditWorkers*2 {
+		t.Fatalf("expected branch root with >= %d children to exercise parallel path, got branch=%t count=%d",
+			maxEditWorkers*2, rootNode.IsBranch(), rootNode.Count())
+	}
+
+	// Rounds 2..6: randomized batches >= 256 ops hitting parallel subtree editing + multi-page splits/deletes.
+	var rng = rand.New(rand.NewSource(42))
+	for round := range 5 {
+		var batch = make([]Mutation, 0, 320)
+		for range 320 {
+			var idx = rng.Intn(500)
+			var key = make([]byte, 120)
+			binary.BigEndian.PutUint32(key, uint32(idx*3))
+			switch rng.Intn(4) == 0 {
+			case true:
+				batch = append(batch, Mutation{Key: key, Remove: true})
+			default:
+				batch = append(batch, Mutation{Key: key, Value: []byte{byte(round + 10), byte(idx)}})
+			}
+		}
+
+		applyPair(batch)
+	}
+
+	// Final round: delete all remaining keys in one ApplySorted batch -> collapse root to 0.
+	var clearBatch []Mutation
+	for i := range 500 {
+		var key = make([]byte, 120)
+		binary.BigEndian.PutUint32(key, uint32(i*3))
+		clearBatch = append(clearBatch, Mutation{Key: key, Remove: true})
+	}
+	applyPair(clearBatch)
+	if *rootB != 0 {
+		t.Fatalf("expected empty root after clearing all keys, got %d", *rootB)
+	}
+
+	// Regression: 23 cells of 355 B have total size 8173 <= 2*nodeCapacity+nodeHeaderSize (8184),
+	// yet neither 11 nor 12 cells fit in a 2-way split and must fall through to a 3-way split.
+	var unsplitBatch = make([]Mutation, 23)
+	for i := range unsplitBatch {
+		var key = make([]byte, 300)
+		binary.BigEndian.PutUint32(key, uint32(i+1))
+		unsplitBatch[i] = Mutation{Key: key, Value: make([]byte, 46)}
+	}
+	applyPair(unsplitBatch)
 }

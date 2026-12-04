@@ -3,8 +3,34 @@ package disk
 import (
 	"bytes"
 	"encoding/binary"
+	"slices"
 	"testing"
 )
+
+func Test_mergeFreeRuns(t *testing.T) {
+	var existing = []pageRun{
+		{start: DataStart + PageSize, count: 2},
+		{start: DataStart + 4*PageSize, count: 0}, // skipped tombstone
+		{start: DataStart + 6*PageSize, count: 1},
+	}
+	var added = []uint64{
+		DataStart + 7*PageSize,
+		DataStart + 3*PageSize, // bridges existing[0] (1,2) and (6,1) if 4,5 also present
+		DataStart + 3*PageSize, // duplicate
+		DataStart + 2*PageSize, // overlaps existing[0]
+		DataStart + 9*PageSize,
+	}
+
+	got, total := mergeFreeRuns(nil, existing, added)
+	var want = []pageRun{
+		{start: DataStart + PageSize, count: 3},   // 1, 2, 3
+		{start: DataStart + 6*PageSize, count: 2}, // 6, 7
+		{start: DataStart + 9*PageSize, count: 1}, // 9
+	}
+	if total != 6 || !slices.Equal(got, want) {
+		t.Fatalf("mergeFreeRuns = (%+v, %d), want (%+v, 6)", got, total, want)
+	}
+}
 
 func openTestDisk(t *testing.T, path string, create bool) (d *File) {
 	t.Helper()

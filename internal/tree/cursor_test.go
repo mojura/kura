@@ -101,6 +101,40 @@ func Test_Cursor_NextInvalidSubtree(t *testing.T) {
 	}
 }
 
+func Test_Cursor_RejectsMultiNodeCycle(t *testing.T) {
+	const (
+		pageA = disk.DataStart
+		pageB = disk.DataStart + disk.PageSize
+	)
+
+	var (
+		pA disk.Page
+		pB disk.Page
+	)
+
+	if err := packNode(&pA, nodeBranch, []cell{{child: pageB}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := packNode(&pB, nodeBranch, []cell{{child: pageA}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var read Reader = func(offset uint64) (*disk.Page, error) {
+		switch offset {
+		case pageA:
+			return &pA, nil
+		case pageB:
+			return &pB, nil
+		default:
+			return nil, errInvalidNode
+		}
+	}
+
+	if _, err := MakeCursor(read, pageA, nil); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("MakeCursor on multi-node cycle = %v, want %v", err, errInvalidNode)
+	}
+}
+
 // BenchmarkCursor_Next times a warm leaf entry and the first entry after each
 // type of page boundary. Cursor setup and positioning run outside the timer.
 func BenchmarkCursor_Next(b *testing.B) {

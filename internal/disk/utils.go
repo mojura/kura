@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"syscall"
 )
 
@@ -61,4 +62,92 @@ func unmapSegments(segments segmentTable) (err error) {
 	}
 
 	return err
+}
+
+// mergeFreeRuns coalesces existing runs (sorted ascending by start, ignoring
+// count==0 entries) with newly reclaimed offsets (unsorted) into dst sorted
+// ascending by start, deduplicating and merging adjacent ranges.
+func mergeFreeRuns(dst, existing []pageRun, added []uint64) (out []pageRun, totalPages uint64) {
+	slices.Sort(added)
+	out = dst[:0]
+
+	var (
+		i   int
+		j   int
+		has bool
+	)
+
+	push := func(start, count uint64) {
+		if count == 0 {
+			return
+		}
+		if has {
+			var prev = &out[len(out)-1]
+			var prevEnd = prev.start + prev.count*PageSize
+			if start < prevEnd {
+				// Overlap/duplicate: only add pages past prevEnd.
+				var end = start + count*PageSize
+				if end <= prevEnd {
+					return
+				}
+				var extra = (end - prevEnd) / PageSize
+				prev.count += extra
+				totalPages += extra
+				return
+			}
+			if start == prevEnd {
+				prev.count += count
+				totalPages += count
+				return
+			}
+		}
+
+		out = append(out, pageRun{start: start, count: count})
+		totalPages += count
+		has = true
+	}
+
+	for i < len(existing) || j < len(added) {
+		for i < len(existing) && existing[i].count == 0 {
+			i++
+		}
+		if i >= len(existing) && j >= len(added) {
+			break
+		}
+
+		var takeExisting bool
+		switch {
+		case j >= len(added):
+			takeExisting = true
+		case i >= len(existing):
+			takeExisting = false
+		default:
+			takeExisting = existing[i].start <= added[j]
+		}
+
+		switch takeExisting {
+		case true:
+			push(existing[i].start, existing[i].count)
+			i++
+		default:
+			var start = added[j]
+			var count uint64 = 1
+			j++
+			for j < len(added) {
+				if added[j] == start+(count-1)*PageSize {
+					j++
+					continue
+				}
+				if added[j] == start+count*PageSize {
+					count++
+					j++
+					continue
+				}
+				break
+			}
+			push(start, count)
+		}
+	}
+
+	return out, totalPages
 }

@@ -53,7 +53,12 @@ func NewStoreWithOptions(dir string, options Options) (s *Store, err error) {
 		return nil, errors.Join(err, s.lock.close())
 	}
 
-	s.live.Store(&snapshot{generation: g, root: g.index.Metadata().Root})
+	s.live.Store(&snapshot{
+		generation: g,
+		epoch:      g.activeEpoch,
+		epochTag:   g.activeEpoch.tag,
+		root:       g.index.Metadata().Root,
+	})
 	s.writer.start(s)
 	return s, nil
 }
@@ -79,7 +84,7 @@ func (s *Store) Get(key []byte) (value []byte, err error) {
 		return nil, err
 	}
 	defer func() {
-		if releaseErr := view.generation.release(shard); releaseErr != nil {
+		if releaseErr := view.epoch.release(shard, view.epochTag); releaseErr != nil {
 			err = errors.Join(err, releaseErr)
 		}
 	}()
@@ -101,7 +106,7 @@ func (s *Store) View(key []byte, fn func(val []byte) error) (err error) {
 		return err
 	}
 	defer func() {
-		if releaseErr := view.generation.release(shard); releaseErr != nil {
+		if releaseErr := view.epoch.release(shard, view.epochTag); releaseErr != nil {
 			err = errors.Join(err, releaseErr)
 		}
 	}()
@@ -149,7 +154,7 @@ func (s *Store) Read(key []byte, fn func(r io.ReadSeeker) error) (err error) {
 		return err
 	}
 	defer func() {
-		if releaseErr := view.generation.release(shard); releaseErr != nil {
+		if releaseErr := view.epoch.release(shard, view.epochTag); releaseErr != nil {
 			err = errors.Join(err, releaseErr)
 		}
 	}()
@@ -255,7 +260,7 @@ func (s *Store) pin(shard uint32) (view *snapshot, err error) {
 		if view == nil {
 			return nil, ErrClosed
 		}
-		if view.generation.retain(shard) {
+		if view.epoch.retain(shard, view.epochTag) {
 			return view, nil
 		}
 	}
@@ -301,6 +306,9 @@ func (s *Store) commit(batch []writeRequest) (err error) {
 	if view, err = s.writable(); err != nil {
 		return err
 	}
+	if err = view.generation.drainEpochs(); err != nil {
+		return err
+	}
 
 	s.writer.edit.Reset(view.generation.read, view.root)
 	defer s.writer.edit.Reset(nil, 0)
@@ -317,8 +325,27 @@ func (s *Store) commit(batch []writeRequest) (err error) {
 	}
 
 	if root != view.root {
-		s.live.Store(&snapshot{generation: view.generation, root: root})
+		var retired = s.writer.edit.Retired()
+		switch len(retired) > 0 {
+		case true:
+			var prev, next = view.generation.rotateEpoch(retired)
+			s.live.Store(&snapshot{
+				generation: view.generation,
+				epoch:      next,
+				epochTag:   next.tag,
+				root:       root,
+			})
+			return prev.retire()
+		default:
+			s.live.Store(&snapshot{
+				generation: view.generation,
+				epoch:      view.epoch,
+				epochTag:   view.epochTag,
+				root:       root,
+			})
+		}
 	}
+
 	return nil
 }
 
@@ -354,7 +381,12 @@ func (s *Store) compact() (err error) {
 		return err
 	}
 
-	s.live.Store(&snapshot{generation: dst, root: root})
+	s.live.Store(&snapshot{
+		generation: dst,
+		epoch:      dst.activeEpoch,
+		epochTag:   dst.activeEpoch.tag,
+		root:       root,
+	})
 	if err != nil {
 		// Keep both generations because either manifest may survive a crash.
 		err = fmt.Errorf("compaction publication requires reopen: %w", err)

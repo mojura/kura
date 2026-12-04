@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -740,6 +741,500 @@ func Test_File_StageCommitFailure(t *testing.T) {
 			t.Fatalf("stale PendingCommit error = %v, want %v", err, ErrInvalidCommit)
 		}
 	})
+}
+
+func Test_File_PageRecyclingAndCoalescing(t *testing.T) {
+	t.Run("large runs and coalesced writes", func(t *testing.T) {
+		var (
+			path = filepath.Join(t.TempDir(), "index")
+			d    = openTestDisk(t, path, true)
+		)
+
+		commitPagesTo(t, d, DataStart+400*PageSize)
+		var beforeNext = d.NextOffset()
+
+		// Reclaim a fragmented 3-page run (<128) plus two large runs (130 and 140 pages),
+		// with reverse order and a duplicate inside the 130-page run.
+		var reclaim = []uint64{
+			DataStart + 1*PageSize,
+			DataStart + 2*PageSize,
+			DataStart + 3*PageSize,
+			DataStart + 200*PageSize, // duplicate
+		}
+		for i := 329; i >= 200; i-- {
+			reclaim = append(reclaim, DataStart+uint64(i)*PageSize)
+		}
+		for i := 10; i < 150; i++ {
+			reclaim = append(reclaim, DataStart+uint64(i)*PageSize)
+		}
+
+		if err := d.Reclaim(reclaim); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if d.FreePages() != 273 {
+			closeTestDisk(t, d)
+			t.Fatalf("FreePages = %d, want 273", d.FreePages())
+		}
+
+		for _, bad := range []uint64{0, PageSize, DataStart + 1, beforeNext} {
+			if err := d.Reclaim([]uint64{bad}); err == nil {
+				closeTestDisk(t, d)
+				t.Fatalf("Reclaim(%d) succeeded, want error", bad)
+			}
+		}
+
+		type writeSpan struct {
+			offset uint64
+			pages  int
+		}
+
+		var spans []writeSpan
+		d.writeFn = func(offset uint64, pages []byte) error {
+			spans = append(spans, writeSpan{offset: offset, pages: len(pages) / PageSize})
+			var n int
+			n, writeErr := d.file.WriteAt(pages, int64(offset))
+			if n > 0 {
+				d.written = max(d.written, offset+uint64(n))
+			}
+
+			return writeErr
+		}
+
+		// Allocate 145 pages: consumes largest run (140 pages) + 5 pages from 130-page run.
+		var alloc = d.MakeAllocator()
+		var offsets = make([]uint64, 145)
+		for i := range offsets {
+			offsets[i] = alloc.Next()
+		}
+
+		var wantOffsets = make([]uint64, 0, 145)
+		for i := 10; i < 150; i++ {
+			wantOffsets = append(wantOffsets, DataStart+uint64(i)*PageSize)
+		}
+		for i := 200; i < 205; i++ {
+			wantOffsets = append(wantOffsets, DataStart+uint64(i)*PageSize)
+		}
+		if !slices.Equal(offsets, wantOffsets) {
+			closeTestDisk(t, d)
+			t.Fatalf("allocated offsets mismatch")
+		}
+
+		var pages = make([]byte, len(offsets)*PageSize)
+		for i, off := range offsets {
+			binary.LittleEndian.PutUint64(pages[i*PageSize:], off+0x100)
+			binary.LittleEndian.PutUint64(pages[i*PageSize+PageSize-8:], ^(off + 0x100))
+		}
+
+		if _, err := d.StageCommitPages(offsets[144], offsets[:144], pages); !errors.Is(err, ErrInvalidCommit) {
+			closeTestDisk(t, d)
+			t.Fatalf("mismatched offsets/pages error = %v, want ErrInvalidCommit", err)
+		}
+
+		var wrongOrder = slices.Clone(offsets)
+		wrongOrder[0], wrongOrder[1] = wrongOrder[1], wrongOrder[0]
+		if _, err := d.StageCommitPages(offsets[144], wrongOrder, pages); !errors.Is(err, ErrInvalidCommit) {
+			closeTestDisk(t, d)
+			t.Fatalf("wrong free order error = %v, want ErrInvalidCommit", err)
+		}
+
+		pending, err := d.StageCommitPages(offsets[144], offsets, pages)
+		if err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+
+		var wantSpans = []writeSpan{
+			{offset: DataStart + 10*PageSize, pages: 140},
+			{offset: DataStart + 200*PageSize, pages: 5},
+		}
+		if !slices.Equal(spans, wantSpans) {
+			closeTestDisk(t, d)
+			t.Fatalf("coalesced write spans = %v, want %v", spans, wantSpans)
+		}
+
+		if d.FreePages() != 273 || d.NextOffset() != beforeNext {
+			closeTestDisk(t, d)
+			t.Fatalf("StageCommitPages mutated free=%d or nextOffset=%d", d.FreePages(), d.NextOffset())
+		}
+
+		if err = d.PublishCommit(pending); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if d.FreePages() != 128 || d.NextOffset() != beforeNext || d.Metadata().PageCount != 402 {
+			closeTestDisk(t, d)
+			t.Fatalf("after PublishCommit: free=%d, next=%d, meta=%+v", d.FreePages(), d.NextOffset(), d.Metadata())
+		}
+
+		// Extend the remaining 125-page run back to 128 pages, reuse all 128 + append 12 pages.
+		spans = spans[:0]
+		if err = d.Reclaim([]uint64{
+			DataStart + 202*PageSize,
+			DataStart + 203*PageSize,
+			DataStart + 204*PageSize,
+		}); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if d.FreePages() != 131 {
+			closeTestDisk(t, d)
+			t.Fatalf("FreePages after extend = %d, want 131", d.FreePages())
+		}
+
+		alloc = d.MakeAllocator()
+		offsets = make([]uint64, 140)
+		for i := range offsets {
+			offsets[i] = alloc.Next()
+		}
+
+		wantOffsets = wantOffsets[:0]
+		for i := 202; i < 330; i++ {
+			wantOffsets = append(wantOffsets, DataStart+uint64(i)*PageSize)
+		}
+		for i := range 12 {
+			wantOffsets = append(wantOffsets, beforeNext+uint64(i)*PageSize)
+		}
+		if !slices.Equal(offsets, wantOffsets) {
+			closeTestDisk(t, d)
+			t.Fatalf("extended-run offsets mismatch")
+		}
+
+		pages = make([]byte, len(offsets)*PageSize)
+		for i, off := range offsets {
+			binary.LittleEndian.PutUint64(pages[i*PageSize:], off+0x200)
+			binary.LittleEndian.PutUint64(pages[i*PageSize+PageSize-8:], ^(off + 0x200))
+		}
+		if pending, err = d.StageCommitPages(offsets[139], offsets, pages); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+
+		wantSpans = []writeSpan{
+			{offset: DataStart + 202*PageSize, pages: 128},
+			{offset: beforeNext, pages: 12},
+		}
+		if !slices.Equal(spans, wantSpans) {
+			closeTestDisk(t, d)
+			t.Fatalf("second coalesced spans = %v, want %v", spans, wantSpans)
+		}
+		if err = d.PublishCommit(pending); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+
+		var wantEnd = beforeNext + 12*PageSize
+		if d.NextOffset() != wantEnd || d.Metadata().PageCount != 414 || d.FreePages() != 3 {
+			closeTestDisk(t, d)
+			t.Fatalf("after second PublishCommit: next=%d, meta=%+v, free=%d", d.NextOffset(), d.Metadata(), d.FreePages())
+		}
+
+		closeTestDisk(t, d)
+		reopened := openTestDisk(t, path, false)
+		defer closeTestDisk(t, reopened)
+		if reopened.NextOffset() != wantEnd || reopened.Metadata().PageCount != 414 || reopened.FreePages() != 0 {
+			t.Fatalf("reopened state: next=%d, meta=%+v, free=%d", reopened.NextOffset(), reopened.Metadata(), reopened.FreePages())
+		}
+
+		for _, off := range []uint64{offsets[0], offsets[127], offsets[128], offsets[139]} {
+			p, readErr := reopened.Read(off)
+			if readErr != nil || binary.LittleEndian.Uint64(p[:8]) != off+0x200 {
+				t.Fatalf("reopened reused page %d = (%x, %v)", off, p[:8], readErr)
+			}
+		}
+
+		// New commit after reopen must append at preserved high-water mark without colliding.
+		commitPagesTo(t, reopened, wantEnd+PageSize)
+		if reopened.NextOffset() != wantEnd+PageSize {
+			t.Fatalf("post-reopen nextOffset = %d, want %d", reopened.NextOffset(), wantEnd+PageSize)
+		}
+	})
+
+	t.Run("headroom reclaims smaller runs", func(t *testing.T) {
+		var (
+			path = filepath.Join(t.TempDir(), "index")
+			d    = openTestDisk(t, path, true)
+		)
+
+		defer closeTestDisk(t, d)
+		commitPagesTo(t, d, DataStart+162*PageSize)
+		var beforeNext = d.NextOffset()
+
+		// Reclaim 8 runs of 10 pages + 1 run of 64 pages = 144 free vs 18 live (>= 8x headroom).
+		var reclaim []uint64
+		for i := range 8 {
+			var base = DataStart + uint64(i*12)*PageSize
+			for j := range 10 {
+				reclaim = append(reclaim, base+uint64(j)*PageSize)
+			}
+		}
+		for i := 97; i <= 160; i++ {
+			reclaim = append(reclaim, DataStart+uint64(i)*PageSize)
+		}
+		if err := d.Reclaim(reclaim); err != nil {
+			t.Fatal(err)
+		}
+
+		var alloc = d.MakeAllocator()
+		var offsets = make([]uint64, 74)
+		for i := range offsets {
+			offsets[i] = alloc.Next()
+		}
+
+		var pages = make([]byte, len(offsets)*PageSize)
+		for i, off := range offsets {
+			binary.LittleEndian.PutUint64(pages[i*PageSize:], off+0x300)
+		}
+		pending, err := d.StageCommitPages(offsets[73], offsets, pages)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = d.PublishCommit(pending); err != nil {
+			t.Fatal(err)
+		}
+		if d.NextOffset() != beforeNext || d.FreePages() != 70 {
+			t.Fatalf("after headroom reuse: next=%d (want %d), free=%d (want 70)", d.NextOffset(), beforeNext, d.FreePages())
+		}
+	})
+
+	t.Run("parallel coalesced writes", func(t *testing.T) {
+		var (
+			path = filepath.Join(t.TempDir(), "index")
+			d    = openTestDisk(t, path, true)
+		)
+
+		commitPagesTo(t, d, DataStart+1600*PageSize)
+		var beforeNext = d.NextOffset()
+
+		// Reclaim 9 non-contiguous 128-page runs (>= parallelWriteRuns).
+		var reclaim = make([]uint64, 0, 9*128)
+		for runIdx := range 9 {
+			var base = DataStart + uint64(runIdx*150)*PageSize
+			for j := range 128 {
+				reclaim = append(reclaim, base+uint64(j)*PageSize)
+			}
+		}
+		if err := d.Reclaim(reclaim); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+
+		var alloc = d.MakeAllocator()
+		var offsets = make([]uint64, 9*128+8)
+		for i := range offsets {
+			offsets[i] = alloc.Next()
+		}
+
+		var pages = make([]byte, len(offsets)*PageSize)
+		for i, off := range offsets {
+			binary.LittleEndian.PutUint64(pages[i*PageSize:], off+0x400)
+			binary.LittleEndian.PutUint64(pages[i*PageSize+PageSize-8:], ^(off + 0x400))
+		}
+		pending, err := d.StageCommitPages(offsets[len(offsets)-1], offsets, pages)
+		if err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if err = d.PublishCommit(pending); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if d.NextOffset() != beforeNext+8*PageSize || d.FreePages() != 0 {
+			closeTestDisk(t, d)
+			t.Fatalf("after parallel commit: next=%d, free=%d", d.NextOffset(), d.FreePages())
+		}
+
+		closeTestDisk(t, d)
+		reopened := openTestDisk(t, path, false)
+		defer closeTestDisk(t, reopened)
+		for i := 0; i < len(offsets); i += 64 {
+			var off = offsets[i]
+			p, readErr := reopened.Read(off)
+			if readErr != nil || binary.LittleEndian.Uint64(p[:8]) != off+0x400 {
+				t.Fatalf("parallel page %d mismatch: err=%v", off, readErr)
+			}
+		}
+	})
+
+	t.Run("stale pending after reclaim rejected", func(t *testing.T) {
+		var (
+			path = filepath.Join(t.TempDir(), "index")
+			d    = openTestDisk(t, path, true)
+		)
+
+		defer closeTestDisk(t, d)
+		commitPagesTo(t, d, DataStart+150*PageSize)
+
+		var reclaim = make([]uint64, 130)
+		for i := range reclaim {
+			reclaim[i] = DataStart + uint64(i)*PageSize
+		}
+		if err := d.Reclaim(reclaim); err != nil {
+			t.Fatal(err)
+		}
+
+		var alloc = d.MakeAllocator()
+		var off = alloc.Next()
+		var page [PageSize]byte
+		pending, err := d.StageCommitPages(off, []uint64{off}, page[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = d.Reclaim([]uint64{DataStart + 140*PageSize}); err != nil {
+			t.Fatal(err)
+		}
+		if err = d.PublishCommit(pending); !errors.Is(err, ErrInvalidCommit) {
+			t.Fatalf("PublishCommit after Reclaim error = %v, want ErrInvalidCommit", err)
+		}
+	})
+}
+
+func Test_File_StageCommitPagesFailurePreservesFreeList(t *testing.T) {
+	t.Run("publish sync failure preserves free list", func(t *testing.T) {
+		var (
+			path        = filepath.Join(t.TempDir(), "index")
+			d           = openTestDisk(t, path, true)
+			errMetaSync = errors.New("injected superblock sync error")
+		)
+
+		commitPagesTo(t, d, DataStart+140*PageSize)
+		var reclaim = make([]uint64, 130)
+		for i := range reclaim {
+			reclaim[i] = DataStart + uint64(i)*PageSize
+		}
+		if err := d.Reclaim(reclaim); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+
+		var calls int
+		d.syncFn = func() error {
+			calls++
+			if calls == 2 {
+				return errMetaSync
+			}
+			return d.file.Sync()
+		}
+
+		var alloc = d.MakeAllocator()
+		var offsets = []uint64{alloc.Next()}
+		var pages = makePatternPages(offsets[0], 1)
+		pending, err := d.StageCommitPages(offsets[0], offsets, pages)
+		if err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if err = d.PublishCommit(pending); !errors.Is(err, errMetaSync) || !errors.Is(d.WriteError(), errMetaSync) {
+			closeTestDisk(t, d)
+			t.Fatalf("PublishCommit error=%v, WriteError=%v", err, d.WriteError())
+		}
+		if d.FreePages() != 130 {
+			closeTestDisk(t, d)
+			t.Fatalf("failed PublishCommit consumed free pages: got %d, want 130", d.FreePages())
+		}
+
+		closeTestDisk(t, d)
+		reopened := openTestDisk(t, path, false)
+		defer closeTestDisk(t, reopened)
+		if reopened.Metadata().TxID != 1 && reopened.Metadata().TxID != 2 {
+			t.Fatalf("unexpected TxID = %d", reopened.Metadata().TxID)
+		}
+	})
+
+	t.Run("aborted stage preserves free list for retry", func(t *testing.T) {
+		var (
+			path = filepath.Join(t.TempDir(), "index")
+			d    = openTestDisk(t, path, true)
+		)
+
+		commitPagesTo(t, d, DataStart+140*PageSize)
+		var reclaim = make([]uint64, 130)
+		for i := range reclaim {
+			reclaim[i] = DataStart + uint64(i)*PageSize
+		}
+		if err := d.Reclaim(reclaim); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+
+		var alloc = d.MakeAllocator()
+		var offsets = []uint64{alloc.Next()}
+		var pages = makePatternPages(offsets[0], 1)
+		if _, err := d.StageCommitPages(offsets[0], offsets, pages); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if d.FreePages() != 130 {
+			closeTestDisk(t, d)
+			t.Fatalf("aborted stage changed FreePages to %d, want 130", d.FreePages())
+		}
+
+		// Retry using the intact free list.
+		alloc = d.MakeAllocator()
+		offsets = []uint64{alloc.Next(), alloc.Next()}
+		pages = makePatternPages(offsets[0], 2)
+		pending, err := d.StageCommitPages(offsets[1], offsets, pages)
+		if err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if err = d.PublishCommit(pending); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if d.FreePages() != 128 || d.Metadata().Root != DataStart+PageSize {
+			closeTestDisk(t, d)
+			t.Fatalf("retry state: free=%d, meta=%+v", d.FreePages(), d.Metadata())
+		}
+		closeTestDisk(t, d)
+	})
+}
+
+func Test_File_RecycleMappedSegment(t *testing.T) {
+	var (
+		path = filepath.Join(t.TempDir(), "index")
+		d    = openTestDisk(t, path, true)
+	)
+
+	defer closeTestDisk(t, d)
+	commitPagesTo(t, d, segmentSize)
+	if segmentCount(d) != 1 {
+		t.Fatalf("mapped segments = %d, want 1", segmentCount(d))
+	}
+
+	var target = uint64(DataStart + 10*PageSize)
+	var reclaim = make([]uint64, minAllocRunPages)
+	for i := range reclaim {
+		reclaim[i] = target + uint64(i)*PageSize
+	}
+	if err := d.Reclaim(reclaim); err != nil {
+		t.Fatal(err)
+	}
+
+	var alloc = d.MakeAllocator()
+	var off = alloc.Next()
+	if off != target {
+		t.Fatalf("allocated offset = %d, want %d", off, target)
+	}
+
+	var page [PageSize]byte
+	binary.LittleEndian.PutUint64(page[:], off+99)
+	binary.LittleEndian.PutUint64(page[PageSize-8:], ^(off + 99))
+	pending, err := d.StageCommitPages(off, []uint64{off}, page[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = d.PublishCommit(pending); err != nil {
+		t.Fatal(err)
+	}
+
+	mapped, ok := d.ReadMapped(off)
+	if !ok {
+		t.Fatalf("ReadMapped(%d) = false after recycling", off)
+	}
+	if !bytes.Equal(mapped[:], page[:]) {
+		t.Fatalf("ReadMapped(%d) did not reflect pwrite to MAP_SHARED segment", off)
+	}
 }
 
 func readDiskSuperblocks(t *testing.T, path string) (data []byte) {

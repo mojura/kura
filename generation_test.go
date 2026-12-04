@@ -254,7 +254,7 @@ func Test_Store_ParallelSyncBarrierConcurrency(t *testing.T) {
 		return g.values.Sync()
 	}
 
-	g.stageIndex = func(root uint64, pages []byte) (disk.PendingCommit, error) {
+	g.stageIndex = func(root uint64, offsets []uint64, pages []byte) (disk.PendingCommit, error) {
 		close(indexEntered)
 		select {
 		case <-valuesEntered:
@@ -262,7 +262,7 @@ func Test_Store_ParallelSyncBarrierConcurrency(t *testing.T) {
 			return disk.PendingCommit{}, errors.New("index.StageCommit did not overlap concurrently with values.Sync")
 		}
 
-		return g.index.StageCommit(root, pages)
+		return g.index.StageCommitPages(root, offsets, pages)
 	}
 
 	if err := s.Put(nextKey, nextVal); err != nil {
@@ -428,9 +428,9 @@ func Test_Store_IndexDataSyncFailureDoesNotPublishSuperblock(t *testing.T) {
 				}
 			}
 
-			g.stageIndex = func(root uint64, pages []byte) (disk.PendingCommit, error) {
+			g.stageIndex = func(root uint64, offsets []uint64, pages []byte) (disk.PendingCommit, error) {
 				if len(pages) != 0 {
-					if writeErr := g.index.WritePages(g.index.NextOffset(), pages); writeErr != nil {
+					if writeErr := g.index.WritePages(offsets[0], pages[:disk.PageSize]); writeErr != nil {
 						g.index.BlockWrites(writeErr)
 						return disk.PendingCommit{}, writeErr
 					}
@@ -681,9 +681,9 @@ func Test_Generation_ShardedRefCountLifecycle(t *testing.T) {
 	if err = g.release(refShardCount*2 - 1); err != nil {
 		t.Fatalf("final release error: %v", err)
 	}
-	if !g.closed.Load() || g.refCount() != 0 || g.remainingShards.Load() != 0 {
+	if !g.closed.Load() || g.refCount() != 0 || g.activeEpoch.remainingShards.Load() != 0 {
 		t.Fatalf("final state: closed=%t, refs=%d, remaining=%d",
-			g.closed.Load(), g.refCount(), g.remainingShards.Load())
+			g.closed.Load(), g.refCount(), g.activeEpoch.remainingShards.Load())
 	}
 
 	// Concurrent retain/release racing with retire must never leak or double-close.
@@ -737,9 +737,9 @@ func Test_Generation_ShardedRefCountLifecycle(t *testing.T) {
 		close(start)
 		wg.Wait()
 
-		if !cg.closed.Load() || cg.refCount() != 0 || cg.remainingShards.Load() != 0 {
+		if !cg.closed.Load() || cg.refCount() != 0 || cg.activeEpoch.remainingShards.Load() != 0 {
 			t.Fatalf("concurrent retire final state: closed=%t, refs=%d, remaining=%d",
-				cg.closed.Load(), cg.refCount(), cg.remainingShards.Load())
+				cg.closed.Load(), cg.refCount(), cg.activeEpoch.remainingShards.Load())
 		}
 	}
 }
@@ -888,9 +888,594 @@ func Test_Store_ConcurrentReadersCompactCloseStress(t *testing.T) {
 	wg.Wait()
 
 	for i, g := range generations {
-		if !g.retired.Load() || !g.closed.Load() || g.refCount() != 0 || g.remainingShards.Load() != 0 {
-			t.Fatalf("generation %d leaked: retired=%t, closed=%t, refs=%d, remaining=%d",
-				i, g.retired.Load(), g.closed.Load(), g.refCount(), g.remainingShards.Load())
+		if !g.retired.Load() || !g.closed.Load() || g.refCount() != 0 || g.activeEpoch.remainingShards.Load() != 0 || g.refs.Load() != 0 {
+			t.Fatalf("generation %d leaked: retired=%t, closed=%t, refs=%d, remaining=%d, genRefs=%d",
+				i, g.retired.Load(), g.closed.Load(), g.refCount(), g.activeEpoch.remainingShards.Load(), g.refs.Load())
 		}
 	}
+}
+
+func Test_Store_EpochPinningDelaysReclamation(t *testing.T) {
+	const count = 2000
+	var dir = t.TempDir()
+	var s = openTestStore(t, dir)
+
+	var makeVal = func(round, idx int) []byte {
+		var v = make([]byte, valuelog.InlineLimit)
+		v[0] = byte(round)
+		v[1] = byte(idx)
+		v[2] = byte(idx >> 8)
+		return v
+	}
+	var makeBatch = func(round int) ([]tree.Mutation, map[string][]byte) {
+		var batch = make([]tree.Mutation, count)
+		var model = make(map[string][]byte, count)
+		for i := range count {
+			var prefix = fmt.Sprintf("pin-%05d-", i)
+			var key = append([]byte(prefix), bytes.Repeat([]byte{'k'}, 220-len(prefix))...)
+			var val = makeVal(round, i)
+			batch[i] = tree.Mutation{Key: key, Value: val}
+			model[string(key)] = val
+		}
+
+		return batch, model
+	}
+
+	batch0, model0 := makeBatch(0)
+	if err := s.write(batch0); err != nil {
+		t.Fatal(err)
+	}
+
+	var g = s.live.Load().generation
+	var seedKey = batch0[0].Key
+
+	// Pin both a long-lived Iterator and a blocked View on commit T0.
+	pinnedIt, err := s.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		viewEntered = make(chan struct{})
+		releaseView = make(chan struct{})
+		viewDone    = make(chan error, 1)
+	)
+
+	go func() {
+		viewDone <- s.View(seedKey, func(val []byte) error {
+			if !bytes.Equal(val, model0[string(seedKey)]) {
+				return fmt.Errorf("initial View mismatch")
+			}
+			close(viewEntered)
+			<-releaseView
+			if !bytes.Equal(val, model0[string(seedKey)]) {
+				return fmt.Errorf("View saw overwritten T0 data")
+			}
+
+			return nil
+		})
+	}()
+	<-viewEntered
+
+	// Execute commits T1..T10 while T0 remains pinned. FIFO quarantine must hold all pages.
+	var latestModel map[string][]byte
+	for round := 1; round <= 10; round++ {
+		var batch []tree.Mutation
+		batch, latestModel = makeBatch(round)
+		if writeErr := s.write(batch); writeErr != nil {
+			close(releaseView)
+			_ = pinnedIt.Close()
+			t.Fatal(writeErr)
+		}
+
+		if g.index.FreePages() != 0 {
+			close(releaseView)
+			_ = pinnedIt.Close()
+			t.Fatalf("round %d reclaimed pages (%d) while T0 epoch was still pinned", round, g.index.FreePages())
+		}
+
+		g.epochMu.Lock()
+		var qLen = len(g.quarantine)
+		var q0Drained = qLen > 0 && g.quarantine[0].drained.Load()
+		var q1Drained = qLen > 1 && g.quarantine[1].drained.Load()
+		g.epochMu.Unlock()
+
+		if qLen != round || q0Drained {
+			close(releaseView)
+			_ = pinnedIt.Close()
+			t.Fatalf("round %d quarantine len=%d (want %d), q[0].drained=%t (want false)", round, qLen, round, q0Drained)
+		}
+		if round >= 2 && !q1Drained {
+			close(releaseView)
+			_ = pinnedIt.Close()
+			t.Fatalf("round %d expected newer unpinned quarantine[1] to drain locally", round)
+		}
+	}
+
+	var nextBeforeRelease = g.index.NextOffset()
+
+	// Verify pinned iterator reads all 2,000 exact T0 values untouched across 10 subsequent commits.
+	var seen int
+	for pinnedIt.Next() {
+		var k = string(pinnedIt.Key())
+		var want, ok = model0[k]
+		if !ok || !bytes.Equal(pinnedIt.Value(), want) {
+			close(releaseView)
+			_ = pinnedIt.Close()
+			t.Fatalf("pinned iterator entry %q mismatch during T0 pinning", k)
+		}
+		seen++
+	}
+	if iterErr := pinnedIt.Err(); iterErr != nil || seen != count {
+		close(releaseView)
+		_ = pinnedIt.Close()
+		t.Fatalf("pinned iterator saw %d/%d entries, err=%v", seen, count, iterErr)
+	}
+
+	// Release both T0 readers.
+	close(releaseView)
+	if viewErr := <-viewDone; viewErr != nil {
+		_ = pinnedIt.Close()
+		t.Fatal(viewErr)
+	}
+	if closeErr := pinnedIt.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+
+	g.epochMu.Lock()
+	var drainedAfterRelease = len(g.quarantine) > 0 && g.quarantine[0].drained.Load()
+	g.epochMu.Unlock()
+	if !drainedAfterRelease {
+		t.Fatal("T0 epoch did not mark drained after releasing final reader")
+	}
+
+	// Subsequent overwrite commits drain all 10 quarantined epochs and reuse space with zero growth.
+	for round := 11; round <= 14; round++ {
+		var batch []tree.Mutation
+		batch, latestModel = makeBatch(round)
+		if writeErr := s.write(batch); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		if got := g.index.NextOffset(); got != nextBeforeRelease {
+			t.Fatalf("round %d grew index after epoch release: got %d, want %d", round, got, nextBeforeRelease)
+		}
+	}
+
+	assertStoreContents(t, s, latestModel)
+}
+
+func Test_Store_PageRecyclingCrashRecovery(t *testing.T) {
+	var buildChurnedStore = func(t *testing.T, dir string, rounds int) (s *Store, model, prevModel map[string][]byte) {
+		t.Helper()
+		var err error
+		if s, err = NewStoreWithOptions(dir, Options{VerifyValueChecksum: true}); err != nil {
+			t.Fatal(err)
+		}
+
+		const keyCount = 3200
+		var keys = make([][]byte, keyCount)
+		model = make(map[string][]byte, keyCount)
+		var seed = make([]tree.Mutation, keyCount)
+		for i := range keyCount {
+			var prefix = fmt.Sprintf("rec-%05d-", i)
+			keys[i] = append([]byte(prefix), bytes.Repeat([]byte{'k'}, 900-len(prefix))...)
+			var val = bytes.Repeat([]byte{byte(i + 1)}, 48)
+			if i%2 == 1 {
+				val = bytes.Repeat([]byte{byte(i + 1)}, 256)
+			}
+			seed[i] = tree.Mutation{Key: keys[i], Value: val}
+			model[string(keys[i])] = val
+		}
+		if err = s.write(seed); err != nil {
+			t.Fatal(err)
+		}
+
+		// Overwrite 700 keys per round so each commit retires >200 pages and exercises MAP_SHARED recycling.
+		for r := range rounds {
+			prevModel = make(map[string][]byte, len(model))
+			for k, v := range model {
+				prevModel[k] = v
+			}
+
+			var batch = make([]tree.Mutation, 700)
+			for j := range batch {
+				var idx = (r*37 + j*5) % keyCount
+				var k = keys[idx]
+				switch {
+				case r > 2 && j%19 == 0:
+					batch[j] = tree.Mutation{Key: k, Remove: true}
+					delete(model, string(k))
+				case idx%2 == 1:
+					var v = bytes.Repeat([]byte{byte(r + 3), byte(j)}, 128)
+					batch[j] = tree.Mutation{Key: k, Value: v}
+					model[string(k)] = v
+				default:
+					var v = bytes.Repeat([]byte{byte(r + 3), byte(j)}, 24)
+					batch[j] = tree.Mutation{Key: k, Value: v}
+					model[string(k)] = v
+				}
+			}
+
+			if err = s.write(batch); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		return s, model, prevModel
+	}
+
+	t.Run("crash after StageCommitPages before PublishCommit", func(t *testing.T) {
+		var (
+			dir         = t.TempDir()
+			crashDir    = t.TempDir()
+			s, model, _ = buildChurnedStore(t, dir, 35)
+		)
+
+		defer func() {
+			_ = s.Close()
+		}()
+
+		var g = s.live.Load().generation
+		var (
+			errInjected  = errors.New("simulated crash before PublishCommit")
+			stagedDone   = make(chan struct{})
+			sawRecycled  bool
+			prevNext     = g.index.NextOffset()
+			stageErrOnce error
+		)
+
+		g.syncValues = func() error {
+			if err := g.values.Sync(); err != nil {
+				return err
+			}
+			<-stagedDone
+			return errInjected
+		}
+		g.stageIndex = func(root uint64, offsets []uint64, pages []byte) (disk.PendingCommit, error) {
+			defer close(stagedDone)
+			for _, off := range offsets {
+				if off < prevNext {
+					sawRecycled = true
+					break
+				}
+			}
+			pending, err := g.index.StageCommitPages(root, offsets, pages)
+			if err == nil {
+				stageErrOnce = copyGenerationStoreSnapshot(dir, crashDir)
+			}
+
+			return pending, err
+		}
+
+		// Commit batch large enough to overwrite recycled pages on disk before failing data barrier.
+		var batch = make([]tree.Mutation, 600)
+		for i := range batch {
+			var prefix = fmt.Sprintf("rec-%05d-", i*3)
+			var k = append([]byte(prefix), bytes.Repeat([]byte{'k'}, 900-len(prefix))...)
+			batch[i] = tree.Mutation{Key: k, Value: bytes.Repeat([]byte{0x7e}, 256)}
+		}
+
+		var writeErr = s.write(batch)
+		if !errors.Is(writeErr, errInjected) {
+			t.Fatalf("expected injected barrier error, got %v", writeErr)
+		}
+		if stageErrOnce != nil {
+			t.Fatalf("snapshot store copy failed: %v", stageErrOnce)
+		}
+		if !sawRecycled {
+			t.Fatal("expected staged crash commit to overwrite recycled pages")
+		}
+
+		reopened, err := NewStoreWithOptions(crashDir, Options{VerifyValueChecksum: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if closeErr := reopened.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		}()
+
+		assertStoreContents(t, reopened, model)
+	})
+
+	t.Run("mid-superblock corruption falls back to prior slot", func(t *testing.T) {
+		var (
+			dir            = t.TempDir()
+			s, model, prev = buildChurnedStore(t, dir, 40)
+		)
+
+		var g = s.live.Load().generation
+		var meta = g.index.Metadata()
+		if meta.PageCount*disk.PageSize <= 4<<20 {
+			_ = s.Close()
+			t.Fatalf("expected churned index > 4 MiB mapped segment, got %d bytes", meta.PageCount*disk.PageSize)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Corrupt the newer superblock slot so recovery must fall back to the prior slot (TxID-1).
+		var newerSlotOffset = int64(meta.TxID%2) * disk.PageSize
+		var f, err = os.OpenFile(filepath.Join(g.dir, indexFile), os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var garbage [64]byte
+		for i := range garbage {
+			garbage[i] = 0xAA
+		}
+		_, wErr := f.WriteAt(garbage[:], newerSlotOffset)
+		if err = errors.Join(wErr, f.Close()); err != nil {
+			t.Fatal(err)
+		}
+
+		reopened, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if closeErr := reopened.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		}()
+
+		if gotTx := reopened.live.Load().generation.index.Metadata().TxID; gotTx != meta.TxID-1 {
+			t.Fatalf("recovered TxID = %d, want fallback %d", gotTx, meta.TxID-1)
+		}
+		assertStoreContents(t, reopened, prev)
+		_ = model
+	})
+}
+
+func Test_Store_ConcurrentRecyclingCompactClose(t *testing.T) {
+	const (
+		keyCount  = 1800
+		readers   = 8
+		compacts  = 4
+		batchKeys = 240
+	)
+
+	var dir = t.TempDir()
+	s, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var keys = make([][]byte, keyCount)
+	var encodeVal = func(keyID int, seq uint32, external bool) []byte {
+		var sz = 48
+		if external {
+			sz = 256
+		}
+		var buf = make([]byte, sz)
+		buf[0] = byte(keyID)
+		buf[1] = byte(keyID >> 8)
+		buf[2] = byte(seq)
+		buf[3] = byte(seq >> 8)
+		for i := 4; i < sz; i++ {
+			buf[i] = byte(keyID + int(seq))
+		}
+
+		return buf
+	}
+	var verifyVal = func(keyID int, got []byte) bool {
+		if len(got) != 48 && len(got) != 256 {
+			return false
+		}
+		if got[0] != byte(keyID) || got[1] != byte(keyID>>8) {
+			return false
+		}
+		var wantFill = byte(keyID + int(uint16(got[2])|uint16(got[3])<<8))
+		for i := 4; i < len(got); i++ {
+			if got[i] != wantFill {
+				return false
+			}
+		}
+
+		return true
+	}
+
+	var seed = make([]tree.Mutation, keyCount)
+	for i := range keyCount {
+		var prefix = fmt.Sprintf("cr-%05d-", i)
+		keys[i] = append([]byte(prefix), bytes.Repeat([]byte{'k'}, 300-len(prefix))...)
+		seed[i] = tree.Mutation{Key: keys[i], Value: encodeVal(i, 1, i%2 == 1)}
+	}
+	if err = s.write(seed); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		stop        = make(chan struct{})
+		wg          sync.WaitGroup
+		genMu       sync.Mutex
+		generations = []*generation{s.live.Load().generation}
+	)
+
+	for r := range readers {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for step := 0; ; step++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+
+				var idx = (id*31 + step*7) % keyCount
+				var key = keys[idx]
+				switch step % 4 {
+				case 0:
+					readErr := s.View(key, func(val []byte) error {
+						if !verifyVal(idx, val) {
+							return fmt.Errorf("View(%d) corrupt payload len=%d", idx, len(val))
+						}
+
+						return nil
+					})
+					if readErr != nil && !errors.Is(readErr, ErrClosed) {
+						t.Errorf("View(%d): %v", idx, readErr)
+						return
+					}
+				case 1:
+					got, getErr := s.Get(key)
+					if getErr != nil && !errors.Is(getErr, ErrClosed) {
+						t.Errorf("Get(%d): %v", idx, getErr)
+						return
+					}
+					if getErr == nil && !verifyVal(idx, got) {
+						t.Errorf("Get(%d) corrupt payload len=%d", idx, len(got))
+						return
+					}
+				case 2:
+					readErr := s.Read(key, func(rd io.ReadSeeker) error {
+						got, ioErr := io.ReadAll(rd)
+						if ioErr != nil {
+							return ioErr
+						}
+						if !verifyVal(idx, got) {
+							return fmt.Errorf("Read(%d) corrupt payload len=%d", idx, len(got))
+						}
+
+						return nil
+					})
+					if readErr != nil && !errors.Is(readErr, ErrClosed) {
+						t.Errorf("Read(%d): %v", idx, readErr)
+						return
+					}
+				default:
+					it, scanErr := s.Scan(key, nil)
+					if scanErr != nil && !errors.Is(scanErr, ErrClosed) {
+						t.Errorf("Scan(%d): %v", idx, scanErr)
+						return
+					}
+					if scanErr == nil {
+						var limit int
+						for limit < 4 && it.Next() {
+							var vv = it.ValueView()
+							if len(vv) != 48 && len(vv) != 256 {
+								t.Errorf("Scan(%q) unexpected value len=%d", it.KeyView(), len(vv))
+								_ = it.Close()
+								return
+							}
+							limit++
+						}
+						if closeErr := errors.Join(it.Err(), it.Close()); closeErr != nil {
+							t.Errorf("Scan close: %v", closeErr)
+							return
+						}
+					}
+				}
+			}
+		}(r)
+	}
+
+	// Concurrent writer churning pages via overwrites.
+	for w := range 2 {
+		wg.Add(1)
+		go func(part int) {
+			defer wg.Done()
+			var seq uint32 = 2
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+
+				var batch = make([]tree.Mutation, batchKeys)
+				for i := range batchKeys {
+					var idx = ((i * 2) + part) % keyCount
+					batch[i] = tree.Mutation{
+						Key:   keys[idx],
+						Value: encodeVal(idx, seq, (idx+int(seq))%2 == 1),
+					}
+				}
+				if writeErr := s.write(batch); writeErr != nil {
+					if !errors.Is(writeErr, ErrClosed) {
+						t.Errorf("concurrent write: %v", writeErr)
+					}
+
+					return
+				}
+
+				seq++
+			}
+		}(w)
+	}
+
+	for range compacts {
+		time.Sleep(15 * time.Millisecond)
+		if err = s.Compact(); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatal(err)
+		}
+
+		genMu.Lock()
+		generations = append(generations, s.live.Load().generation)
+		genMu.Unlock()
+	}
+
+	close(stop)
+	if err = s.Close(); err != nil {
+		wg.Wait()
+		t.Fatal(err)
+	}
+	wg.Wait()
+
+	for i, g := range generations {
+		if !g.retired.Load() || !g.closed.Load() || g.refCount() != 0 || g.activeEpoch.remainingShards.Load() != 0 || g.refs.Load() != 0 {
+			t.Fatalf("generation %d leaked: retired=%t, closed=%t, refs=%d, remaining=%d, genRefs=%d",
+				i, g.retired.Load(), g.closed.Load(), g.refCount(), g.activeEpoch.remainingShards.Load(), g.refs.Load())
+		}
+	}
+
+	reopened, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if closeErr := reopened.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	}()
+
+	for i := range keyCount {
+		got, getErr := reopened.Get(keys[i])
+		if getErr != nil || !verifyVal(i, got) {
+			t.Fatalf("reopened Get(%d) failed: err=%v, len=%d", i, getErr, len(got))
+		}
+	}
+}
+
+func copyGenerationStoreSnapshot(srcDir, dstDir string) (err error) {
+	var manifestBytes []byte
+	if manifestBytes, err = os.ReadFile(filepath.Join(srcDir, currentFile)); err != nil {
+		return err
+	}
+	if err = os.WriteFile(filepath.Join(dstDir, currentFile), manifestBytes, 0o600); err != nil {
+		return err
+	}
+
+	var genName = string(bytes.TrimSpace(manifestBytes))
+	var srcGen = filepath.Join(srcDir, genName)
+	var dstGen = filepath.Join(dstDir, genName)
+	if err = os.MkdirAll(dstGen, 0o700); err != nil {
+		return err
+	}
+
+	for _, name := range []string{indexFile, valueFile} {
+		var data []byte
+		if data, err = os.ReadFile(filepath.Join(srcGen, name)); err != nil {
+			return err
+		}
+		if err = os.WriteFile(filepath.Join(dstGen, name), data, 0o600); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }

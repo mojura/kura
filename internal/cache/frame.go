@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"container/list"
 	"sync/atomic"
 
 	"github.com/mojura/kura/internal/disk"
@@ -9,6 +10,7 @@ import (
 type cacheFrame struct {
 	offset  uint64
 	data    *disk.Page
+	elem    *list.Element
 	visited atomic.Bool
 }
 
