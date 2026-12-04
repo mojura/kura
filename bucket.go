@@ -4,7 +4,6 @@ import (
 	"io"
 
 	"github.com/mojura/enkodo"
-	"github.com/mojura/kura/internal/tree"
 )
 
 func newBucket(store *Store, base []byte, name ...string) (b *Bucket) {
@@ -35,11 +34,8 @@ func (b *Bucket) Put(key, value []byte) (err error) {
 	if b == nil || b.store == nil {
 		return ErrClosed
 	}
-	if err = validatePutSizes(len(b.prefix)+len(key), len(value)); err != nil {
-		return err
-	}
 
-	return b.store.Put(frameBucketKey(b.prefix, key), value)
+	return b.store.putPrefixed(b.prefix, key, value)
 }
 
 // PutValue encodes val with enkodo and commits the resulting bytes under key in
@@ -71,7 +67,7 @@ func (b *Bucket) Get(key []byte) (val []byte, err error) {
 	}
 
 	var stackBuf [bucketKeyStackSize]byte
-	return b.store.Get(joinPrefix(&stackBuf, b.prefix, key))
+	return b.store.getRaw(joinPrefix(&stackBuf, b.prefix, key))
 }
 
 // GetValue reads the value for key in the bucket and decodes it into dst using
@@ -96,11 +92,8 @@ func (b *Bucket) Delete(key []byte) (err error) {
 	if b == nil || b.store == nil {
 		return ErrClosed
 	}
-	if len(b.prefix)+len(key) > tree.MaxKeySize {
-		return ErrKeyTooLarge
-	}
 
-	return b.store.Delete(frameBucketKey(b.prefix, key))
+	return b.store.deletePrefixed(b.prefix, key)
 }
 
 // View invokes fn with a read-only view of the value for key in the bucket.
@@ -112,7 +105,7 @@ func (b *Bucket) View(key []byte, fn func([]byte) error) (err error) {
 	}
 
 	var stackBuf [bucketKeyStackSize]byte
-	return b.store.View(joinPrefix(&stackBuf, b.prefix, key), fn)
+	return b.store.viewRaw(joinPrefix(&stackBuf, b.prefix, key), fn)
 }
 
 // Read invokes fn with a scoped io.ReadSeeker over the value for key in the
@@ -124,7 +117,7 @@ func (b *Bucket) Read(key []byte, fn func(io.ReadSeeker) error) (err error) {
 	}
 
 	var stackBuf [bucketKeyStackSize]byte
-	return b.store.Read(joinPrefix(&stackBuf, b.prefix, key), fn)
+	return b.store.readRaw(joinPrefix(&stackBuf, b.prefix, key), fn)
 }
 
 // Scan captures the current snapshot and returns an ordered iterator over
@@ -135,19 +128,7 @@ func (b *Bucket) Scan(start, end []byte) (it *Iterator, err error) {
 		return nil, ErrClosed
 	}
 
-	var (
-		rawStart = frameBucketKey(b.prefix, start)
-		rawEnd   []byte
-	)
-
-	switch {
-	case end == nil:
-		rawEnd = prefixEnd(b.prefix)
-	default:
-		rawEnd = frameBucketKey(b.prefix, end)
-	}
-
-	return b.store.scanPrefixed(rawStart, rawEnd, b.prefix, b.store.verifyValueChecksum)
+	return b.store.scanPrefixed(b.prefix, start, end)
 }
 
 // ScanPrefix captures the current snapshot and returns an ordered iterator over
@@ -158,6 +139,5 @@ func (b *Bucket) ScanPrefix(prefix []byte) (it *Iterator, err error) {
 		return nil, ErrClosed
 	}
 
-	var rawStart = frameBucketKey(b.prefix, prefix)
-	return b.store.scanPrefixed(rawStart, prefixEnd(rawStart), b.prefix, b.store.verifyValueChecksum)
+	return b.store.scanKeyPrefix(b.prefix, prefix)
 }
