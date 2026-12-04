@@ -12,10 +12,10 @@ const (
 	epochTagMask   = ^epochCountMask
 )
 
-func newReadEpoch(g *generation, tag uint64) (e *readEpoch) {
-	e = &readEpoch{}
+func newReadEpoch(g *generation, tag uint64) (out *readEpoch) {
+	var e readEpoch
 	e.reset(g, tag)
-	return e
+	return &e
 }
 
 // readEpoch tracks active readers for a generation snapshot interval using 32

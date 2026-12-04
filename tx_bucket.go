@@ -6,11 +6,11 @@ import (
 	"github.com/mojura/enkodo"
 )
 
-func newTxBucket(tx *Tx, base []byte, name ...string) (b *TxBucket) {
-	return &TxBucket{
-		tx:     tx,
-		prefix: encodeBucketPrefix(base, name...),
-	}
+func newTxBucket(tx *Tx, base []byte, name ...string) (out *TxBucket) {
+	var b TxBucket
+	b.tx = tx
+	b.prefix = encodeBucketPrefix(base, name...)
+	return &b
 }
 
 // TxBucket is a collision-safe keyspace view scoped to a Tx. It is valid only

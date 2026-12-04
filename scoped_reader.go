@@ -5,14 +5,16 @@ import (
 	"io"
 )
 
-func newBytesScopedReader(data []byte) (r *scopedReader) {
-	r = &scopedReader{}
+func newBytesScopedReader(data []byte) (out *scopedReader) {
+	var r scopedReader
 	r.bytes.Reset(data)
-	return r
+	return &r
 }
 
-func newSectionScopedReader(section *io.SectionReader) (r *scopedReader) {
-	return &scopedReader{section: section}
+func newSectionScopedReader(section *io.SectionReader) (out *scopedReader) {
+	var r scopedReader
+	r.section = section
+	return &r
 }
 
 // scopedReader wraps either an in-memory slice or a value-log SectionReader

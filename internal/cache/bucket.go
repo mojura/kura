@@ -1,6 +1,6 @@
 package cache
 
-func newCacheBucket(count int) (b *cacheBucket) {
+func newCacheBucket(count int) (out *cacheBucket) {
 	if count == 1 {
 		// Publish the slice header and its only entry in one allocation.
 		var singleton struct {
