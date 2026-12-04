@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/tree"
@@ -660,4 +663,492 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 	if itClose.Next() || itClose.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
 		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refCount(), itClose.Err())
 	}
+}
+
+func Test_Store_CompactConcurrentMutations(t *testing.T) {
+	var (
+		dir  = t.TempDir()
+		s    = openTestStore(t, dir)
+		want = make(map[string][]byte)
+	)
+
+	// Seed mixed inline and external keys.
+	var seed = make([]tree.Mutation, 0, 128)
+	for i := range 128 {
+		var key = []byte(fmt.Sprintf("k-%03d", i))
+		var val = bytes.Repeat([]byte{byte(i + 1)}, 32)
+		if i%2 == 1 {
+			val = bytes.Repeat([]byte{byte(i + 1)}, 512)
+		}
+		seed = append(seed, tree.Mutation{Key: key, Value: val})
+		want[string(key)] = bytes.Clone(val)
+	}
+
+	if err := s.write(seed); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		inPhase2 = make(chan struct{})
+		release  = make(chan struct{})
+		done     = make(chan error, 1)
+		oldGen   = s.live.Load().generation
+	)
+
+	s.compactHook = func() error {
+		close(inPhase2)
+		<-release
+		return nil
+	}
+
+	go func() {
+		done <- s.Compact()
+	}()
+
+	<-inPhase2
+
+	// While Phase 2 is blocked, writes must complete without pausing.
+	// 1. Overwrite inline -> external and mutate caller buffer after Put.
+	var k0 = []byte("k-000")
+	var v0 = bytes.Repeat([]byte{0xa1}, 512)
+	if err := s.Put(k0, v0); err != nil {
+		t.Fatal(err)
+	}
+	want["k-000"] = bytes.Clone(v0)
+	v0[0] ^= 0xff
+
+	// 2. Overwrite external -> inline.
+	var v1 = []byte("now-inline")
+	if err := s.Put([]byte("k-001"), v1); err != nil {
+		t.Fatal(err)
+	}
+	want["k-001"] = bytes.Clone(v1)
+
+	// 3. Multiple overwrites of the same key (exercise delta coalescing).
+	for rev := byte(1); rev <= 5; rev++ {
+		var v = bytes.Repeat([]byte{rev}, 512)
+		if err := s.Put([]byte("k-002"), v); err != nil {
+			t.Fatal(err)
+		}
+		want["k-002"] = bytes.Clone(v)
+	}
+
+	// 4. Delete pre-existing inline and external keys.
+	if err := s.Delete([]byte("k-004")); err != nil {
+		t.Fatal(err)
+	}
+	delete(want, "k-004")
+	if err := s.Delete([]byte("k-005")); err != nil {
+		t.Fatal(err)
+	}
+	delete(want, "k-005")
+
+	// 5. Delete then re-Put a pre-existing key.
+	if err := s.Delete([]byte("k-006")); err != nil {
+		t.Fatal(err)
+	}
+	var reborn = bytes.Repeat([]byte{0xb7}, 512)
+	if err := s.Put([]byte("k-006"), reborn); err != nil {
+		t.Fatal(err)
+	}
+	want["k-006"] = reborn
+
+	// 6. Put then Delete a brand new key.
+	if err := s.Put([]byte("temp-new"), bytes.Repeat([]byte{0xcc}, 512)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete([]byte("temp-new")); err != nil {
+		t.Fatal(err)
+	}
+
+	// 7. Batch write with new keys and deletes.
+	var batch = []tree.Mutation{
+		{Key: []byte("new-inline"), Value: []byte("hello")},
+		{Key: []byte("new-ext"), Value: bytes.Repeat([]byte{0xdd}, 1024)},
+		{Key: []byte("k-010"), Remove: true},
+	}
+
+	if err := s.write(batch); err != nil {
+		t.Fatal(err)
+	}
+	want["new-inline"] = []byte("hello")
+	want["new-ext"] = bytes.Repeat([]byte{0xdd}, 1024)
+	delete(want, "k-010")
+
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("Compact failed: %v", err)
+	}
+	if s.live.Load().generation == oldGen {
+		t.Fatal("Compact did not swap to a new generation")
+	}
+
+	assertStoreContents(t, s, want)
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := reopened.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	assertStoreContents(t, reopened, want)
+}
+
+func Test_Store_CompactConcurrentCallsSerialized(t *testing.T) {
+	var (
+		dir  = t.TempDir()
+		s    = openTestStore(t, dir)
+		want = make(map[string][]byte)
+		mu   sync.Mutex
+	)
+
+	for i := range 64 {
+		var key = []byte(fmt.Sprintf("ser-%03d", i))
+		var val = bytes.Repeat([]byte{byte(i)}, 512)
+		if err := s.Put(key, val); err != nil {
+			t.Fatal(err)
+		}
+		want[string(key)] = val
+	}
+
+	var (
+		stop = make(chan struct{})
+		wg   sync.WaitGroup
+		errs = make(chan error, 8)
+	)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+				var key = []byte(fmt.Sprintf("ser-%03d", i%64))
+				var val = bytes.Repeat([]byte{byte(i + 1)}, 64+((i%2)*512))
+				if err := s.Put(key, val); err != nil {
+					errs <- err
+					return
+				}
+				mu.Lock()
+				want[string(key)] = val
+				mu.Unlock()
+			}
+		}
+	}()
+
+	var compactWG sync.WaitGroup
+	for range 4 {
+		compactWG.Add(1)
+		go func() {
+			defer compactWG.Done()
+			if err := s.Compact(); err != nil {
+				errs <- err
+			}
+		}()
+	}
+
+	compactWG.Wait()
+	close(stop)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	assertStoreContents(t, s, want)
+}
+
+func Test_Store_CompactCloseWhileRebuilding(t *testing.T) {
+	var (
+		dir      = t.TempDir()
+		s        = openTestStore(t, dir)
+		want     = make(map[string][]byte)
+		inPhase2 = make(chan struct{})
+		done     = make(chan error, 1)
+	)
+
+	for i := range 64 {
+		var key = []byte(fmt.Sprintf("close-%03d", i))
+		var val = bytes.Repeat([]byte{byte(i + 1)}, 512)
+		if err := s.Put(key, val); err != nil {
+			t.Fatal(err)
+		}
+		want[string(key)] = val
+	}
+
+	var old = s.live.Load().generation
+	s.compactHook = func() error {
+		close(inPhase2)
+		var deadline = time.Now().Add(5 * time.Second)
+		for !s.closing.Load() && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		return nil
+	}
+
+	go func() {
+		done <- s.Compact()
+	}()
+
+	<-inPhase2
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close during Compact: %v", err)
+	}
+	if err := <-done; !errors.Is(err, ErrClosed) {
+		t.Fatalf("Compact during Close: got %v, want ErrClosed", err)
+	}
+	if !old.closed.Load() || old.refCount() != 0 {
+		t.Fatalf("old generation not closed cleanly: closed=%v, refs=%d", old.closed.Load(), old.refCount())
+	}
+
+	entries, err := filepath.Glob(filepath.Join(dir, generationPrefix+"*"))
+	if err != nil || len(entries) != 1 || entries[0] != old.dir {
+		t.Fatalf("generations after Close during Compact: %v, %v", entries, err)
+	}
+	manifests, err := filepath.Glob(filepath.Join(dir, ".current-*"))
+	if err != nil || len(manifests) != 0 {
+		t.Fatalf("leftover temp manifests after Close during Compact: %v, %v", manifests, err)
+	}
+
+	reopened := openTestStore(t, dir)
+	assertStoreContents(t, reopened, want)
+}
+
+func Test_Store_CompactPhase2ErrorLeavesStoreHealthy(t *testing.T) {
+	var (
+		dir     = t.TempDir()
+		s       = openTestStore(t, dir)
+		want    = make(map[string][]byte)
+		wantErr = io.ErrUnexpectedEOF
+	)
+
+	for i := range 32 {
+		var key = []byte(fmt.Sprintf("err-%03d", i))
+		var val = bytes.Repeat([]byte{byte(i + 1)}, 512)
+		if err := s.Put(key, val); err != nil {
+			t.Fatal(err)
+		}
+		want[string(key)] = val
+	}
+
+	var oldView = s.live.Load()
+	s.compactHook = func() error {
+		if err := s.Put([]byte("during-failed-compact"), []byte("kept")); err != nil {
+			return err
+		}
+		want["during-failed-compact"] = []byte("kept")
+		return wantErr
+	}
+
+	if err := s.Compact(); !errors.Is(err, wantErr) {
+		t.Fatalf("Compact phase 2 error: got %v, want %v", err, wantErr)
+	}
+	if s.live.Load().generation != oldView.generation {
+		t.Fatal("failed compaction replaced live generation")
+	}
+
+	entries, err := filepath.Glob(filepath.Join(dir, generationPrefix+"*"))
+	if err != nil || len(entries) != 1 || entries[0] != oldView.generation.dir {
+		t.Fatalf("generations after failed compaction: %v, %v", entries, err)
+	}
+	manifests, err := filepath.Glob(filepath.Join(dir, ".current-*"))
+	if err != nil || len(manifests) != 0 {
+		t.Fatalf("leftover temp manifests after failed compaction: %v, %v", manifests, err)
+	}
+
+	// Store must remain completely healthy and writable.
+	if err = s.Put([]byte("after-failed-compact"), bytes.Repeat([]byte{0xee}, 512)); err != nil {
+		t.Fatalf("Put after failed compaction: %v", err)
+	}
+	want["after-failed-compact"] = bytes.Repeat([]byte{0xee}, 512)
+	s.compactHook = nil
+	if err = s.Compact(); err != nil {
+		t.Fatalf("subsequent Compact failed: %v", err)
+	}
+	assertStoreContents(t, s, want)
+
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestStore(t, dir)
+	assertStoreContents(t, reopened, want)
+}
+
+func Test_Store_MixedConcurrentStress(t *testing.T) {
+	const keyCount = 256
+	var (
+		dir = t.TempDir()
+		s   = openTestStore(t, dir)
+	)
+
+	var seed = make([]tree.Mutation, 0, keyCount)
+	for i := range keyCount {
+		var key = []byte(fmt.Sprintf("stress-%04d", i))
+		var val = bytes.Repeat([]byte{byte(i + 1)}, 32+(i%2)*480)
+		seed = append(seed, tree.Mutation{Key: key, Value: val})
+	}
+
+	if err := s.write(seed); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		stop   atomic.Bool
+		wg     sync.WaitGroup
+		errCh  = make(chan error, 16)
+		report = func(err error) {
+			if err != nil {
+				stop.Store(true)
+				select {
+				case errCh <- err:
+				default:
+				}
+			}
+		}
+	)
+
+	// 4 concurrent View/Get readers.
+	for r := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; !stop.Load(); i++ {
+				var key = []byte(fmt.Sprintf("stress-%04d", (i*7+id)%keyCount))
+				switch i % 2 {
+				case 0:
+					err := s.View(key, func(val []byte) error {
+						if len(val) == 0 {
+							return fmt.Errorf("empty View value for %q", key)
+						}
+						return nil
+					})
+					if err != nil && !errors.Is(err, ErrNotFound) {
+						report(err)
+						return
+					}
+				default:
+					val, err := s.Get(key)
+					if err != nil && !errors.Is(err, ErrNotFound) {
+						report(err)
+						return
+					}
+					if err == nil && len(val) == 0 {
+						report(fmt.Errorf("empty Get value for %q", key))
+						return
+					}
+				}
+			}
+		}(r)
+	}
+
+	// 2 concurrent Scan iterators.
+	for r := range 2 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; !stop.Load(); i++ {
+				var start = []byte(fmt.Sprintf("stress-%04d", (i*13+id)%(keyCount-32)))
+				var end = []byte(fmt.Sprintf("stress-%04d", (i*13+id)%(keyCount-32)+32))
+				it, err := s.Scan(start, end)
+				if err != nil {
+					report(err)
+					return
+				}
+				for it.Next() {
+					if len(it.KeyView()) == 0 || len(it.ValueView()) == 0 {
+						report(fmt.Errorf("empty scan entry"))
+						_ = it.Close()
+						return
+					}
+				}
+				if err = it.Err(); err != nil {
+					report(err)
+					return
+				}
+			}
+		}(r)
+	}
+
+	// 2 concurrent writers (Put + Delete).
+	for w := range 2 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; !stop.Load(); i++ {
+				var idx = (i*11 + id*3) % keyCount
+				var key = []byte(fmt.Sprintf("stress-%04d", idx))
+				switch i % 5 {
+				case 0:
+					if err := s.Delete(key); err != nil {
+						report(err)
+						return
+					}
+				default:
+					var val = bytes.Repeat([]byte{byte(i + id + 1)}, 32+((i+id)%2)*480)
+					if err := s.Put(key, val); err != nil {
+						report(err)
+						return
+					}
+				}
+			}
+		}(w)
+	}
+
+	// Repeated live compactions while reads and writes are active.
+	for range 5 {
+		if stop.Load() {
+			break
+		}
+		if err := s.Compact(); err != nil {
+			report(err)
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	stop.Store(true)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
+	}
+
+	// Snapshot final state and verify after Close + reopen.
+	var want = make(map[string][]byte)
+	it, err := s.Scan(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for it.Next() {
+		want[string(it.Key())] = it.Value()
+	}
+
+	if err = it.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := NewStoreWithOptions(dir, Options{VerifyValueChecksum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := reopened.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+	assertStoreContents(t, reopened, want)
 }
