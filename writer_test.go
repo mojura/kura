@@ -69,18 +69,18 @@ func Test_Writer_CommitAppliesRequestsInOrder(t *testing.T) {
 	})
 
 	var (
-		key   = []byte("shared")
+		key   = frameBucketKey(rootBucketPrefix, []byte("shared"))
 		want  = bytes.Repeat([]byte{1}, 512)
 		value = bytes.Clone(want)
 		batch = []writeRequest{
 			{mutations: []tree.Mutation{
 				{Key: key, Value: []byte("first update")},
-				{Key: []byte("removed"), Value: []byte("first update")},
+				{Key: frameBucketKey(rootBucketPrefix, []byte("removed")), Value: []byte("first update")},
 			}, result: make(chan error, 1)},
 			{result: make(chan error, 1)},
 			{mutations: []tree.Mutation{
 				{Key: key, Remove: true},
-				{Key: []byte("removed"), Remove: true},
+				{Key: frameBucketKey(rootBucketPrefix, []byte("removed")), Remove: true},
 			}, result: make(chan error, 1)},
 			{mutations: []tree.Mutation{{Key: key, Value: value}}, result: make(chan error, 1)},
 		}
@@ -149,7 +149,7 @@ func Test_Store_CloseDrainsAcceptedWrites(t *testing.T) {
 	for i := range results {
 		results[i] = make(chan error, 1)
 		s.writer.requests <- writeRequest{
-			mutations: []tree.Mutation{{Key: []byte{byte(i)}, Value: []byte("pending")}},
+			mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte{byte(i)}), Value: []byte("pending")}},
 			result:    results[i],
 		}
 	}
@@ -195,12 +195,12 @@ func Test_Store_BarrierOrdersWrites(t *testing.T) {
 	)
 
 	var requests = []writeRequest{
-		{mutations: []tree.Mutation{{Key: []byte("before"), Value: value}}},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("before")), Value: value}}},
 		{barrier: func() error {
 			seenTx = s.live.Load().generation.index.Metadata().TxID
 			return nil
 		}},
-		{mutations: []tree.Mutation{{Key: []byte("after"), Value: value}}},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("after")), Value: value}}},
 	}
 
 	for i := range requests {
@@ -377,15 +377,15 @@ func Test_Writer_SortedBatchPreservesDuplicateOrder(t *testing.T) {
 
 	// Multi-request unsorted group (>= sortBatchMinOps) exercising duplicate keys across requests.
 	var group = []writeRequest{
-		{mutations: []tree.Mutation{{Key: []byte("z-tail"), Value: []byte("z2")}}, result: make(chan error, 1)},
-		{mutations: []tree.Mutation{{Key: []byte("k-put-put"), Value: []byte("inline-final")}}, result: make(chan error, 1)},
-		{mutations: []tree.Mutation{{Key: []byte("m-mid"), Remove: true}}, result: make(chan error, 1)},
-		{mutations: []tree.Mutation{{Key: []byte("c-new"), Value: []byte("c1")}}, result: make(chan error, 1)},
-		{mutations: []tree.Mutation{{Key: []byte("k-toggle"), Remove: true}}, result: make(chan error, 1)},
-		{mutations: []tree.Mutation{{Key: []byte("c-new"), Value: []byte("c2")}}, result: make(chan error, 1)},
-		{mutations: []tree.Mutation{{Key: []byte("a-first"), Remove: true}}, result: make(chan error, 1)},
-		{mutations: []tree.Mutation{{Key: []byte("a-first"), Value: []byte("a2")}}, result: make(chan error, 1)},
-		{mutations: []tree.Mutation{{Key: []byte("k-put-del"), Value: []byte("resurrected")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("z-tail")), Value: []byte("z2")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("k-put-put")), Value: []byte("inline-final")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("m-mid")), Remove: true}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("c-new")), Value: []byte("c1")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("k-toggle")), Remove: true}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("c-new")), Value: []byte("c2")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("a-first")), Remove: true}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("a-first")), Value: []byte("a2")}}, result: make(chan error, 1)},
+		{mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("k-put-del")), Value: []byte("resurrected")}}, result: make(chan error, 1)},
 	}
 	s.writer.commit(s, group)
 	for i, req := range group {

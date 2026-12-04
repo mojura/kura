@@ -59,10 +59,12 @@ func benchmarkIterator(b *testing.B, d benchmarkDataset, s *Store, width int) {
 func benchmarkTree(b *testing.B, d benchmarkDataset, view *snapshot, width int) {
 	b.StopTimer()
 	var starts = benchmarkScanStarts(len(d.mutations), max(1, width))
+	var stackBuf [bucketKeyStackSize]byte
 	b.StartTimer()
 	for i := 0; i < b.N; i++ {
 		var start = starts[i%len(starts)]
-		cursor, err := tree.MakeCursor(view.generation.read, view.root, d.mutations[start].Key)
+		var key = joinPrefix(&stackBuf, rootBucketPrefix, d.mutations[start].Key)
+		cursor, err := tree.MakeCursor(view.generation.read, view.root, key)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -91,7 +93,7 @@ func benchmarkReadValue(b *testing.B, d benchmarkDataset, view *snapshot, parity
 	var starts = benchmarkScanStarts(len(d.mutations)/2, 1)
 	var entries [benchmarkScanCount]tree.Entry
 	for i, start := range starts {
-		var key = d.mutations[start*2+parity].Key
+		var key = frameBucketKey(rootBucketPrefix, d.mutations[start*2+parity].Key)
 		entry, found, err := view.generation.read.Get(view.root, key)
 		if err != nil || !found {
 			b.Fatalf("resolve entry %x: found %t, error %v", key, found, err)

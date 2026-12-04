@@ -23,6 +23,8 @@ const (
 	maxPooledEnkodoWriter      = 64 * 1024
 )
 
+var rootBucketPrefix = []byte{bucketLeafSep}
+
 var enkodoWriterPool = sync.Pool{
 	New: func() any {
 		return enkodo.NewWriter(nil)

@@ -30,7 +30,7 @@ func Test_Store_PutGetDelete(t *testing.T) {
 		{nil, nil},
 		{[]byte("inline"), bytes.Repeat([]byte{'i'}, valuelog.InlineLimit)},
 		{[]byte("external"), bytes.Repeat([]byte{'e'}, valuelog.InlineLimit+1)},
-		{bytes.Repeat([]byte{'k'}, tree.MaxKeySize), []byte("large key")},
+		{bytes.Repeat([]byte{'k'}, tree.MaxKeySize-len(rootBucketPrefix)), []byte("large key")},
 	}
 
 	for _, tt := range tests {
@@ -40,12 +40,12 @@ func Test_Store_PutGetDelete(t *testing.T) {
 		assertStoreValue(t, s, tt.key, tt.value)
 	}
 
-	if err := s.Put(make([]byte, tree.MaxKeySize+1), nil); !errors.Is(err, ErrKeyTooLarge) {
+	if err := s.Put(make([]byte, tree.MaxKeySize-len(rootBucketPrefix)+1), nil); !errors.Is(err, ErrKeyTooLarge) {
 		t.Fatalf("oversize key: %v", err)
 	}
 	var external = []byte("external")
 	var size = s.live.Load().generation.values.Size()
-	if expect := uint64(valuelog.HeaderSize + len(external) + valuelog.InlineLimit + 1); size != expect {
+	if expect := uint64(valuelog.HeaderSize + len(rootBucketPrefix) + len(external) + valuelog.InlineLimit + 1); size != expect {
 		t.Fatalf("value log size = %d, want %d", size, expect)
 	}
 
@@ -114,7 +114,7 @@ func Test_Store_MixedTreeEdits(t *testing.T) {
 	var pool [][]byte
 	for i := 0; i < 240; i++ {
 		var key = []byte{byte(i >> 8), byte(i)}
-		var long = append(bytes.Clone(key), bytes.Repeat([]byte{byte(i)}, tree.MaxKeySize-len(key))...)
+		var long = append(bytes.Clone(key), bytes.Repeat([]byte{byte(i)}, tree.MaxKeySize-len(rootBucketPrefix)-len(key))...)
 		pool = append(pool, key, long)
 	}
 
@@ -202,7 +202,7 @@ func Test_Store_CommitSkipsUnreachableEdits(t *testing.T) {
 	if err := s.write(changes); err != nil {
 		t.Fatal(err)
 	}
-	if size := g.values.Size(); size != uint64(len(big)+valuelog.HeaderSize+len("kept")) {
+	if size := g.values.Size(); size != uint64(len(big)+valuelog.HeaderSize+len(rootBucketPrefix)+len("kept")) {
 		t.Fatalf("log retained superseded records, size = %d", size)
 	}
 	if g.index.Metadata().TxID != 1 || g.index.Metadata().PageCount != 3 {
@@ -221,7 +221,7 @@ func Test_Store_BranchGrowthAndCollapse(t *testing.T) {
 	)
 
 	for i := range keys {
-		keys[i] = bytes.Repeat([]byte{byte('a' + i)}, tree.MaxKeySize)
+		keys[i] = bytes.Repeat([]byte{byte('a' + i)}, tree.MaxKeySize-len(rootBucketPrefix))
 	}
 
 	for i := range initial {
@@ -459,7 +459,7 @@ func Test_Store_VerifyValueChecksum(t *testing.T) {
 			}()
 
 			// Corrupt value payload byte before reopening so the tail cache sees disk state.
-			var valueOffset = int64(valuelog.HeaderSize + len(key))
+			var valueOffset = int64(valuelog.HeaderSize + len(rootBucketPrefix) + len(key))
 			if _, err = log.WriteAt([]byte{0xff}, valueOffset); err != nil {
 				t.Fatal(err)
 			}

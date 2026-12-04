@@ -97,6 +97,11 @@ type Store struct {
 // Get returns a caller-owned copy of a value from one committed snapshot.
 // It returns ErrNotFound when the key is absent.
 func (s *Store) Get(key []byte) (value []byte, err error) {
+	var stackBuf [bucketKeyStackSize]byte
+	return s.getRaw(joinPrefix(&stackBuf, rootBucketPrefix, key))
+}
+
+func (s *Store) getRaw(key []byte) (value []byte, err error) {
 	var (
 		shard = keyShard(key)
 		view  *snapshot
@@ -119,6 +124,11 @@ func (s *Store) Get(key []byte) (value []byte, err error) {
 // must not be modified or retained after fn returns. It returns ErrNotFound
 // when the key is absent.
 func (s *Store) View(key []byte, fn func(val []byte) error) (err error) {
+	var stackBuf [bucketKeyStackSize]byte
+	return s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, key), fn)
+}
+
+func (s *Store) viewRaw(key []byte, fn func(val []byte) error) (err error) {
 	var (
 		shard = keyShard(key)
 		view  *snapshot
@@ -167,6 +177,11 @@ func (s *Store) View(key []byte, fn func(val []byte) error) (err error) {
 // Read or Seek on an escaped reader fails with ErrReaderClosed. It returns
 // ErrNotFound when the key is absent.
 func (s *Store) Read(key []byte, fn func(r io.ReadSeeker) error) (err error) {
+	var stackBuf [bucketKeyStackSize]byte
+	return s.readRaw(joinPrefix(&stackBuf, rootBucketPrefix, key), fn)
+}
+
+func (s *Store) readRaw(key []byte, fn func(r io.ReadSeeker) error) (err error) {
 	var (
 		shard = keyShard(key)
 		view  *snapshot
@@ -214,14 +229,18 @@ func (s *Store) Read(key []byte, fn func(r io.ReadSeeker) error) (err error) {
 
 // Put commits a value, replacing the existing entry for key if present, with
 // durability governed by Options.SyncMode. Empty keys and values are supported.
-// Keys exceeding 1,971 bytes return ErrKeyTooLarge; values exceeding the
-// supported log record size return ErrValueTooLarge.
+// Keys exceeding the maximum framed size return ErrKeyTooLarge; values
+// exceeding the supported log record size return ErrValueTooLarge.
 func (s *Store) Put(key, value []byte) (err error) {
-	if err = validatePutSizes(len(key), len(value)); err != nil {
+	return s.putPrefixed(rootBucketPrefix, key, value)
+}
+
+func (s *Store) putPrefixed(prefix, key, value []byte) (err error) {
+	if err = validatePutSizes(len(prefix)+len(key), len(value)); err != nil {
 		return err
 	}
 
-	return s.write([]tree.Mutation{{Key: key, Value: value}})
+	return s.writeRaw([]tree.Mutation{{Key: frameBucketKey(prefix, key), Value: value}})
 }
 
 // PutValue encodes val with enkodo and commits the resulting bytes under key.
@@ -255,14 +274,18 @@ func (s *Store) GetValue(key []byte, dst enkodo.Decodee) (err error) {
 }
 
 // Delete removes key if present, with durability governed by Options.SyncMode.
-// Deleting an absent key succeeds. Keys exceeding 1,971 bytes return
-// ErrKeyTooLarge.
+// Deleting an absent key succeeds. Keys exceeding the maximum framed size
+// return ErrKeyTooLarge.
 func (s *Store) Delete(key []byte) (err error) {
-	if len(key) > tree.MaxKeySize {
+	return s.deletePrefixed(rootBucketPrefix, key)
+}
+
+func (s *Store) deletePrefixed(prefix, key []byte) (err error) {
+	if len(prefix)+len(key) > tree.MaxKeySize {
 		return ErrKeyTooLarge
 	}
 
-	return s.write([]tree.Mutation{{Key: key, Remove: true}})
+	return s.writeRaw([]tree.Mutation{{Key: frameBucketKey(prefix, key), Remove: true}})
 }
 
 // Apply commits all operations in b atomically in a single snapshot, with
@@ -281,7 +304,7 @@ func (s *Store) Apply(b *Batch) (err error) {
 		return err
 	}
 
-	return s.write(b.mutations())
+	return s.writeRaw(b.mutations())
 }
 
 // Bucket returns a collision-safe keyspace view scoped to the provided path
@@ -291,22 +314,41 @@ func (s *Store) Bucket(name ...string) (b *Bucket) {
 }
 
 // Scan captures the current snapshot and returns an ordered iterator over
-// [start, end). A nil bound is unbounded. Close the iterator if stopping early.
+// [start, end) in the root keyspace. A nil bound is unbounded within the root
+// keyspace. Close the iterator if stopping early.
 func (s *Store) Scan(start, end []byte) (it *Iterator, err error) {
-	return s.scan(start, end, s.verifyValueChecksum)
+	return s.scanPrefixed(rootBucketPrefix, start, end)
 }
 
 // ScanPrefix captures the current snapshot and returns an ordered iterator over
-// all entries whose key begins with prefix. Close the iterator if stopping early.
+// all entries in the root keyspace whose key begins with prefix. Close the
+// iterator if stopping early.
 func (s *Store) ScanPrefix(prefix []byte) (it *Iterator, err error) {
-	return s.Scan(prefix, prefixEnd(prefix))
+	return s.scanKeyPrefix(rootBucketPrefix, prefix)
 }
 
-func (s *Store) scan(start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
-	return s.scanPrefixed(start, end, nil, verifyChecksum)
+func (s *Store) scanPrefixed(prefix, start, end []byte) (it *Iterator, err error) {
+	var (
+		rawStart = frameBucketKey(prefix, start)
+		rawEnd   []byte
+	)
+
+	switch {
+	case end == nil:
+		rawEnd = prefixEnd(prefix)
+	default:
+		rawEnd = frameBucketKey(prefix, end)
+	}
+
+	return s.scanRaw(rawStart, rawEnd, prefix, s.verifyValueChecksum)
 }
 
-func (s *Store) scanPrefixed(start, end, prefix []byte, verifyChecksum bool) (it *Iterator, err error) {
+func (s *Store) scanKeyPrefix(prefix, keyPrefix []byte) (it *Iterator, err error) {
+	var rawStart = frameBucketKey(prefix, keyPrefix)
+	return s.scanRaw(rawStart, prefixEnd(rawStart), prefix, s.verifyValueChecksum)
+}
+
+func (s *Store) scanRaw(start, end, prefix []byte, verifyChecksum bool) (it *Iterator, err error) {
 	var shard = keyShard(start)
 	if len(start) == 0 {
 		shard = keyShard(end)
@@ -533,6 +575,16 @@ func (s *Store) putScratch(buf *[]byte) {
 }
 
 func (s *Store) write(mutations []tree.Mutation) (err error) {
+	var framed = make([]tree.Mutation, len(mutations))
+	for i, m := range mutations {
+		m.Key = frameBucketKey(rootBucketPrefix, m.Key)
+		framed[i] = m
+	}
+
+	return s.writeRaw(framed)
+}
+
+func (s *Store) writeRaw(mutations []tree.Mutation) (err error) {
 	return s.writer.submit(writeRequest{mutations: mutations})
 }
 

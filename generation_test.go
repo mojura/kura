@@ -74,9 +74,9 @@ func Test_Store_BatchFlushRecovery(t *testing.T) {
 
 			s := openTestStore(t, dir)
 			var want = map[string][]byte{"original": value}
-			var size = uint64(valuelog.HeaderSize + len("original") + len(value) + partialLogBytes)
+			var size = uint64(valuelog.HeaderSize + len(rootBucketPrefix) + len("original") + len(value) + partialLogBytes)
 			if mode == "Retry" {
-				size += uint64(valuelog.HeaderSize + len("next") + len(value))
+				size += uint64(valuelog.HeaderSize + len(rootBucketPrefix) + len("next") + len(value))
 				want["next"] = value
 			}
 			if got := s.live.Load().generation.values.Size(); got != size {
@@ -139,7 +139,7 @@ func writeAfterPartialLogFlush(t *testing.T, dir string, value []byte, retry boo
 	if err = s.Put(next, value); err != nil {
 		t.Fatal(err)
 	}
-	if size := g.values.Size(); size != logLimit+uint64(valuelog.HeaderSize+len(next)+len(value)) {
+	if size := g.values.Size(); size != logLimit+uint64(valuelog.HeaderSize+len(rootBucketPrefix)+len(next)+len(value)) {
 		t.Fatalf("next append: size=%d, want append after %d", size, logLimit)
 	}
 }

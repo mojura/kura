@@ -37,7 +37,7 @@ func (b *Batch) Bucket(name ...string) (bb *BatchBucket) {
 // Put appends a key/value write to the batch, copying both slices into the
 // batch's internal buffer.
 func (b *Batch) Put(key, value []byte) {
-	b.putPrefixed(nil, key, value)
+	b.putPrefixed(rootBucketPrefix, key, value)
 }
 
 // PutValue encodes val with enkodo and appends a key/value write to the batch.
@@ -57,14 +57,14 @@ func (b *Batch) PutValue(key []byte, val enkodo.Encodee) (err error) {
 		return err
 	}
 
-	b.putPrefixed(nil, key, w.Bytes())
+	b.putPrefixed(rootBucketPrefix, key, w.Bytes())
 	return nil
 }
 
 // Delete appends a key removal to the batch, copying key into the batch's
 // internal buffer.
 func (b *Batch) Delete(key []byte) {
-	b.deletePrefixed(nil, key)
+	b.deletePrefixed(rootBucketPrefix, key)
 }
 
 func (b *Batch) putPrefixed(prefix, key, value []byte) {

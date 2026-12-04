@@ -305,7 +305,7 @@ func expectedExternalRecordSize(key, val []byte) (size uint64) {
 		return 0
 	}
 
-	return uint64(valuelog.HeaderSize + len(key) + len(val))
+	return uint64(valuelog.HeaderSize + len(rootBucketPrefix) + len(key) + len(val))
 }
 
 func verifyBlobReads(t *testing.T, s *Store, key, want []byte, wantHash [32]byte) {
