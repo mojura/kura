@@ -31,6 +31,7 @@ type writer struct {
 	edit     tree.Editor
 	batch    valuelog.Batch
 	muts     []tree.Mutation
+	sorted   []tree.Mutation
 	order    []int
 }
 
@@ -64,6 +65,7 @@ func (w *writer) stop() {
 	<-w.done
 	w.batch = valuelog.Batch{}
 	w.muts = nil
+	w.sorted = nil
 	w.order = nil
 }
 
@@ -171,7 +173,7 @@ func (w *writer) applyBatch(batch []writeRequest) (err error) {
 }
 
 func (w *writer) applyMutations(muts []tree.Mutation) (err error) {
-	if len(muts) < sortBatchMinOps || mutationsSorted(muts) {
+	if len(muts) < sortBatchMinOps {
 		for _, m := range muts {
 			if err = w.edit.Apply(m); err != nil {
 				return err
@@ -179,6 +181,9 @@ func (w *writer) applyMutations(muts []tree.Mutation) (err error) {
 		}
 
 		return nil
+	}
+	if mutationsSorted(muts) {
+		return w.edit.ApplySorted(muts)
 	}
 
 	w.order = slices.Grow(w.order[:0], len(muts))[:len(muts)]
@@ -190,11 +195,15 @@ func (w *writer) applyMutations(muts []tree.Mutation) (err error) {
 		return bytes.Compare(muts[a].Key, muts[b].Key)
 	})
 
-	for _, i := range w.order {
-		if err = w.edit.Apply(muts[i]); err != nil {
-			return err
-		}
+	w.sorted = slices.Grow(w.sorted[:0], len(muts))[:len(muts)]
+	defer func() {
+		clear(w.sorted)
+		w.sorted = w.sorted[:0]
+	}()
+
+	for i, idx := range w.order {
+		w.sorted[i] = muts[idx]
 	}
 
-	return nil
+	return w.edit.ApplySorted(w.sorted)
 }

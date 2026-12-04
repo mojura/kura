@@ -8,7 +8,14 @@ import (
 )
 
 func newIterator(s *snapshot, shard uint32, start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
-	it = &Iterator{generation: s.generation, shard: shard, end: bytes.Clone(end), verifyChecksum: verifyChecksum}
+	it = &Iterator{
+		generation:     s.generation,
+		epoch:          s.epoch,
+		epochTag:       s.epochTag,
+		shard:          shard,
+		end:            bytes.Clone(end),
+		verifyChecksum: verifyChecksum,
+	}
 	if end != nil && bytes.Compare(start, end) >= 0 {
 		return it, it.Close()
 	}
@@ -24,6 +31,8 @@ func newIterator(s *snapshot, shard uint32, start, end []byte, verifyChecksum bo
 // snapshot on exhaustion, on an error, or when closed. Use it in one goroutine.
 type Iterator struct {
 	generation     *generation
+	epoch          *readEpoch
+	epochTag       uint64
 	shard          uint32
 	cursor         tree.Cursor
 	end            []byte
@@ -104,12 +113,14 @@ func (it *Iterator) Err() (err error) {
 
 // Close releases the snapshot early. It is safe to call more than once.
 func (it *Iterator) Close() (err error) {
-	if it.generation == nil {
+	if it.epoch == nil {
 		return nil
 	}
 
-	err = it.generation.release(it.shard)
+	err = it.epoch.release(it.shard, it.epochTag)
 	it.generation = nil
+	it.epoch = nil
+	it.epochTag = 0
 	it.shard = 0
 	it.cursor = tree.Cursor{}
 	it.end, it.keyView, it.valueView = nil, nil, nil

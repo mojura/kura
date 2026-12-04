@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 
@@ -21,9 +22,8 @@ const (
 	indexFile        = "index"
 	valueFile        = "values.log"
 	cachePages       = 1024
-	refShardCount    = 32
-	refShardMask     = refShardCount - 1
-	refShardSealed   = -(1 << 50)
+	maxEpochPool     = 16
+	parallelFlushMin = 64
 )
 
 func newGeneration(dir string, create bool) (g *generation, err error) {
@@ -38,60 +38,109 @@ func newGeneration(dir string, create bool) (g *generation, err error) {
 
 	g.pages = cache.NewCache(g.index.Read, cachePages)
 	g.read = g.readPage
-	g.remainingShards.Store(refShardCount)
+	g.activeEpoch = newReadEpoch(g, epochTagStep)
+	g.refs.Store(2)
 	return g, nil
 }
 
 // A store owns the base reference to its active generation while retired is
-// false. Readers pin a sharded reference so the index and value log stay open
-// for their entire snapshot until retirement and all active releases finish.
+// false. Readers pin a sharded readEpoch so index and value-log files remain
+// open and retired pages stay quarantined until every older epoch drains.
 type generation struct {
-	dir             string
-	index           *disk.File
-	values          *valuelog.Log
-	pages           *cache.Cache
-	read            tree.Reader
-	syncValues      func() error
-	stageIndex      func(uint64, []byte) (disk.PendingCommit, error)
-	_               [128]byte
-	shards          [refShardCount]refShard
-	remainingShards atomic.Int32
-	retired         atomic.Bool
-	closed          atomic.Bool
-}
-
-type refShard struct {
-	count atomic.Int64
-	_     [120]byte
+	dir         string
+	index       *disk.File
+	values      *valuelog.Log
+	pages       *cache.Cache
+	read        tree.Reader
+	syncValues  func() error
+	stageIndex  func(uint64, []uint64, []byte) (disk.PendingCommit, error)
+	_           [64]byte
+	epochMu     sync.Mutex
+	activeEpoch *readEpoch
+	quarantine  []*readEpoch
+	epochPool   []*readEpoch
+	readyEpochs []*readEpoch
+	refs        atomic.Int64
+	retired     atomic.Bool
+	closed      atomic.Bool
 }
 
 func (g *generation) retain(shard uint32) (ok bool) {
-	var s = &g.shards[shard&refShardMask]
-	for {
-		var v = s.count.Load()
-		if v < 0 {
-			return false
-		}
-		if s.count.CompareAndSwap(v, v+1) {
-			return true
-		}
-	}
+	return g.activeEpoch.retain(shard, g.activeEpoch.tag)
 }
 
 func (g *generation) release(shard uint32) (err error) {
-	if g.shards[shard&refShardMask].count.Add(-1) != refShardSealed {
-		return nil
-	}
-
-	return g.releaseFinal()
+	return g.activeEpoch.release(shard, g.activeEpoch.tag)
 }
 
-func (g *generation) releaseFinal() (err error) {
-	if g.remainingShards.Add(-1) == 0 {
+func (g *generation) releaseEpoch() (err error) {
+	if g.refs.Add(-1) == 0 {
 		return g.closeFiles()
 	}
 
 	return nil
+}
+
+func (g *generation) rotateEpoch(retired []uint64) (prev, next *readEpoch) {
+	g.epochMu.Lock()
+	prev = g.activeEpoch
+	switch n := len(g.epochPool); n > 0 {
+	case true:
+		next = g.epochPool[n-1]
+		g.epochPool[n-1] = nil
+		g.epochPool = g.epochPool[:n-1]
+		next.reset(g, nextEpochTag(next.tag))
+	default:
+		next = newReadEpoch(g, epochTagStep)
+	}
+
+	g.refs.Add(1)
+	prev.retiredPages = append(prev.retiredPages[:0], retired...)
+	g.quarantine = append(g.quarantine, prev)
+	g.activeEpoch = next
+	g.epochMu.Unlock()
+	return prev, next
+}
+
+func (g *generation) drainEpochs() (err error) {
+	g.epochMu.Lock()
+	var n int
+	for n < len(g.quarantine) && g.quarantine[n].drained.Load() {
+		n++
+	}
+
+	if n == 0 {
+		g.epochMu.Unlock()
+		return nil
+	}
+
+	g.readyEpochs = append(g.readyEpochs[:0], g.quarantine[:n]...)
+	var rem = copy(g.quarantine, g.quarantine[n:])
+	clear(g.quarantine[rem:])
+	g.quarantine = g.quarantine[:rem]
+	g.epochMu.Unlock()
+
+	for _, e := range g.readyEpochs {
+		if len(e.retiredPages) > 0 {
+			g.pages.Invalidate(e.retiredPages)
+			if reclaimErr := g.index.Reclaim(e.retiredPages); reclaimErr != nil {
+				err = errors.Join(err, reclaimErr)
+			}
+			e.retiredPages = e.retiredPages[:0]
+		}
+	}
+
+	g.epochMu.Lock()
+	for i, e := range g.readyEpochs {
+		if len(g.epochPool) < maxEpochPool {
+			g.epochPool = append(g.epochPool, e)
+		}
+		g.readyEpochs[i] = nil
+	}
+
+	g.readyEpochs = g.readyEpochs[:0]
+	g.epochMu.Unlock()
+	return err
 }
 
 func (g *generation) retire() (err error) {
@@ -99,15 +148,19 @@ func (g *generation) retire() (err error) {
 		return nil
 	}
 
-	for i := range g.shards {
-		if g.shards[i].count.Add(refShardSealed) == refShardSealed {
-			if g.remainingShards.Add(-1) == 0 {
-				return g.closeFiles()
-			}
-		}
+	g.epochMu.Lock()
+	var active = g.activeEpoch
+	g.epochPool = nil
+	g.epochMu.Unlock()
+
+	if active != nil {
+		err = active.retire()
+	}
+	if g.refs.Add(-1) == 0 {
+		err = errors.Join(err, g.closeFiles())
 	}
 
-	return nil
+	return err
 }
 
 func (g *generation) closeFiles() (err error) {
@@ -125,14 +178,14 @@ func (g *generation) refCount() (total int64) {
 		total = 1
 	}
 
-	for i := range g.shards {
-		var c = g.shards[i].count.Load()
-		if c < 0 {
-			c -= refShardSealed
-		}
-
-		total += c
+	g.epochMu.Lock()
+	if g.activeEpoch != nil {
+		total += g.activeEpoch.pinCount()
 	}
+	for _, e := range g.quarantine {
+		total += e.pinCount()
+	}
+	g.epochMu.Unlock()
 
 	return total
 }
@@ -168,15 +221,43 @@ func (g *generation) readEntryView(entry tree.Entry, scratch *[]byte, verifyChec
 
 func (g *generation) commit(edit *tree.Editor, batch *valuelog.Batch) (root uint64, err error) {
 	var (
-		pages  []byte
-		logged bool
+		alloc   = g.index.MakeAllocator()
+		offsets []uint64
+		pages   []byte
+		logged  bool
 	)
 
-	if root, pages, logged, err = edit.Encode(g.index.NextOffset(), batch.Append); err != nil {
+	if root, offsets, logged, err = edit.PlanPages(&alloc, batch.Append); err != nil {
 		return 0, err
 	}
 
-	if logged {
+	switch {
+	case !logged:
+		if pages, err = edit.PackPages(); err != nil {
+			return 0, err
+		}
+	case len(offsets) >= parallelFlushMin && runtime.GOMAXPROCS(0) > 1:
+		var (
+			wg       sync.WaitGroup
+			flushErr error
+			packErr  error
+		)
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			flushErr = batch.Flush()
+		}()
+
+		pages, packErr = edit.PackPages()
+		wg.Wait()
+		if err = errors.Join(flushErr, packErr); err != nil {
+			return 0, err
+		}
+	default:
+		if pages, err = edit.PackPages(); err != nil {
+			return 0, err
+		}
 		if err = batch.Flush(); err != nil {
 			return 0, err
 		}
@@ -187,13 +268,13 @@ func (g *generation) commit(edit *tree.Editor, batch *valuelog.Batch) (root uint
 	case !logged && !indexChanged:
 		return root, nil
 	case !logged:
-		return g.commitIndexOnly(root, pages)
+		return g.commitIndexOnly(root, offsets, pages)
 	case !indexChanged:
 		return root, g.syncValueLog()
 	}
 
 	var pending disk.PendingCommit
-	if pending, err = g.syncDataBarrier(root, pages); err != nil {
+	if pending, err = g.syncDataBarrier(root, offsets, pages); err != nil {
 		return 0, err
 	}
 
@@ -204,9 +285,9 @@ func (g *generation) commit(edit *tree.Editor, batch *valuelog.Batch) (root uint
 	return root, nil
 }
 
-func (g *generation) commitIndexOnly(root uint64, pages []byte) (out uint64, err error) {
+func (g *generation) commitIndexOnly(root uint64, offsets []uint64, pages []byte) (out uint64, err error) {
 	var pending disk.PendingCommit
-	if pending, err = g.stageIndexCommit(root, pages); err != nil {
+	if pending, err = g.stageIndexCommit(root, offsets, pages); err != nil {
 		return 0, err
 	}
 	if err = g.index.PublishCommit(pending); err != nil {
@@ -216,7 +297,7 @@ func (g *generation) commitIndexOnly(root uint64, pages []byte) (out uint64, err
 	return root, nil
 }
 
-func (g *generation) syncDataBarrier(root uint64, pages []byte) (pending disk.PendingCommit, err error) {
+func (g *generation) syncDataBarrier(root uint64, offsets []uint64, pages []byte) (pending disk.PendingCommit, err error) {
 	var (
 		wg        sync.WaitGroup
 		valuesErr error
@@ -229,7 +310,7 @@ func (g *generation) syncDataBarrier(root uint64, pages []byte) (pending disk.Pe
 		valuesErr = g.syncValueLog()
 	}()
 
-	pending, indexErr = g.stageIndexCommit(root, pages)
+	pending, indexErr = g.stageIndexCommit(root, offsets, pages)
 	wg.Wait()
 	if err = errors.Join(valuesErr, indexErr); err != nil {
 		return disk.PendingCommit{}, err
@@ -246,12 +327,12 @@ func (g *generation) syncValueLog() (err error) {
 	return g.values.Sync()
 }
 
-func (g *generation) stageIndexCommit(root uint64, pages []byte) (pending disk.PendingCommit, err error) {
+func (g *generation) stageIndexCommit(root uint64, offsets []uint64, pages []byte) (pending disk.PendingCommit, err error) {
 	if g.stageIndex != nil {
-		return g.stageIndex(root, pages)
+		return g.stageIndex(root, offsets, pages)
 	}
 
-	return g.index.StageCommit(root, pages)
+	return g.index.StageCommitPages(root, offsets, pages)
 }
 
 func (g *generation) rebuild(it *Iterator) (root uint64, err error) {

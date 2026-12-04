@@ -43,6 +43,15 @@ func keyShard(key []byte) (shard uint32) {
 	return (h ^ (h >> 15)) & refShardMask
 }
 
+func nextEpochTag(cur uint64) (tag uint64) {
+	tag = (cur + epochTagStep) &^ epochSealedBit
+	if tag == 0 {
+		return epochTagStep
+	}
+
+	return tag
+}
+
 func prepareStoreDirectory(path string) (dir string, err error) {
 	if dir, err = filepath.Abs(path); err != nil {
 		return "", fmt.Errorf("resolve store directory: %w", err)

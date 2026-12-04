@@ -2,9 +2,11 @@ package kura
 
 import "github.com/mojura/kura/internal/tree"
 
-// snapshot pairs a committed root with the generation that owns its offsets.
+// snapshot pairs a committed root with the generation and epoch that own its offsets.
 type snapshot struct {
 	generation *generation
+	epoch      *readEpoch
+	epochTag   uint64
 	root       uint64
 }
 
