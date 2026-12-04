@@ -27,8 +27,9 @@ func newIterator(s *snapshot, shard uint32, start, end []byte, verifyChecksum bo
 	return it, nil
 }
 
-// Iterator scans an immutable root in ascending byte order. It releases its
-// snapshot on exhaustion, on an error, or when closed. Use it in one goroutine.
+// Iterator scans an immutable snapshot in ascending byte order. It releases
+// its snapshot on exhaustion, on an error, or when closed. Use it in one
+// goroutine.
 type Iterator struct {
 	generation     *generation
 	epoch          *readEpoch
@@ -82,7 +83,8 @@ func (it *Iterator) ValueView() (value []byte) {
 	return it.valueView
 }
 
-// Key returns a caller-owned copy of the key at the current entry.
+// Key returns a caller-owned copy of the key at the current entry, or nil
+// before Next succeeds or after iteration ends.
 func (it *Iterator) Key() (key []byte) {
 	if it.keyView == nil && it.valueView == nil {
 		return nil
@@ -94,7 +96,8 @@ func (it *Iterator) Key() (key []byte) {
 	return it.key
 }
 
-// Value returns a caller-owned copy of the value at the current entry.
+// Value returns a caller-owned copy of the value at the current entry, or nil
+// before Next succeeds or after iteration ends.
 func (it *Iterator) Value() (value []byte) {
 	if it.keyView == nil && it.valueView == nil {
 		return nil

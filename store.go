@@ -16,7 +16,7 @@ import (
 const maxPooledScratch = 1 << 20
 
 var (
-	// ErrNotFound indicates that a key is absent from the captured root.
+	// ErrNotFound indicates that a key is absent from the captured snapshot.
 	ErrNotFound = errors.New("key not found")
 	// ErrClosed indicates that the store has been closed.
 	ErrClosed = errors.New("store is closed")
@@ -39,7 +39,9 @@ func NewStore(dir string) (s *Store, err error) {
 }
 
 // NewStoreWithOptions opens or creates a store directory under an existing
-// parent with the provided options. One store at a time may open the same directory.
+// parent with the provided options. One store at a time may open the same
+// directory; concurrent opens return ErrStoreLocked. An unrecognized
+// Options.SyncMode returns ErrInvalidSyncMode.
 func NewStoreWithOptions(dir string, options Options) (s *Store, err error) {
 	if !options.SyncMode.Valid() {
 		return nil, ErrInvalidSyncMode
@@ -204,8 +206,10 @@ func (s *Store) Read(key []byte, fn func(r io.ReadSeeker) error) (err error) {
 	return fn(reader)
 }
 
-// Put durably sets a value, replacing the existing entry for key if present.
-// Empty keys and values are supported. Keys may contain up to 1,971 bytes.
+// Put commits a value, replacing the existing entry for key if present, with
+// durability governed by Options.SyncMode. Empty keys and values are supported.
+// Keys exceeding 1,971 bytes return ErrKeyTooLarge; values exceeding the
+// supported log record size return ErrValueTooLarge.
 func (s *Store) Put(key, value []byte) (err error) {
 	if len(key) > tree.MaxKeySize {
 		return ErrKeyTooLarge
@@ -217,7 +221,9 @@ func (s *Store) Put(key, value []byte) (err error) {
 	return s.write([]tree.Mutation{{Key: key, Value: value}})
 }
 
-// Delete durably removes key. Deleting an absent key succeeds.
+// Delete removes key if present, with durability governed by Options.SyncMode.
+// Deleting an absent key succeeds. Keys exceeding 1,971 bytes return
+// ErrKeyTooLarge.
 func (s *Store) Delete(key []byte) (err error) {
 	if len(key) > tree.MaxKeySize {
 		return ErrKeyTooLarge

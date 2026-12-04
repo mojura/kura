@@ -10,10 +10,11 @@ const (
 	// os.File.Sync on other platforms. This is the default.
 	SyncFull SyncMode = iota
 	// SyncNormal enforces OS-crash-safe durability on every commit while
-	// preserving the strict StageCommit -> PublishCommit write+sync ordering
-	// barrier. On macOS it uses syscall.Fsync without F_FULLFSYNC disk-cache
-	// flushes (matching SQLite PRAGMA synchronous = NORMAL); on Linux it uses
-	// fdatasync; on other platforms it uses os.File.Sync.
+	// preserving the strict write+sync ordering barrier (value log and index
+	// pages before the superblock). On macOS it uses syscall.Fsync without
+	// F_FULLFSYNC disk-cache flushes (matching SQLite PRAGMA synchronous =
+	// NORMAL); on Linux it uses fdatasync; on other platforms it uses
+	// os.File.Sync.
 	SyncNormal
 	// SyncNone skips per-commit file syncs while preserving strict write
 	// ordering (value log and index pages before the superblock). Intended for
@@ -28,9 +29,9 @@ func (m SyncMode) Valid() (ok bool) {
 
 // Options configures Store behavior. The zero value uses the defaults.
 type Options struct {
-	// VerifyValueChecksum verifies value-log CRC32C checksums on Get and
-	// Iterator reads. When false (the default), hot reads still validate
-	// record bounds, header lengths, and key association, while payload
+	// VerifyValueChecksum verifies value-log CRC32C checksums on Get, View,
+	// Read, and Iterator reads. When false (the default), hot reads still
+	// validate record bounds, header lengths, and key association, while payload
 	// corruption may go undetected until compaction or a verified read.
 	// Compaction always verifies value-log checksums regardless of this setting.
 	VerifyValueChecksum bool
