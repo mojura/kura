@@ -4,13 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 
 	"github.com/mojura/kura/internal/tree"
-	"github.com/mojura/kura/internal/valuelog"
 )
 
 const maxPooledScratch = 1 << 20
@@ -211,11 +209,8 @@ func (s *Store) Read(key []byte, fn func(r io.ReadSeeker) error) (err error) {
 // Keys exceeding 1,971 bytes return ErrKeyTooLarge; values exceeding the
 // supported log record size return ErrValueTooLarge.
 func (s *Store) Put(key, value []byte) (err error) {
-	if len(key) > tree.MaxKeySize {
-		return ErrKeyTooLarge
-	}
-	if uint64(len(value)) > math.MaxUint32 || uint64(len(value))+uint64(len(key))+valuelog.HeaderSize > math.MaxInt {
-		return ErrValueTooLarge
+	if err = validatePutSizes(len(key), len(value)); err != nil {
+		return err
 	}
 
 	return s.write([]tree.Mutation{{Key: key, Value: value}})
@@ -230,6 +225,25 @@ func (s *Store) Delete(key []byte) (err error) {
 	}
 
 	return s.write([]tree.Mutation{{Key: key, Remove: true}})
+}
+
+// Apply commits all operations in b atomically in a single snapshot, with
+// durability governed by Options.SyncMode. All operations are validated before
+// any mutation is applied; an invalid key or value returns ErrKeyTooLarge or
+// ErrValueTooLarge without modifying the store. A nil or empty batch succeeds
+// on an open store and returns ErrClosed on a closed store.
+func (s *Store) Apply(b *Batch) (err error) {
+	if s.closing.Load() {
+		return ErrClosed
+	}
+	if b == nil || b.Len() == 0 {
+		return nil
+	}
+	if err = b.validate(); err != nil {
+		return err
+	}
+
+	return s.write(b.mutations())
 }
 
 // Scan captures the current snapshot and returns an ordered iterator over

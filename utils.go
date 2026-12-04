@@ -5,12 +5,25 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
+
+func validatePutSizes(keyLen, valueLen int) (err error) {
+	if keyLen > tree.MaxKeySize {
+		return ErrKeyTooLarge
+	}
+	if uint64(valueLen) > math.MaxUint32 || uint64(valueLen)+uint64(keyLen)+valuelog.HeaderSize > math.MaxInt {
+		return ErrValueTooLarge
+	}
+
+	return nil
+}
 
 func mutationsSorted(muts []tree.Mutation) (sorted bool) {
 	for i := 1; i < len(muts); i++ {
