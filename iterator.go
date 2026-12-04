@@ -7,13 +7,14 @@ import (
 	"github.com/mojura/kura/internal/tree"
 )
 
-func newIterator(s *snapshot, shard uint32, start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
+func newIterator(s *snapshot, shard uint32, start, end, prefix []byte, verifyChecksum bool) (it *Iterator, err error) {
 	it = &Iterator{
 		generation:     s.generation,
 		epoch:          s.epoch,
 		epochTag:       s.epochTag,
 		shard:          shard,
 		root:           s.root,
+		prefix:         prefix,
 		end:            bytes.Clone(end),
 		verifyChecksum: verifyChecksum,
 	}
@@ -38,6 +39,7 @@ type Iterator struct {
 	shard          uint32
 	root           uint64
 	cursor         tree.Cursor
+	prefix         []byte
 	end            []byte
 	keyView        []byte
 	valueView      []byte
@@ -58,12 +60,21 @@ func (it *Iterator) Seek(key []byte) (ok bool) {
 	if it.generation == nil || it.err != nil {
 		return false
 	}
-	if it.end != nil && bytes.Compare(key, it.end) >= 0 {
+
+	var (
+		stackBuf [bucketKeyStackSize]byte
+		target   = key
+	)
+
+	if len(it.prefix) > 0 {
+		target = joinPrefix(&stackBuf, it.prefix, key)
+	}
+	if it.end != nil && bytes.Compare(target, it.end) >= 0 {
 		return it.stop(nil)
 	}
 
 	var err error
-	if err = it.cursor.Seek(it.root, key); err != nil {
+	if err = it.cursor.Seek(it.root, target); err != nil {
 		return it.stop(err)
 	}
 
@@ -89,6 +100,9 @@ func (it *Iterator) Next() (ok bool) {
 
 	if it.keyView, it.valueView, err = it.generation.readEntryView(entry, &it.scratch, it.verifyChecksum); err != nil {
 		return it.stop(err)
+	}
+	if len(it.prefix) > 0 {
+		it.keyView = it.keyView[len(it.prefix):]
 	}
 
 	return true
@@ -150,7 +164,7 @@ func (it *Iterator) Close() (err error) {
 	it.shard = 0
 	it.root = 0
 	it.cursor = tree.Cursor{}
-	it.end, it.keyView, it.valueView = nil, nil, nil
+	it.prefix, it.end, it.keyView, it.valueView = nil, nil, nil, nil
 	it.key, it.value, it.scratch = nil, nil, nil
 	it.copied = false
 	return err

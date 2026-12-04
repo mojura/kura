@@ -28,33 +28,48 @@ type Batch struct {
 	muts    []tree.Mutation
 }
 
+// Bucket returns a BatchBucket scoped to the provided path segments.
+func (b *Batch) Bucket(name ...string) (bb *BatchBucket) {
+	return newBatchBucket(b, nil, name...)
+}
+
 // Put appends a key/value write to the batch, copying both slices into the
 // batch's internal buffer.
 func (b *Batch) Put(key, value []byte) {
-	var (
-		keyOff = len(b.buf)
-		valOff int
-	)
-
-	b.buf = append(b.buf, key...)
-	valOff = len(b.buf)
-	b.buf = append(b.buf, value...)
-	b.entries = append(b.entries, batchEntry{
-		keyOff: keyOff,
-		keyLen: len(key),
-		valOff: valOff,
-		valLen: len(value),
-	})
+	b.putPrefixed(nil, key, value)
 }
 
 // Delete appends a key removal to the batch, copying key into the batch's
 // internal buffer.
 func (b *Batch) Delete(key []byte) {
+	b.deletePrefixed(nil, key)
+}
+
+func (b *Batch) putPrefixed(prefix, key, value []byte) {
+	var (
+		keyOff = len(b.buf)
+		valOff int
+	)
+
+	b.buf = append(b.buf, prefix...)
+	b.buf = append(b.buf, key...)
+	valOff = len(b.buf)
+	b.buf = append(b.buf, value...)
+	b.entries = append(b.entries, batchEntry{
+		keyOff: keyOff,
+		keyLen: len(prefix) + len(key),
+		valOff: valOff,
+		valLen: len(value),
+	})
+}
+
+func (b *Batch) deletePrefixed(prefix, key []byte) {
 	var keyOff = len(b.buf)
+	b.buf = append(b.buf, prefix...)
 	b.buf = append(b.buf, key...)
 	b.entries = append(b.entries, batchEntry{
 		keyOff: keyOff,
-		keyLen: len(key),
+		keyLen: len(prefix) + len(key),
 		remove: true,
 	})
 }

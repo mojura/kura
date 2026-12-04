@@ -14,6 +14,67 @@ import (
 	"github.com/mojura/kura/internal/valuelog"
 )
 
+const (
+	bucketLeafSep      byte = 0x00
+	bucketSegmentSep   byte = 0x01
+	bucketKeyStackSize      = 256
+)
+
+func encodeBucketPrefix(base []byte, names ...string) (prefix []byte) {
+	var baseLen = len(base)
+	if baseLen > 0 && base[baseLen-1] == bucketLeafSep {
+		baseLen--
+	}
+
+	var total = baseLen + 1
+	for _, name := range names {
+		total += 1 + uvarintLen(uint64(len(name))) + len(name)
+	}
+
+	prefix = make([]byte, 0, total)
+	prefix = append(prefix, base[:baseLen]...)
+
+	var lenBuf [binary.MaxVarintLen64]byte
+	for _, name := range names {
+		prefix = append(prefix, bucketSegmentSep)
+		n := binary.PutUvarint(lenBuf[:], uint64(len(name)))
+		prefix = append(prefix, lenBuf[:n]...)
+		prefix = append(prefix, name...)
+	}
+
+	prefix = append(prefix, bucketLeafSep)
+	return prefix
+}
+
+func uvarintLen(v uint64) (n int) {
+	for n = 1; v >= 0x80; n++ {
+		v >>= 7
+	}
+
+	return n
+}
+
+func frameBucketKey(prefix, key []byte) (out []byte) {
+	out = make([]byte, len(prefix)+len(key))
+	copy(out, prefix)
+	copy(out[len(prefix):], key)
+	return out
+}
+
+func joinPrefix(buf *[bucketKeyStackSize]byte, prefix, key []byte) (out []byte) {
+	var total = len(prefix) + len(key)
+	switch total <= len(buf) {
+	case true:
+		out = buf[:total]
+	default:
+		out = make([]byte, total)
+	}
+
+	copy(out, prefix)
+	copy(out[len(prefix):], key)
+	return out
+}
+
 func validatePutSizes(keyLen, valueLen int) (err error) {
 	if keyLen > tree.MaxKeySize {
 		return ErrKeyTooLarge

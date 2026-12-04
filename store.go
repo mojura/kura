@@ -251,6 +251,12 @@ func (s *Store) Apply(b *Batch) (err error) {
 	return s.write(b.mutations())
 }
 
+// Bucket returns a collision-safe keyspace view scoped to the provided path
+// segments.
+func (s *Store) Bucket(name ...string) (b *Bucket) {
+	return newBucket(s, nil, name...)
+}
+
 // Scan captures the current snapshot and returns an ordered iterator over
 // [start, end). A nil bound is unbounded. Close the iterator if stopping early.
 func (s *Store) Scan(start, end []byte) (it *Iterator, err error) {
@@ -264,6 +270,10 @@ func (s *Store) ScanPrefix(prefix []byte) (it *Iterator, err error) {
 }
 
 func (s *Store) scan(start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
+	return s.scanPrefixed(start, end, nil, verifyChecksum)
+}
+
+func (s *Store) scanPrefixed(start, end, prefix []byte, verifyChecksum bool) (it *Iterator, err error) {
 	var shard = keyShard(start)
 	if len(start) == 0 {
 		shard = keyShard(end)
@@ -274,7 +284,7 @@ func (s *Store) scan(start, end []byte, verifyChecksum bool) (it *Iterator, err 
 		return nil, err
 	}
 
-	return newIterator(view, shard, start, end, verifyChecksum)
+	return newIterator(view, shard, start, end, prefix, verifyChecksum)
 }
 
 // Stats returns a point-in-time snapshot of store size and lifecycle metrics.
@@ -307,7 +317,7 @@ func (s *Store) BackupToDir(dstDir string) (err error) {
 	}
 
 	var it *Iterator
-	if it, err = newIterator(view, 0, nil, nil, true); err != nil {
+	if it, err = newIterator(view, 0, nil, nil, nil, true); err != nil {
 		return err
 	}
 	defer func() {
@@ -581,7 +591,7 @@ func (s *Store) startCompaction() (it *Iterator, holdEpoch *readEpoch, holdTag u
 			}
 
 			// Compaction always verifies value-log checksums before copying records.
-			if it, startErr = newIterator(view, 0, nil, nil, true); startErr != nil {
+			if it, startErr = newIterator(view, 0, nil, nil, nil, true); startErr != nil {
 				return errors.Join(startErr, view.epoch.release(0, view.epochTag))
 			}
 
