@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 
+	"github.com/mojura/enkodo"
 	"github.com/mojura/kura/internal/tree"
 )
 
@@ -144,6 +145,27 @@ func (it *Iterator) Value() (value []byte) {
 	}
 
 	return it.value
+}
+
+// UnmarshalValue decodes the current entry's value directly from ValueView into
+// dst without copying the raw value slice. It returns ErrNilValue if dst is
+// nil, the iterator's error if one occurred, or ErrNotFound if the iterator is
+// not positioned on a valid entry.
+func (it *Iterator) UnmarshalValue(dst enkodo.Decodee) (err error) {
+	if dst == nil {
+		return ErrNilValue
+	}
+	if it == nil {
+		return ErrNotFound
+	}
+	if it.err != nil {
+		return it.err
+	}
+	if it.keyView == nil && it.valueView == nil {
+		return ErrNotFound
+	}
+
+	return enkodo.Unmarshal(it.valueView, dst)
 }
 
 // Err reports an error encountered while scanning.

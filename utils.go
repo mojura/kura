@@ -9,16 +9,45 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
+	"github.com/mojura/enkodo"
 	"github.com/mojura/kura/internal/tree"
 	"github.com/mojura/kura/internal/valuelog"
 )
 
 const (
-	bucketLeafSep      byte = 0x00
-	bucketSegmentSep   byte = 0x01
-	bucketKeyStackSize      = 256
+	bucketLeafSep         byte = 0x00
+	bucketSegmentSep      byte = 0x01
+	bucketKeyStackSize         = 256
+	maxPooledEnkodoWriter      = 64 * 1024
 )
+
+var enkodoWriterPool = sync.Pool{
+	New: func() any {
+		return enkodo.NewWriter(nil)
+	},
+}
+
+func getEnkodoWriter() (w *enkodo.Writer) {
+	w = enkodoWriterPool.Get().(*enkodo.Writer)
+	w.Reset()
+	return w
+}
+
+func putEnkodoWriter(w *enkodo.Writer) {
+	if w == nil {
+		return
+	}
+
+	var oversized = cap(w.Bytes()) > maxPooledEnkodoWriter
+	w.Reset()
+	if oversized {
+		return
+	}
+
+	enkodoWriterPool.Put(w)
+}
 
 func encodeBucketPrefix(base []byte, names ...string) (prefix []byte) {
 	var baseLen = len(base)
