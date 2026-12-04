@@ -1,10 +1,6 @@
 package tree
 
-import (
-	"fmt"
-
-	"github.com/mojura/kura/internal/disk"
-)
+import "github.com/mojura/kura/internal/disk"
 
 // Reader loads an immutable page by its physical offset.
 type Reader func(uint64) (*disk.Page, error)
@@ -17,7 +13,7 @@ func (r Reader) ReadNode(offset uint64) (n Node, err error) {
 	}
 
 	if n, err = makeNode(p); err != nil {
-		return n, fmt.Errorf("decode tree page at offset %d: %w", offset, err)
+		return n, decodeNodeError(offset, err)
 	}
 
 	return n, nil
@@ -35,12 +31,7 @@ func (r Reader) Get(offset uint64, key []byte) (entry Entry, found bool, err err
 			return n.get(key)
 		}
 
-		var i int
-		if i, err = n.childIndex(key); err != nil {
-			return entry, false, err
-		}
-
-		if offset, err = n.Child(i, offset); err != nil {
+		if offset, err = n.childFor(key, offset); err != nil {
 			return entry, false, err
 		}
 	}

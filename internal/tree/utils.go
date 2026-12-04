@@ -3,11 +3,16 @@ package tree
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"slices"
 
 	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/valuelog"
 )
+
+func decodeNodeError(offset uint64, err error) (out error) {
+	return fmt.Errorf("decode tree page at offset %d: %w", offset, err)
+}
 
 func keyPrefix(key []byte) (hint uint32) {
 	if len(key) >= hintSize {
