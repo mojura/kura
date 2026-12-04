@@ -135,7 +135,7 @@ func Test_Batch_LargeBatchMultiFlush(t *testing.T) {
 		log     = openTestLog(t)
 		direct  = openTestLog(t)
 		batch   = MakeBatch(log)
-		value   = bytes.Repeat([]byte("v"), 256)
+		value   = bytes.Repeat([]byte("v"), 1024)
 		key     = []byte("0000")
 		flushes int
 		last    uint64

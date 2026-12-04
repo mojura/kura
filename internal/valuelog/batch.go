@@ -1,6 +1,6 @@
 package valuelog
 
-const maxBatchBytes = 1 << 20
+const maxBatchBytes = 4 << 20
 
 // MakeBatch starts a batch for the log's single writer.
 func MakeBatch(log *Log) (b Batch) {
