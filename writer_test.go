@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mojura/kura/internal/tree"
 )
@@ -221,40 +222,96 @@ func Test_Store_BarrierOrdersWrites(t *testing.T) {
 	assertStoreValue(t, s, []byte("after"), value)
 }
 
-func Test_Writer_CollectAdaptiveWindow(t *testing.T) {
+func Test_Writer_CollectImmediate(t *testing.T) {
 	var (
 		w        writer
 		batch    [groupLimit]writeRequest
 		requests = make(chan writeRequest, groupLimit)
-		large    = make([]tree.Mutation, groupMinOps)
+		single   = []tree.Mutation{{Key: []byte("head")}}
 		noop     = func() error { return nil }
 	)
 
-	batch[0] = writeRequest{mutations: large}
+	batch[0] = writeRequest{mutations: single}
 	requests <- writeRequest{mutations: []tree.Mutation{{Key: []byte("a")}}}
 	requests <- writeRequest{mutations: []tree.Mutation{{Key: []byte("b")}}}
 
 	n, barrier := w.collect(requests, &batch)
 	if n != 3 || barrier.barrier != nil {
-		t.Fatalf("collect queued with large head: n=%d, barrier=%+v, want n=3", n, barrier)
+		t.Fatalf("collect queued: n=%d, barrier=%+v, want n=3", n, barrier)
 	}
 
-	batch[0] = writeRequest{mutations: []tree.Mutation{{Key: []byte("small")}}}
+	batch[0] = writeRequest{mutations: single}
 	requests <- writeRequest{barrier: noop}
 	n, barrier = w.collect(requests, &batch)
 	if n != 1 || barrier.barrier == nil {
 		t.Fatalf("collect barrier: n=%d, barrier=%+v, want n=1 barrier", n, barrier)
 	}
-	batch[0] = writeRequest{mutations: large}
+
+	batch[0] = writeRequest{mutations: single}
 	n, barrier = w.collect(requests, &batch)
 	if n != 1 || barrier.barrier != nil {
-		t.Fatalf("collect empty with large head: n=%d, barrier=%+v, want n=1", n, barrier)
+		t.Fatalf("collect empty: n=%d, barrier=%+v, want n=1", n, barrier)
 	}
 	if allocs := testing.AllocsPerRun(100, func() {
 		w.collect(requests, &batch)
 	}); allocs != 0 {
-		t.Fatalf("collect large head allocated %.0f times, want 0", allocs)
+		t.Fatalf("collect empty allocated %.0f times, want 0", allocs)
 	}
+
+	for range groupLimit {
+		requests <- writeRequest{mutations: single}
+	}
+
+	batch[0] = writeRequest{mutations: single}
+	n, barrier = w.collect(requests, &batch)
+	if n != groupLimit || barrier.barrier != nil || len(requests) != 1 {
+		t.Fatalf("collect capped: n=%d, barrier=%+v, remaining=%d, want n=%d remaining=1", n, barrier, len(requests), groupLimit)
+	}
+
+	<-requests
+	close(requests)
+	batch[0] = writeRequest{mutations: single}
+	n, barrier = w.collect(requests, &batch)
+	if n != 1 || barrier.barrier != nil {
+		t.Fatalf("collect closed: n=%d, barrier=%+v, want n=1", n, barrier)
+	}
+}
+
+func Test_Store_SequentialPutNoIdleSleep(t *testing.T) {
+	const count = 500
+	var (
+		dir = t.TempDir()
+		s   *Store
+		err error
+	)
+
+	if s, err = NewStoreWithOptions(dir, Options{SyncMode: SyncNone}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := s.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	var (
+		value = []byte("v")
+		start = time.Now()
+	)
+
+	for i := range count {
+		if err = s.Put([]byte(fmt.Sprintf("%03d", i)), value); err != nil {
+			t.Fatalf("put %d: %v", i, err)
+		}
+	}
+
+	elapsed := time.Since(start)
+	if elapsed >= 250*time.Millisecond {
+		t.Fatalf("%d sequential SyncNone puts took %v, expected < 250ms without idle group-commit sleep", count, elapsed)
+	}
+
+	assertStoreValue(t, s, []byte("000"), value)
+	assertStoreValue(t, s, []byte(fmt.Sprintf("%03d", count-1)), value)
 }
 
 func Test_Store_CloseReleasesBatchBuffer(t *testing.T) {
