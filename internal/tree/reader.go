@@ -21,7 +21,11 @@ func (r Reader) ReadNode(offset uint64) (n Node, err error) {
 
 // Get finds a key in an immutable root without resolving external values.
 func (r Reader) Get(offset uint64, key []byte) (entry Entry, found bool, err error) {
-	for offset != 0 {
+	for depth := 0; offset != 0; depth++ {
+		if depth >= maxTreeDepth {
+			return entry, false, errInvalidNode
+		}
+
 		var n Node
 		if n, err = r.ReadNode(offset); err != nil {
 			return entry, false, err

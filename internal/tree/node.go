@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/mojura/kura/internal/disk"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 const (
@@ -14,6 +15,7 @@ const (
 	hintSize       = 4
 	nodeCapacity   = disk.PageSize - nodeHeaderSize
 	maxNodeSlots   = nodeCapacity / slotSize
+	maxTreeDepth   = 128
 )
 
 var (
@@ -178,15 +180,16 @@ func (n Node) childFor(key []byte, parent uint64) (offset uint64, err error) {
 		}
 	}
 
-	// Appending children before their parents prevents cycles in traversal.
-	if offset, err = decodeChild(body); err != nil || offset >= parent {
+	// Recycled parents may sit below their children, so reject self-cycles and rely
+	// on maxTreeDepth during traversal to stop deeper loops.
+	if offset, err = decodeChild(body); err != nil || offset == parent {
 		return 0, errInvalidNode
 	}
 
 	return offset, nil
 }
 
-// Child returns the child at slot i and rejects forward or cyclic references.
+// Child returns the child at slot i and rejects invalid or self-referential offsets.
 func (n Node) Child(i int, parent uint64) (offset uint64, err error) {
 	if n.kind != nodeBranch {
 		return 0, errInvalidNode
@@ -197,8 +200,9 @@ func (n Node) Child(i int, parent uint64) (offset uint64, err error) {
 		return 0, err
 	}
 
-	// Appending children before their parents prevents cycles in traversal.
-	if offset, err = decodeChild(body); err != nil || offset >= parent {
+	// Recycled parents may sit below their children, so reject self-cycles and rely
+	// on maxTreeDepth during traversal to stop deeper loops.
+	if offset, err = decodeChild(body); err != nil || offset == parent {
 		return 0, errInvalidNode
 	}
 
@@ -258,12 +262,21 @@ func (n Node) decodeCells(dst []cell, parent uint64) (err error) {
 		return errInvalidNode
 	}
 
+	switch n.kind {
+	case nodeBranch:
+		return n.decodeBranchCells(dst, parent)
+	default:
+		return n.decodeLeafCells(dst)
+	}
+}
+
+func (n Node) decodeLeafCells(dst []cell) (err error) {
 	var (
 		data = n.data[:]
 		end  = disk.PageSize
 		free = n.free
-		last = n.count - 1
-		dir  = data[nodeHeaderSize : nodeHeaderSize+n.count*slotSize]
+		last = len(dst) - 1
+		dir  = data[nodeHeaderSize : nodeHeaderSize+len(dst)*slotSize]
 	)
 
 	for i := range dst {
@@ -291,16 +304,82 @@ func (n Node) decodeCells(dst []cell, parent uint64) (err error) {
 			return errInvalidNode
 		}
 
-		var c = cell{key: raw[:keyLength:keyLength]}
-		if err = c.decode(n.kind, raw[keyLength:]); err != nil {
-			return err
+		var body = raw[keyLength:]
+		if len(body) < valueFlagSize {
+			return errInvalidNode
 		}
 
-		if c.child >= parent {
+		var (
+			flag = body[0]
+			rest = body[valueFlagSize:]
+			c    = cell{key: raw[:keyLength:keyLength]}
+		)
+
+		switch {
+		case flag <= valuelog.InlineLimit && int(flag) == len(rest):
+			c.value = rest
+		case flag == externalFlag && len(rest) == valueRefSize:
+			c.ref.Offset = binary.LittleEndian.Uint64(rest[:8])
+			c.ref.Length = binary.LittleEndian.Uint32(rest[8:])
+			if c.ref.Length <= valuelog.InlineLimit {
+				return errInvalidNode
+			}
+		default:
 			return errInvalidNode
 		}
 
 		dst[i] = c
+		end = start
+	}
+
+	return nil
+}
+
+func (n Node) decodeBranchCells(dst []cell, parent uint64) (err error) {
+	var (
+		data = n.data[:]
+		end  = disk.PageSize
+		free = n.free
+		last = len(dst) - 1
+		dir  = data[nodeHeaderSize : nodeHeaderSize+len(dst)*slotSize]
+	)
+
+	for i := range dst {
+		if len(dir) < slotSize {
+			return errInvalidNode
+		}
+
+		var start = int(binary.LittleEndian.Uint16(dir[hintSize:slotSize]))
+		dir = dir[slotSize:]
+		if uint(start) > disk.PageSize-keyLengthSize || uint(end) > disk.PageSize || start < free || (i == last && start != free) {
+			return errInvalidNode
+		}
+
+		var keyStart = start + keyLengthSize
+		if keyStart > end {
+			return errInvalidNode
+		}
+
+		var (
+			keyLength = int(binary.LittleEndian.Uint16(data[start:keyStart]))
+			raw       = data[keyStart:end:end]
+		)
+
+		if keyLength > MaxKeySize || keyLength > len(raw) {
+			return errInvalidNode
+		}
+
+		var body = raw[keyLength:]
+		if len(body) != childSize {
+			return errInvalidNode
+		}
+
+		var child = binary.LittleEndian.Uint64(body)
+		if !disk.ValidOffset(child) || child == parent {
+			return errInvalidNode
+		}
+
+		dst[i] = cell{key: raw[:keyLength:keyLength], child: child}
 		end = start
 	}
 

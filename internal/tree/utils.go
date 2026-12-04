@@ -69,29 +69,100 @@ func packSortedNode(p *disk.Page, kind nodeType, cells []cell, usedSize int) (er
 	if (kind != nodeLeaf && kind != nodeBranch) || (kind == nodeBranch && len(cells) == 0) {
 		return errInvalidNode
 	}
-
 	if usedSize < nodeHeaderSize || usedSize > disk.PageSize {
 		return errNodeTooLarge
 	}
 
-	var (
-		buf    = p[:disk.PageSize]
-		dirEnd = nodeHeaderSize + len(cells)*slotSize
-		free   = disk.PageSize
-	)
-
+	var dirEnd = nodeHeaderSize + len(cells)*slotSize
 	if dirEnd > disk.PageSize {
 		return errNodeTooLarge
 	}
 
-	var dir = buf[nodeHeaderSize:dirEnd]
+	switch kind {
+	case nodeBranch:
+		return packSortedBranch(p, cells, dirEnd)
+	default:
+		return packSortedLeaf(p, cells, dirEnd)
+	}
+}
+
+func packSortedLeaf(p *disk.Page, cells []cell, dirEnd int) (err error) {
+	var (
+		buf  = p[:disk.PageSize]
+		free = disk.PageSize
+		dir  = buf[nodeHeaderSize:dirEnd]
+	)
+
 	for _, c := range cells {
-		if len(c.key) > MaxKeySize {
+		var keyLen = len(c.key)
+		if uint(keyLen) > MaxKeySize || len(dir) < slotSize {
+			return errInvalidNode
+		}
+
+		var payload = keyLengthSize + keyLen + valueFlagSize
+		switch c.ref.Length != 0 {
+		case true:
+			payload += valueRefSize
+		default:
+			payload += len(c.value)
+		}
+
+		var prev = free
+		free -= payload
+		if free < dirEnd || free > prev || prev > disk.PageSize {
+			return errNodeTooLarge
+		}
+
+		binary.BigEndian.PutUint32(dir[:hintSize], keyPrefix(c.key))
+		binary.LittleEndian.PutUint16(dir[hintSize:slotSize], uint16(free))
+		dir = dir[slotSize:]
+
+		var (
+			dst    = buf[free:prev]
+			keyEnd = keyLengthSize + keyLen
+		)
+
+		binary.LittleEndian.PutUint16(dst[:keyLengthSize], uint16(keyLen))
+		copy(dst[keyLengthSize:keyEnd], c.key)
+		var body = dst[keyEnd:]
+		switch c.ref.Length != 0 {
+		case true:
+			body[0] = externalFlag
+			binary.LittleEndian.PutUint64(body[1:9], c.ref.Offset)
+			binary.LittleEndian.PutUint32(body[9:13], c.ref.Length)
+		default:
+			body[0] = byte(len(c.value))
+			copy(body[valueFlagSize:], c.value)
+		}
+	}
+
+	if free < dirEnd || free > disk.PageSize {
+		return errNodeTooLarge
+	}
+
+	clear(buf[dirEnd:free])
+	buf[0] = byte(nodeLeaf)
+	binary.LittleEndian.PutUint16(buf[1:3], uint16(len(cells)))
+	binary.LittleEndian.PutUint16(buf[3:5], uint16(free))
+	buf[5], buf[6], buf[7] = 0, 0, 0
+	return nil
+}
+
+func packSortedBranch(p *disk.Page, cells []cell, dirEnd int) (err error) {
+	var (
+		buf  = p[:disk.PageSize]
+		free = disk.PageSize
+		dir  = buf[nodeHeaderSize:dirEnd]
+	)
+
+	for _, c := range cells {
+		var keyLen = len(c.key)
+		if uint(keyLen) > MaxKeySize || len(dir) < slotSize {
 			return errInvalidNode
 		}
 
 		var (
-			payload = c.payloadSize(kind)
+			payload = keyLengthSize + keyLen + childSize
 			prev    = free
 		)
 
@@ -100,14 +171,18 @@ func packSortedNode(p *disk.Page, kind nodeType, cells []cell, usedSize int) (er
 			return errNodeTooLarge
 		}
 
-		if len(dir) < slotSize {
-			return errNodeTooLarge
-		}
-
 		binary.BigEndian.PutUint32(dir[:hintSize], keyPrefix(c.key))
 		binary.LittleEndian.PutUint16(dir[hintSize:slotSize], uint16(free))
 		dir = dir[slotSize:]
-		c.encode(kind, buf[free:prev])
+
+		var (
+			dst    = buf[free:prev]
+			keyEnd = keyLengthSize + keyLen
+		)
+
+		binary.LittleEndian.PutUint16(dst[:keyLengthSize], uint16(keyLen))
+		copy(dst[keyLengthSize:keyEnd], c.key)
+		binary.LittleEndian.PutUint64(dst[keyEnd:keyEnd+childSize], c.child)
 	}
 
 	if free < dirEnd || free > disk.PageSize {
@@ -115,7 +190,7 @@ func packSortedNode(p *disk.Page, kind nodeType, cells []cell, usedSize int) (er
 	}
 
 	clear(buf[dirEnd:free])
-	buf[0] = byte(kind)
+	buf[0] = byte(nodeBranch)
 	binary.LittleEndian.PutUint16(buf[1:3], uint16(len(cells)))
 	binary.LittleEndian.PutUint16(buf[3:5], uint16(free))
 	buf[5], buf[6], buf[7] = 0, 0, 0
@@ -220,4 +295,32 @@ func decodeChild(body []byte) (offset uint64, err error) {
 	}
 
 	return offset, nil
+}
+
+func validatePlannedNode(n editedNode) (err error) {
+	if (n.kind != nodeLeaf && n.kind != nodeBranch) || (n.kind == nodeBranch && len(n.cells) == 0) {
+		return errInvalidNode
+	}
+	if n.size < nodeHeaderSize || n.size > disk.PageSize || nodeHeaderSize+len(n.cells)*slotSize > disk.PageSize {
+		return errNodeTooLarge
+	}
+
+	var expected = nodeHeaderSize
+	for i := range n.cells {
+		var c = &n.cells[i]
+		if uint(len(c.key)) > MaxKeySize {
+			return errInvalidNode
+		}
+		if n.kind == nodeLeaf && c.ref.Length == 0 && len(c.value) > valuelog.InlineLimit {
+			return errInvalidNode
+		}
+
+		expected += c.size(n.kind)
+	}
+
+	if expected != n.size {
+		return errInvalidNode
+	}
+
+	return nil
 }

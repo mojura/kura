@@ -220,11 +220,17 @@ func Test_Node_Child(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, offset := range []uint64{0, disk.PageSize, child + 1, parent, parent + disk.PageSize} {
+	for _, offset := range []uint64{0, disk.PageSize, child + 1, parent} {
 		binary.LittleEndian.PutUint64(body, offset)
 		if got, childErr := n.Child(0, parent); got != 0 || !errors.Is(childErr, errInvalidNode) {
 			t.Errorf("Child for invalid offset %d returned %d, %v", offset, got, childErr)
 		}
+	}
+
+	const higher = parent + disk.PageSize
+	binary.LittleEndian.PutUint64(body, higher)
+	if got, childErr := n.Child(0, parent); got != higher || childErr != nil {
+		t.Fatalf("Child for recycled higher offset %d returned %d, %v", higher, got, childErr)
 	}
 
 	n = packTestNode(t, &p, nodeLeaf, []cell{{}})
@@ -316,5 +322,35 @@ func Test_Node_entryWithEnd(t *testing.T) {
 	}
 	if _, _, err = n.entryWithEnd(2, start); !errors.Is(err, errInvalidNode) {
 		t.Errorf("entryWithEnd out-of-range slot = %v, want %v", err, errInvalidNode)
+	}
+}
+
+func Test_Reader_GetRejectsMultiNodeCycle(t *testing.T) {
+	const (
+		pageA = disk.DataStart
+		pageB = disk.DataStart + disk.PageSize
+	)
+
+	var (
+		pA disk.Page
+		pB disk.Page
+	)
+
+	packTestNode(t, &pA, nodeBranch, []cell{{child: pageB}})
+	packTestNode(t, &pB, nodeBranch, []cell{{child: pageA}})
+
+	var read Reader = func(offset uint64) (*disk.Page, error) {
+		switch offset {
+		case pageA:
+			return &pA, nil
+		case pageB:
+			return &pB, nil
+		default:
+			return nil, errInvalidNode
+		}
+	}
+
+	if _, _, err := read.Get(pageA, []byte("k")); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("Reader.Get on multi-node cycle = %v, want %v", err, errInvalidNode)
 	}
 }

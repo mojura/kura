@@ -47,6 +47,10 @@ func (c *Cursor) Next() (entry Entry, found bool, err error) {
 
 func (c *Cursor) descend(offset uint64, start []byte) (err error) {
 	for offset != 0 {
+		if len(c.stack) >= maxTreeDepth {
+			return errInvalidNode
+		}
+
 		var n Node
 		if n, err = c.read.ReadNode(offset); err != nil {
 			return err
