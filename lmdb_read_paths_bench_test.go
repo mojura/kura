@@ -20,6 +20,11 @@ func BenchmarkLMDBReadPaths(b *testing.B) {
 	benchmarkReadPaths(b, openLMDBBenchmark)
 }
 
+// BenchmarkLMDBDurableWrites measures durable single-key and 1,000-key commits on LMDB.
+func BenchmarkLMDBDurableWrites(b *testing.B) {
+	benchmarkDurableWrites(b, openLMDBBenchmark)
+}
+
 // BenchmarkLMDBRawReadPaths measures zero-copy, zero-alloc scoped LMDB reads via RawRead.
 func BenchmarkLMDBRawReadPaths(b *testing.B) {
 	for _, size := range []struct {
