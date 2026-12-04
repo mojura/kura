@@ -186,13 +186,19 @@ func Test_Store_CloseDrainsAcceptedWrites(t *testing.T) {
 	}
 }
 
-func Test_Store_CompactOrdersWrites(t *testing.T) {
+func Test_Store_BarrierOrdersWrites(t *testing.T) {
 	s := openTestStore(t, t.TempDir())
-	var old = s.live.Load().generation
-	var value = bytes.Repeat([]byte{1}, 512)
+	var (
+		value  = bytes.Repeat([]byte{1}, 512)
+		seenTx uint64
+	)
+
 	var requests = []writeRequest{
 		{mutations: []tree.Mutation{{Key: []byte("before"), Value: value}}},
-		{compact: true},
+		{barrier: func() error {
+			seenTx = s.live.Load().generation.index.Metadata().TxID
+			return nil
+		}},
 		{mutations: []tree.Mutation{{Key: []byte("after"), Value: value}}},
 	}
 
@@ -208,8 +214,8 @@ func Test_Store_CompactOrdersWrites(t *testing.T) {
 	}
 
 	var current = s.live.Load().generation
-	if old == current || old.index.Metadata().TxID != 1 || current.index.Metadata().TxID != 3 {
-		t.Fatalf("old transaction ID %d, new transaction ID %d", old.index.Metadata().TxID, current.index.Metadata().TxID)
+	if seenTx != 1 || current.index.Metadata().TxID != 2 {
+		t.Fatalf("barrier saw tx %d, final tx %d, want 1 and 2", seenTx, current.index.Metadata().TxID)
 	}
 	assertStoreValue(t, s, []byte("before"), value)
 	assertStoreValue(t, s, []byte("after"), value)
@@ -221,6 +227,7 @@ func Test_Writer_CollectAdaptiveWindow(t *testing.T) {
 		batch    [groupLimit]writeRequest
 		requests = make(chan writeRequest, groupLimit)
 		large    = make([]tree.Mutation, groupMinOps)
+		noop     = func() error { return nil }
 	)
 
 	batch[0] = writeRequest{mutations: large}
@@ -228,19 +235,19 @@ func Test_Writer_CollectAdaptiveWindow(t *testing.T) {
 	requests <- writeRequest{mutations: []tree.Mutation{{Key: []byte("b")}}}
 
 	n, barrier := w.collect(requests, &batch)
-	if n != 3 || barrier.compact {
+	if n != 3 || barrier.barrier != nil {
 		t.Fatalf("collect queued with large head: n=%d, barrier=%+v, want n=3", n, barrier)
 	}
 
 	batch[0] = writeRequest{mutations: []tree.Mutation{{Key: []byte("small")}}}
-	requests <- writeRequest{compact: true}
+	requests <- writeRequest{barrier: noop}
 	n, barrier = w.collect(requests, &batch)
-	if n != 1 || !barrier.compact {
-		t.Fatalf("collect compact barrier: n=%d, barrier=%+v, want n=1 compact", n, barrier)
+	if n != 1 || barrier.barrier == nil {
+		t.Fatalf("collect barrier: n=%d, barrier=%+v, want n=1 barrier", n, barrier)
 	}
 	batch[0] = writeRequest{mutations: large}
 	n, barrier = w.collect(requests, &batch)
-	if n != 1 || barrier.compact {
+	if n != 1 || barrier.barrier != nil {
 		t.Fatalf("collect empty with large head: n=%d, barrier=%+v, want n=1", n, barrier)
 	}
 	if allocs := testing.AllocsPerRun(100, func() {

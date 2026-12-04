@@ -351,10 +351,32 @@ func (g *generation) stageIndexCommit(root uint64, offsets []uint64, pages []byt
 	return g.index.StageCommitPages(root, offsets, pages)
 }
 
-func (g *generation) rebuild(it *Iterator) (root uint64, err error) {
-	var builder = tree.MakeBuilder(g.index.WritePages)
+func (g *generation) rebuild(it *Iterator, closing *atomic.Bool) (root uint64, err error) {
+	var (
+		builder = tree.MakeBuilder(g.index.WritePages)
+		batch   = valuelog.MakeBatch(g.values)
+		slab    []byte
+		count   int
+	)
+
+	cloneBytes := func(src []byte) []byte {
+		if len(src) == 0 {
+			return []byte{}
+		}
+		if len(src) > cap(slab)-len(slab) {
+			slab = make([]byte, 0, max(64<<10, len(src)))
+		}
+		var start = len(slab)
+		slab = append(slab, src...)
+		return slab[start : start+len(src) : start+len(src)]
+	}
+
 	for it.Next() {
-		if err = g.addRecord(&builder, it.Key(), it.Value()); err != nil {
+		count++
+		if closing != nil && count&255 == 0 && closing.Load() {
+			return 0, ErrClosed
+		}
+		if err = g.addRecord(&builder, &batch, it, cloneBytes); err != nil {
 			return 0, err
 		}
 	}
@@ -362,8 +384,15 @@ func (g *generation) rebuild(it *Iterator) (root uint64, err error) {
 	if err = it.Err(); err != nil {
 		return 0, err
 	}
+	if closing != nil && closing.Load() {
+		return 0, ErrClosed
+	}
+
 	var end uint64
 	if root, end, err = builder.Finish(); err != nil {
+		return 0, err
+	}
+	if err = batch.Flush(); err != nil {
 		return 0, err
 	}
 	if err = g.values.Sync(); err != nil {
@@ -376,39 +405,57 @@ func (g *generation) rebuild(it *Iterator) (root uint64, err error) {
 	return root, nil
 }
 
-func (g *generation) addRecord(builder *tree.Builder, key, value []byte) (err error) {
+func (g *generation) addRecord(builder *tree.Builder, batch *valuelog.Batch, it *Iterator, cloneBytes func([]byte) []byte) (err error) {
+	var (
+		key   = cloneBytes(it.KeyView())
+		value = it.ValueView()
+	)
+
 	if len(value) <= valuelog.InlineLimit {
-		return builder.Add(key, value, valuelog.Ref{})
+		return builder.Add(key, cloneBytes(value), valuelog.Ref{})
 	}
 
 	var ref valuelog.Ref
-	if ref, err = g.values.Append(key, value); err != nil {
+	if ref, err = batch.Append(key, value); err != nil {
 		return err
 	}
 
 	return builder.Add(key, nil, ref)
 }
 
-// publish switches CURRENT to this generation. If the final directory sync
-// fails after rename, either generation may be selected on recovery.
-func (g *generation) publish() (renamed bool, err error) {
+func (g *generation) preparePublish() (path string, err error) {
 	if err = syncDirectory(g.dir); err != nil {
-		return false, err
+		return "", err
 	}
 
 	var parent = filepath.Dir(g.dir)
 	if err = syncDirectory(parent); err != nil {
-		return false, err
+		return "", err
 	}
 
-	var path string
-	if path, err = createManifest(parent, filepath.Base(g.dir)); err != nil {
-		return false, err
-	}
+	return createManifest(parent, filepath.Base(g.dir))
+}
 
+func (g *generation) publishManifest(path string) (renamed bool, err error) {
+	var parent = filepath.Dir(g.dir)
 	if err = os.Rename(path, filepath.Join(parent, currentFile)); err != nil {
-		return false, errors.Join(fmt.Errorf("publish generation manifest: %w", err), removeManifest(path))
+		return false, fmt.Errorf("publish generation manifest: %w", err)
 	}
 
 	return true, syncDirectory(parent)
+}
+
+// publish switches CURRENT to this generation. If the final directory sync
+// fails after rename, either generation may be selected on recovery.
+func (g *generation) publish() (renamed bool, err error) {
+	var path string
+	if path, err = g.preparePublish(); err != nil {
+		return false, err
+	}
+
+	if renamed, err = g.publishManifest(path); !renamed {
+		return false, errors.Join(err, removeManifest(path))
+	}
+
+	return true, err
 }
