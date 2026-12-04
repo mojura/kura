@@ -31,7 +31,7 @@ func Test_Store_Compact(t *testing.T) {
 	for i := 0; i < count; i++ {
 		var key = []byte(fmt.Sprintf("%03d", i))
 		if i%2 == 0 {
-			key = append(key, bytes.Repeat([]byte{'k'}, tree.MaxKeySize-len(key))...)
+			key = append(key, bytes.Repeat([]byte{'k'}, tree.MaxKeySize-len(rootBucketPrefix)-len(key))...)
 		}
 		var old = bytes.Repeat([]byte{byte(i)}, 512)
 		initial = append(initial, tree.Mutation{Key: key, Value: old})
@@ -43,7 +43,7 @@ func Test_Store_Compact(t *testing.T) {
 		var value = []byte{byte(i), byte(i + 1)}
 		if i%2 == 0 {
 			value = bytes.Repeat(value, 256)
-			logLength += uint64(valuelog.HeaderSize + len(key) + len(value))
+			logLength += uint64(valuelog.HeaderSize + len(rootBucketPrefix) + len(key) + len(value))
 		}
 		updates = append(updates, tree.Mutation{Key: key, Value: value})
 		want[string(key)] = value
@@ -183,7 +183,7 @@ func Test_Store_CompactFailureKeepsCurrent(t *testing.T) {
 			t.Error(closeErr)
 		}
 	}()
-	var dataOffset = int64(valuelog.HeaderSize + len(key))
+	var dataOffset = int64(valuelog.HeaderSize + len(rootBucketPrefix) + len(key))
 	if _, err = log.WriteAt([]byte{0}, dataOffset); err != nil {
 		t.Fatal(err)
 	}
@@ -1420,12 +1420,12 @@ func Test_Store_CompactDeltaCoalescingInvariants(t *testing.T) {
 		var wantLogSize uint64
 		for _, m := range seed {
 			if len(m.Value) > valuelog.InlineLimit {
-				wantLogSize += uint64(valuelog.HeaderSize + len(m.Key) + len(m.Value))
+				wantLogSize += uint64(valuelog.HeaderSize + len(rootBucketPrefix) + len(m.Key) + len(m.Value))
 			}
 		}
 
-		wantLogSize += uint64(valuelog.HeaderSize + len("dc-0001") + len(want["dc-0001"]))
-		wantLogSize += uint64(valuelog.HeaderSize + len("dc-0002") + len(finalExt))
+		wantLogSize += uint64(valuelog.HeaderSize + len(rootBucketPrefix) + len("dc-0001") + len(want["dc-0001"]))
+		wantLogSize += uint64(valuelog.HeaderSize + len(rootBucketPrefix) + len("dc-0002") + len(finalExt))
 
 		if got := s.live.Load().generation.values.Size(); got != wantLogSize {
 			t.Fatalf("dst value log size = %d, want %d (coalesced final values only)", got, wantLogSize)

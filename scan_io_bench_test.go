@@ -107,7 +107,7 @@ func measureScanIO(b *testing.B, d benchmarkDataset, view *snapshot, width int) 
 		cursor, err := tree.MakeCursor(func(offset uint64) (*disk.Page, error) {
 			leaf = offset
 			return view.generation.read(offset)
-		}, view.root, d.mutations[start].Key)
+		}, view.root, frameBucketKey(rootBucketPrefix, d.mutations[start].Key))
 		if err != nil {
 			b.Fatal(err)
 		}

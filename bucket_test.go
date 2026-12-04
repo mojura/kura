@@ -598,6 +598,250 @@ func Test_Bucket_Concurrent(t *testing.T) {
 	wg.Wait()
 }
 
+func Test_Store_RootBucketIsolation(t *testing.T) {
+	t.Run("buckets only leaves root scans empty", func(t *testing.T) {
+		var (
+			s      = openTestStore(t, t.TempDir())
+			users  = s.Bucket("users")
+			orders = s.Bucket("orders")
+			nested = s.Bucket("tenant", "acme", "roles")
+		)
+
+		for _, item := range []struct {
+			b   *Bucket
+			key string
+			val string
+		}{
+			{b: users, key: "alice", val: "u1"},
+			{b: users, key: "bob", val: "u2"},
+			{b: orders, key: "ord-1", val: "o1"},
+			{b: nested, key: "admin", val: "r1"},
+		} {
+			if err := item.b.Put([]byte(item.key), []byte(item.val)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var it, err = s.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := collectIteratorKeys(t, it); len(got) != 0 {
+			t.Fatalf("root Scan(nil, nil) = %q, want empty", got)
+		}
+
+		if it, err = s.ScanPrefix(nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := collectIteratorKeys(t, it); len(got) != 0 {
+			t.Fatalf("root ScanPrefix(nil) = %q, want empty", got)
+		}
+	})
+
+	t.Run("root keys isolated from buckets", func(t *testing.T) {
+		var (
+			s      = openTestStore(t, t.TempDir())
+			users  = s.Bucket("users")
+			orders = s.Bucket("orders")
+			nested = s.Bucket("tenant", "acme", "roles")
+		)
+
+		for _, item := range []struct {
+			b   *Bucket
+			key string
+			val string
+		}{
+			{b: users, key: "alice", val: "bucket-alice"},
+			{b: orders, key: "ord-1", val: "bucket-order"},
+			{b: nested, key: "admin", val: "bucket-admin"},
+		} {
+			if err := item.b.Put([]byte(item.key), []byte(item.val)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var rootKeys = []string{"", "alpha", "beta", "\xff\xff"}
+		for _, k := range rootKeys {
+			if err := s.Put([]byte(k), []byte("root:"+k)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var it, err = s.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := collectIteratorKeys(t, it); !slices.Equal(got, rootKeys) {
+			t.Fatalf("root Scan(nil, nil) = %q, want %q", got, rootKeys)
+		}
+
+		for _, bucketKey := range []string{"alice", "ord-1", "admin"} {
+			if _, err = s.Get([]byte(bucketKey)); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("root Get(%q) = %v, want ErrNotFound", bucketKey, err)
+			}
+			if err = s.View([]byte(bucketKey), func([]byte) error { return nil }); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("root View(%q) = %v, want ErrNotFound", bucketKey, err)
+			}
+		}
+
+		// Raw framed bucket keys must not be accessible through root Store.Get.
+		var rawFramed = frameBucketKey(users.prefix, []byte("alice"))
+		if _, err = s.Get(rawFramed); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("root Get(rawFramed) = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("empty Bucket matches root Store keyspace", func(t *testing.T) {
+		var (
+			s    = openTestStore(t, t.TempDir())
+			root = s.Bucket()
+		)
+
+		if err := s.Put([]byte("from-store"), []byte("v1")); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.Put([]byte("from-bucket"), []byte("v2")); err != nil {
+			t.Fatal(err)
+		}
+
+		assertBucketValue(t, root, []byte("from-store"), []byte("v1"))
+		assertStoreValue(t, s, []byte("from-bucket"), []byte("v2"))
+
+		var (
+			storeIt  *Iterator
+			bucketIt *Iterator
+			err      error
+		)
+
+		if storeIt, err = s.Scan(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if bucketIt, err = root.Scan(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+
+		var (
+			storeKeys  = collectIteratorKeys(t, storeIt)
+			bucketKeys = collectIteratorKeys(t, bucketIt)
+			want       = []string{"from-bucket", "from-store"}
+		)
+
+		if !slices.Equal(storeKeys, want) || !slices.Equal(bucketKeys, want) {
+			t.Fatalf("keys mismatch: store=%q bucket=%q want=%q", storeKeys, bucketKeys, want)
+		}
+
+		if err = root.Delete([]byte("from-store")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Get([]byte("from-store")); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Get after root Bucket Delete = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("mixed Batch writes commit atomically with isolation", func(t *testing.T) {
+		var (
+			s      = openTestStore(t, t.TempDir())
+			users  = s.Bucket("users")
+			nested = s.Bucket("tenant", "acme")
+			batch  = NewBatch()
+		)
+
+		batch.Put([]byte("shared"), []byte("root-val"))
+		batch.Put([]byte("root-only"), []byte("r1"))
+		batch.Bucket().Put([]byte("root-via-empty-bucket"), []byte("r2"))
+		batch.Bucket("users").Put([]byte("shared"), []byte("users-val"))
+		batch.Bucket("tenant", "acme").Put([]byte("shared"), []byte("nested-val"))
+
+		if err := s.Apply(batch); err != nil {
+			t.Fatal(err)
+		}
+
+		assertStoreValue(t, s, []byte("shared"), []byte("root-val"))
+		assertStoreValue(t, s, []byte("root-only"), []byte("r1"))
+		assertStoreValue(t, s, []byte("root-via-empty-bucket"), []byte("r2"))
+		assertBucketValue(t, users, []byte("shared"), []byte("users-val"))
+		assertBucketValue(t, nested, []byte("shared"), []byte("nested-val"))
+
+		var it, err = s.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wantRoot = []string{"root-only", "root-via-empty-bucket", "shared"}
+		if got := collectIteratorKeys(t, it); !slices.Equal(got, wantRoot) {
+			t.Fatalf("root Scan = %q, want %q", got, wantRoot)
+		}
+
+		// Delete via mixed batch.
+		batch.Reset()
+		batch.Delete([]byte("shared"))
+		batch.Bucket("users").Delete([]byte("shared"))
+		if err = s.Apply(batch); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err = s.Get([]byte("shared")); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("root Get after Delete = %v, want ErrNotFound", err)
+		}
+		if _, err = users.Get([]byte("shared")); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("users Get after Delete = %v, want ErrNotFound", err)
+		}
+		assertBucketValue(t, nested, []byte("shared"), []byte("nested-val"))
+	})
+
+	t.Run("large root keys above stack buffer size", func(t *testing.T) {
+		var (
+			s      = openTestStore(t, t.TempDir())
+			bigKey = bytes.Repeat([]byte("k"), bucketKeyStackSize+128)
+			bigVal = bytes.Repeat([]byte("v"), valuelog.InlineLimit+64)
+		)
+
+		if err := s.Put(bigKey, bigVal); err != nil {
+			t.Fatal(err)
+		}
+		assertStoreValue(t, s, bigKey, bigVal)
+
+		if err := s.View(bigKey, func(val []byte) error {
+			if !bytes.Equal(val, bigVal) {
+				return fmt.Errorf("View mismatch: got %d bytes, want %d", len(val), len(bigVal))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.Read(bigKey, func(r io.ReadSeeker) error {
+			var got, readErr = io.ReadAll(r)
+			if readErr != nil {
+				return readErr
+			}
+			if !bytes.Equal(got, bigVal) {
+				return fmt.Errorf("Read mismatch: got %d bytes, want %d", len(got), len(bigVal))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var it, err = s.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !it.Seek(bigKey) || !bytes.Equal(it.KeyView(), bigKey) || !bytes.Equal(it.ValueView(), bigVal) {
+			t.Fatalf("Seek large root key failed: err=%v", it.Err())
+		}
+		if err = errors.Join(it.Err(), it.Close()); err != nil {
+			t.Fatal(err)
+		}
+
+		if err = s.Delete(bigKey); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.Get(bigKey); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Get after Delete = %v, want ErrNotFound", err)
+		}
+	})
+}
+
 func Test_Bucket_ZeroAlloc(t *testing.T) {
 	var s, err = NewStoreWithOptions(t.TempDir(), Options{VerifyValueChecksum: true})
 	if err != nil {
@@ -623,8 +867,10 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		keys[i] = []byte(fmt.Sprintf("k/%04d", i))
 		switch i % 2 {
 		case 0:
+			batch.Put(keys[i], valInline)
 			bb.Put(keys[i], valInline)
 		default:
+			batch.Put(keys[i], valExt)
 			bb.Put(keys[i], valExt)
 		}
 	}
@@ -633,19 +879,89 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Warm page cache.
-	var warm *Iterator
-	if warm, err = b.Scan(nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	for warm.Next() {
-		_ = warm.KeyView()
-		_ = warm.ValueView()
+	// Warm page cache for both root and bucket scans.
+	for _, scan := range []func() (*Iterator, error){
+		func() (*Iterator, error) { return s.Scan(nil, nil) },
+		func() (*Iterator, error) { return b.Scan(nil, nil) },
+	} {
+		var warm *Iterator
+		if warm, err = scan(); err != nil {
+			t.Fatal(err)
+		}
+		for warm.Next() {
+			_ = warm.KeyView()
+			_ = warm.ValueView()
+		}
+
+		if err = errors.Join(warm.Err(), warm.Close()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	if err = errors.Join(warm.Err(), warm.Close()); err != nil {
-		t.Fatal(err)
-	}
+	t.Run("Store.View", func(t *testing.T) {
+		var total int
+		var fn = func(val []byte) error {
+			total += len(val)
+			return nil
+		}
+
+		if err = s.View(keys[0], fn); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.View(keys[1], fn); err != nil {
+			t.Fatal(err)
+		}
+
+		var allocs = testing.AllocsPerRun(100, func() {
+			if err = s.View(keys[10], fn); err != nil {
+				t.Fatal(err)
+			}
+			if err = s.View(keys[11], fn); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if total == 0 {
+			t.Fatal("expected non-zero bytes read")
+		}
+		if allocs != 0 {
+			t.Fatalf("Store.View allocated %.2f allocs/op, want 0", allocs)
+		}
+	})
+
+	t.Run("Store Iterator.Seek + KeyView + ValueView", func(t *testing.T) {
+		var it *Iterator
+		if it, err = s.Scan(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if closeErr := it.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		})
+
+		if !it.Seek(keys[10]) || !it.Seek(keys[111]) {
+			t.Fatalf("warmup Seek failed: %v", it.Err())
+		}
+
+		var total int
+		var allocs = testing.AllocsPerRun(100, func() {
+			if !it.Seek(keys[12]) {
+				t.Fatalf("Seek inline failed: %v", it.Err())
+			}
+			total += len(it.KeyView()) + len(it.ValueView())
+
+			if !it.Seek(keys[101]) {
+				t.Fatalf("Seek external failed: %v", it.Err())
+			}
+			total += len(it.KeyView()) + len(it.ValueView())
+		})
+		if total == 0 {
+			t.Fatal("expected non-zero bytes read")
+		}
+		if allocs != 0 {
+			t.Fatalf("Store Iterator.Seek allocated %.2f allocs/op, want 0", allocs)
+		}
+	})
 
 	t.Run("Bucket.View", func(t *testing.T) {
 		var total int

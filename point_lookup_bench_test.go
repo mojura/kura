@@ -33,8 +33,9 @@ func BenchmarkPointLookup(b *testing.B) {
 }
 
 func benchmarkPointTree(b *testing.B, view *snapshot, d benchmarkDataset, trace []int) {
+	var stackBuf [bucketKeyStackSize]byte
 	for i := range b.N {
-		var key = d.mutations[trace[i%len(trace)]].Key
+		var key = joinPrefix(&stackBuf, rootBucketPrefix, d.mutations[trace[i%len(trace)]].Key)
 		entry, found, err := view.generation.read.Get(view.root, key)
 		if err != nil || !found || !bytes.Equal(entry.Key, key) {
 			b.Fatalf("lookup %x returned %x, %t, %v", key, entry.Key, found, err)

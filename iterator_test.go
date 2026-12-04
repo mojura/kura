@@ -223,7 +223,7 @@ func Test_Iterator_OwnedResults(t *testing.T) {
 		{name: "empty value", key: []byte("key")},
 		{name: "inline limit", key: []byte("key1"), value: bytes.Repeat([]byte{1}, valuelog.InlineLimit)},
 		{name: "external", key: []byte("key1"), value: bytes.Repeat([]byte{2}, valuelog.InlineLimit+1)},
-		{name: "maximum key", key: bytes.Repeat([]byte{'a'}, tree.MaxKeySize), value: []byte{3}},
+		{name: "maximum key", key: bytes.Repeat([]byte{'a'}, tree.MaxKeySize-len(rootBucketPrefix)), value: []byte{3}},
 	}
 
 	for _, tt := range tests {

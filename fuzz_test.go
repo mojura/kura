@@ -194,7 +194,7 @@ func buildFuzzKeys() (keys [][]byte) {
 		[]byte("k-15"),
 		bytes.Repeat([]byte("m"), 128),
 		bytes.Repeat([]byte("n"), 512),
-		bytes.Repeat([]byte("x"), tree.MaxKeySize),
+		bytes.Repeat([]byte("x"), tree.MaxKeySize-len(rootBucketPrefix)),
 	}
 
 	return keys
