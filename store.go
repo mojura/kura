@@ -32,6 +32,10 @@ var (
 	ErrInvalidSyncMode = errors.New("invalid sync mode")
 	// ErrNilValue indicates that a nil enkodo value was passed to an encode or decode method.
 	ErrNilValue = errors.New("value must not be nil")
+	// ErrTxNotWritable indicates a write operation on a read-only transaction.
+	ErrTxNotWritable = errors.New("transaction is not writable")
+	// ErrTxClosed indicates a transaction was used after its callback returned.
+	ErrTxClosed = errors.New("transaction is closed")
 )
 
 // NewStore opens or creates a store directory under an existing parent using
@@ -82,6 +86,7 @@ func NewStoreWithOptions(dir string, options Options) (s *Store, err error) {
 type Store struct {
 	live                atomic.Pointer[snapshot]
 	writer              writer
+	txMu                sync.RWMutex
 	compactMu           sync.Mutex
 	closing             atomic.Bool
 	pinnedGenerations   atomic.Int64
@@ -119,13 +124,80 @@ func (s *Store) getRaw(key []byte) (value []byte, err error) {
 	return view.get(key, s.verifyValueChecksum)
 }
 
-// View invokes fn with a read-only view of the value for key from one committed
-// snapshot. The slice passed to fn is valid only for the duration of fn and
-// must not be modified or retained after fn returns. It returns ErrNotFound
-// when the key is absent.
-func (s *Store) View(key []byte, fn func(val []byte) error) (err error) {
-	var stackBuf [bucketKeyStackSize]byte
-	return s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, key), fn)
+// View executes fn within a lock-free read-only transaction pinned to a single
+// committed snapshot. Any write attempt on tx returns ErrTxNotWritable. The
+// transaction is closed before View returns; using tx afterward returns
+// ErrTxClosed.
+func (s *Store) View(fn func(tx *Tx) error) (err error) {
+	if s == nil {
+		return ErrClosed
+	}
+	if fn == nil {
+		if s.closing.Load() || s.live.Load() == nil {
+			return ErrClosed
+		}
+
+		return nil
+	}
+
+	var view *snapshot
+	if view, err = s.pin(0); err != nil {
+		return err
+	}
+
+	var tx = newTx(s, view, 0, false)
+	defer func() {
+		err = errors.Join(err, tx.close())
+	}()
+
+	return fn(tx)
+}
+
+// Update executes fn within a serializable read-write transaction. Reads inside
+// fn observe the snapshot captured at transaction start overlaid with writes
+// buffered by fn. If fn returns nil, buffered writes commit atomically; if fn
+// returns an error or panics, all buffered writes are discarded. The
+// transaction is closed before Update returns; using tx afterward returns
+// ErrTxClosed.
+func (s *Store) Update(fn func(tx *Tx) error) (err error) {
+	if s == nil {
+		return ErrClosed
+	}
+
+	s.txMu.Lock()
+	defer s.txMu.Unlock()
+
+	if s.closing.Load() {
+		return ErrClosed
+	}
+	if fn == nil {
+		if s.live.Load() == nil {
+			return ErrClosed
+		}
+
+		return nil
+	}
+
+	var view *snapshot
+	if view, err = s.pin(0); err != nil {
+		return err
+	}
+
+	var tx = newTx(s, view, 0, true)
+	defer func() {
+		err = errors.Join(err, tx.close())
+	}()
+
+	if err = fn(tx); err != nil {
+		return err
+	}
+
+	var muts = tx.mutations()
+	if len(muts) == 0 {
+		return nil
+	}
+
+	return s.writeRawUnlocked(muts)
 }
 
 func (s *Store) viewRaw(key []byte, fn func(val []byte) error) (err error) {
@@ -143,6 +215,10 @@ func (s *Store) viewRaw(key []byte, fn func(val []byte) error) (err error) {
 		}
 	}()
 
+	return s.viewSnapshot(view, key, fn)
+}
+
+func (s *Store) viewSnapshot(view *snapshot, key []byte, fn func(val []byte) error) (err error) {
 	var entry tree.Entry
 	if entry, err = view.lookup(key); err != nil {
 		return err
@@ -196,6 +272,10 @@ func (s *Store) readRaw(key []byte, fn func(r io.ReadSeeker) error) (err error) 
 		}
 	}()
 
+	return s.readSnapshot(view, key, fn)
+}
+
+func (s *Store) readSnapshot(view *snapshot, key []byte, fn func(r io.ReadSeeker) error) (err error) {
 	var entry tree.Entry
 	if entry, err = view.lookup(key); err != nil {
 		return err
@@ -268,7 +348,8 @@ func (s *Store) GetValue(key []byte, dst enkodo.Decodee) (err error) {
 		return ErrNilValue
 	}
 
-	return s.View(key, func(raw []byte) error {
+	var stackBuf [bucketKeyStackSize]byte
+	return s.viewRaw(joinPrefix(&stackBuf, rootBucketPrefix, key), func(raw []byte) error {
 		return enkodo.Unmarshal(raw, dst)
 	})
 }
@@ -585,6 +666,13 @@ func (s *Store) write(mutations []tree.Mutation) (err error) {
 }
 
 func (s *Store) writeRaw(mutations []tree.Mutation) (err error) {
+	s.txMu.RLock()
+	defer s.txMu.RUnlock()
+
+	return s.writeRawUnlocked(mutations)
+}
+
+func (s *Store) writeRawUnlocked(mutations []tree.Mutation) (err error) {
 	return s.writer.submit(writeRequest{mutations: mutations})
 }
 
