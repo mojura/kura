@@ -252,6 +252,12 @@ func (s *Store) Scan(start, end []byte) (it *Iterator, err error) {
 	return s.scan(start, end, s.verifyValueChecksum)
 }
 
+// ScanPrefix captures the current snapshot and returns an ordered iterator over
+// all entries whose key begins with prefix. Close the iterator if stopping early.
+func (s *Store) ScanPrefix(prefix []byte) (it *Iterator, err error) {
+	return s.Scan(prefix, prefixEnd(prefix))
+}
+
 func (s *Store) scan(start, end []byte, verifyChecksum bool) (it *Iterator, err error) {
 	var shard = keyShard(start)
 	if len(start) == 0 {

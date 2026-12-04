@@ -135,6 +135,67 @@ func Test_Cursor_RejectsMultiNodeCycle(t *testing.T) {
 	}
 }
 
+func Test_Cursor_Seek(t *testing.T) {
+	var read, root, cells = makeCursorFixture(t)
+	var c, err = MakeCursor(read, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var queries = []struct {
+		key  []byte
+		want int
+	}{
+		{key: cells[34].key, want: 34},
+		{key: cells[2].key, want: 2},
+		{key: []byte{0x7d}, want: 32},
+		{key: []byte{}, want: 0},
+		{key: []byte{0x00}, want: 1},
+		{key: []byte{0xff}, want: len(cells)},
+		{key: cells[15].key, want: 15},
+	}
+
+	for _, q := range queries {
+		if err = c.Seek(root, q.key); err != nil {
+			t.Fatalf("Seek(%x) failed: %v", q.key, err)
+		}
+
+		var entry, found, nextErr = c.Next()
+		if q.want == len(cells) {
+			if nextErr != nil || found {
+				t.Fatalf("Seek(%x) -> Next() = found:%t err:%v, want exhausted", q.key, found, nextErr)
+			}
+			continue
+		}
+
+		if nextErr != nil || !found || !bytes.Equal(entry.Key, cells[q.want].key) {
+			t.Fatalf("Seek(%x) -> Next() = %x, %t, %v, want %x", q.key, entry.Key, found, nextErr, cells[q.want].key)
+		}
+	}
+
+	if err = c.Seek(root, cells[34].key); err != nil {
+		t.Fatal(err)
+	}
+
+	var allocs = testing.AllocsPerRun(100, func() {
+		if seekErr := c.Seek(root, cells[10].key); seekErr != nil {
+			t.Fatal(seekErr)
+		}
+		if _, found, nextErr := c.Next(); nextErr != nil || !found {
+			t.Fatalf("Next after Seek: found=%t err=%v", found, nextErr)
+		}
+		if seekErr := c.Seek(root, cells[40].key); seekErr != nil {
+			t.Fatal(seekErr)
+		}
+		if _, found, nextErr := c.Next(); nextErr != nil || !found {
+			t.Fatalf("Next after Seek: found=%t err=%v", found, nextErr)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("Cursor.Seek allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
 // BenchmarkCursor_Next times a warm leaf entry and the first entry after each
 // type of page boundary. Cursor setup and positioning run outside the timer.
 func BenchmarkCursor_Next(b *testing.B) {

@@ -11,7 +11,7 @@ type cursorFrame struct {
 // MakeCursor seeks to the first entry at or above start in the given root.
 func MakeCursor(read Reader, root uint64, start []byte) (c Cursor, err error) {
 	c.read = read
-	if err = c.descend(root, start); err != nil {
+	if err = c.Seek(root, start); err != nil {
 		return Cursor{}, err
 	}
 
@@ -25,6 +25,17 @@ type Cursor struct {
 	leaf    Node
 	next    int32
 	cellEnd int32
+}
+
+// Seek repositions the cursor at the first entry at or above key in root,
+// reusing any existing branch stack capacity.
+func (c *Cursor) Seek(root uint64, key []byte) (err error) {
+	clear(c.stack)
+	c.stack = c.stack[:0]
+	c.leaf = Node{}
+	c.next = 0
+	c.cellEnd = 0
+	return c.descend(root, key)
 }
 
 // Next returns the next entry, or reports exhaustion.

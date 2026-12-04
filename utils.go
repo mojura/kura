@@ -56,6 +56,19 @@ func keyShard(key []byte) (shard uint32) {
 	return (h ^ (h >> 15)) & refShardMask
 }
 
+func prefixEnd(prefix []byte) (end []byte) {
+	for i := len(prefix) - 1; i >= 0; i-- {
+		if prefix[i] < 0xff {
+			end = make([]byte, i+1)
+			copy(end, prefix[:i+1])
+			end[i]++
+			return end
+		}
+	}
+
+	return nil
+}
+
 func nextEpochTag(cur uint64) (tag uint64) {
 	tag = (cur + epochTagStep) &^ epochSealedBit
 	if tag == 0 {

@@ -289,3 +289,402 @@ func Test_Iterator_OwnedResults(t *testing.T) {
 		})
 	}
 }
+
+func Test_prefixEnd(t *testing.T) {
+	var tests = []struct {
+		name   string
+		prefix []byte
+		want   []byte
+	}{
+		{name: "nil", prefix: nil, want: nil},
+		{name: "empty", prefix: []byte{}, want: nil},
+		{name: "single zero", prefix: []byte{0x00}, want: []byte{0x01}},
+		{name: "normal", prefix: []byte("abc"), want: []byte("abd")},
+		{name: "trailing 0xff", prefix: []byte{0x01, 0xff}, want: []byte{0x02}},
+		{name: "multiple trailing 0xff", prefix: []byte{0x01, 0x02, 0xff, 0xff}, want: []byte{0x01, 0x03}},
+		{name: "single 0xff", prefix: []byte{0xff}, want: nil},
+		{name: "all 0xff", prefix: []byte{0xff, 0xff}, want: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var orig = bytes.Clone(tt.prefix)
+			var got = prefixEnd(tt.prefix)
+			if !bytes.Equal(got, tt.want) || (got == nil) != (tt.want == nil) {
+				t.Fatalf("prefixEnd(%x) = %x (nil=%t), want %x (nil=%t)", tt.prefix, got, got == nil, tt.want, tt.want == nil)
+			}
+			if !bytes.Equal(tt.prefix, orig) {
+				t.Fatalf("prefixEnd mutated input: got %x, want %x", tt.prefix, orig)
+			}
+		})
+	}
+}
+
+func Test_Store_ScanPrefix(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	var allKeys = []string{
+		"",
+		"a",
+		"aa",
+		"ab",
+		"b",
+		"\x01\xfe",
+		"\x01\xff",
+		"\x01\xff\x00",
+		"\x02",
+		"\xff",
+		"\xff\x00",
+		"\xff\xff",
+		"\xff\xff\x01",
+	}
+
+	for _, key := range allKeys {
+		if err := s.Put([]byte(key), []byte("val:"+key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var tests = []struct {
+		name   string
+		prefix []byte
+		want   []string
+	}{
+		{
+			name:   "matching subset",
+			prefix: []byte("a"),
+			want:   []string{"a", "aa", "ab"},
+		},
+		{
+			name:   "empty nil prefix scans all",
+			prefix: nil,
+			want: []string{
+				"",
+				"\x01\xfe",
+				"\x01\xff",
+				"\x01\xff\x00",
+				"\x02",
+				"a",
+				"aa",
+				"ab",
+				"b",
+				"\xff",
+				"\xff\x00",
+				"\xff\xff",
+				"\xff\xff\x01",
+			},
+		},
+		{
+			name:   "empty slice prefix scans all",
+			prefix: []byte{},
+			want: []string{
+				"",
+				"\x01\xfe",
+				"\x01\xff",
+				"\x01\xff\x00",
+				"\x02",
+				"a",
+				"aa",
+				"ab",
+				"b",
+				"\xff",
+				"\xff\x00",
+				"\xff\xff",
+				"\xff\xff\x01",
+			},
+		},
+		{
+			name:   "prefix with trailing 0xff",
+			prefix: []byte{0x01, 0xff},
+			want:   []string{"\x01\xff", "\x01\xff\x00"},
+		},
+		{
+			name:   "all 0xff prefix",
+			prefix: []byte{0xff, 0xff},
+			want:   []string{"\xff\xff", "\xff\xff\x01"},
+		},
+		{
+			name:   "non-matching prefix",
+			prefix: []byte("missing"),
+			want:   nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var it, err = s.ScanPrefix(tt.prefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got []string
+			for it.Next() {
+				got = append(got, string(it.KeyView()))
+				if wantVal := "val:" + string(it.KeyView()); string(it.ValueView()) != wantVal {
+					t.Fatalf("value = %q, want %q", it.ValueView(), wantVal)
+				}
+			}
+
+			if err = errors.Join(it.Err(), it.Close()); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("keys = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("closed store", func(t *testing.T) {
+		var closedStore = openTestStore(t, t.TempDir())
+		if err := closedStore.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := closedStore.ScanPrefix([]byte("a")); !errors.Is(err, ErrClosed) {
+			t.Fatalf("ScanPrefix on closed store = %v, want ErrClosed", err)
+		}
+	})
+}
+
+func Test_Iterator_Seek(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	var batch = NewBatch()
+	const count = 200
+	var keys = make([][]byte, count)
+	var vals = make([][]byte, count)
+
+	for i := range count {
+		keys[i] = []byte(fmt.Sprintf("k/%04d", i*2))
+		switch i % 2 {
+		case 0:
+			vals[i] = []byte(fmt.Sprintf("inline-%04d", i))
+		default:
+			vals[i] = bytes.Repeat([]byte{byte(i)}, valuelog.InlineLimit+32+(i%17))
+		}
+		batch.Put(keys[i], vals[i])
+	}
+
+	if err := s.Apply(batch); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("forward backward exact gaps and bounds", func(t *testing.T) {
+		var it, err = s.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if closeErr := it.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		})
+
+		var assertAt = func(seekKey []byte, idx int) {
+			t.Helper()
+			if !it.Seek(seekKey) {
+				t.Fatalf("Seek(%q) returned false, err=%v", seekKey, it.Err())
+			}
+			if !bytes.Equal(it.KeyView(), keys[idx]) || !bytes.Equal(it.ValueView(), vals[idx]) {
+				t.Fatalf("Seek(%q) views = (%q, len=%d), want (%q, len=%d)",
+					seekKey, it.KeyView(), len(it.ValueView()), keys[idx], len(vals[idx]))
+			}
+			if !bytes.Equal(it.Key(), keys[idx]) || !bytes.Equal(it.Value(), vals[idx]) {
+				t.Fatalf("Seek(%q) owned = (%q, len=%d), want (%q, len=%d)",
+					seekKey, it.Key(), len(it.Value()), keys[idx], len(vals[idx]))
+			}
+		}
+
+		// Exact match (inline and external), backward, forward, between keys, before first.
+		assertAt(keys[150], 150)
+		assertAt(keys[15], 15)
+		assertAt([]byte("k/0101"), 51) // between k/0100 (idx 50) and k/0102 (idx 51)
+		assertAt([]byte("a"), 0)       // before first key
+		assertAt(keys[199], 199)       // last key (external)
+		assertAt(keys[0], 0)           // back to first key (inline)
+
+		// Idiomatic loop starting from Seek.
+		var collected []string
+		for ok := it.Seek(keys[195]); ok; ok = it.Next() {
+			collected = append(collected, string(it.KeyView()))
+		}
+
+		if it.Err() != nil {
+			t.Fatalf("loop err = %v", it.Err())
+		}
+
+		var wantTail = []string{"k/0390", "k/0392", "k/0394", "k/0396", "k/0398"}
+		if !slices.Equal(collected, wantTail) {
+			t.Fatalf("idiomatic Seek loop = %q, want %q", collected, wantTail)
+		}
+	})
+
+	t.Run("past last key", func(t *testing.T) {
+		var it, err = s.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = it.Close() })
+
+		if !it.Seek(keys[10]) {
+			t.Fatalf("initial Seek failed: %v", it.Err())
+		}
+		if it.Seek([]byte("z")) {
+			t.Fatalf("Seek past last key returned true: %q", it.KeyView())
+		}
+		if it.Next() || it.Err() != nil {
+			t.Fatalf("Next after Seek past last key: ok=true or err=%v", it.Err())
+		}
+	})
+
+	t.Run("respects end bound", func(t *testing.T) {
+		var it, err = s.Scan(keys[5], keys[20])
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = it.Close() })
+
+		if !it.Seek(keys[10]) || !bytes.Equal(it.KeyView(), keys[10]) {
+			t.Fatalf("Seek inside range failed: err=%v", it.Err())
+		}
+
+		// Seeking >= end must return false and leave subsequent Next() returning false.
+		if it.Seek(keys[20]) {
+			t.Fatalf("Seek at end bound returned true: %q", it.KeyView())
+		}
+		if it.Next() || it.Err() != nil {
+			t.Fatalf("Next after Seek >= end returned true or err=%v", it.Err())
+		}
+	})
+
+	t.Run("between key landing at or past end", func(t *testing.T) {
+		var it, err = s.Scan(nil, []byte("k/0019"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = it.Close() })
+
+		// k/0018 < k/0019 < k/0020; seeking to k/0018b (< end) lands on k/0020 (>= end).
+		if it.Seek([]byte("k/0018b")) {
+			t.Fatalf("Seek landing >= end returned true: %q", it.KeyView())
+		}
+		if it.Next() || it.Err() != nil {
+			t.Fatalf("Next after Seek landing >= end returned true or err=%v", it.Err())
+		}
+	})
+
+	t.Run("closed iterator", func(t *testing.T) {
+		var it, err = s.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = it.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if it.Seek(keys[0]) || it.Err() != nil {
+			t.Fatalf("Seek on closed iterator returned true or err=%v", it.Err())
+		}
+	})
+
+	t.Run("empty store", func(t *testing.T) {
+		var emptyStore = openTestStore(t, t.TempDir())
+		var it, err = emptyStore.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = it.Close() })
+
+		if it.Seek([]byte("a")) || it.Next() || it.Err() != nil {
+			t.Fatalf("Seek on empty store returned true or err=%v", it.Err())
+		}
+	})
+}
+
+func Test_Iterator_SeekZeroAlloc(t *testing.T) {
+	var s, err = NewStoreWithOptions(t.TempDir(), Options{VerifyValueChecksum: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := s.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	const count = 256
+	var (
+		batch     = NewBatch()
+		keys      = make([][]byte, count)
+		valInline = bytes.Repeat([]byte{0x11}, 32)
+		valExt    = bytes.Repeat([]byte{0x22}, 512)
+	)
+
+	for i := range count {
+		keys[i] = []byte(fmt.Sprintf("k/%04d", i))
+		switch i % 2 {
+		case 0:
+			batch.Put(keys[i], valInline)
+		default:
+			batch.Put(keys[i], valExt)
+		}
+	}
+
+	if err = s.Apply(batch); err != nil {
+		t.Fatal(err)
+	}
+
+	// Warm page cache before measuring Seek allocations.
+	var warm *Iterator
+	if warm, err = s.Scan(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	for warm.Next() {
+		_ = warm.KeyView()
+		_ = warm.ValueView()
+	}
+
+	if err = errors.Join(warm.Err(), warm.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	var it *Iterator
+	if it, err = s.Scan(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := it.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	// Warm cursor stack and it.scratch on both inline and external entries.
+	if !it.Seek(keys[10]) || !it.Seek(keys[201]) {
+		t.Fatalf("warmup Seek failed: %v", it.Err())
+	}
+
+	var total int
+	var allocs = testing.AllocsPerRun(100, func() {
+		if !it.Seek(keys[12]) {
+			t.Fatalf("Seek inline failed: %v", it.Err())
+		}
+		total += len(it.KeyView()) + len(it.ValueView())
+
+		if !it.Seek(keys[211]) {
+			t.Fatalf("Seek external failed: %v", it.Err())
+		}
+		total += len(it.KeyView()) + len(it.ValueView())
+
+		if !it.Seek(keys[44]) {
+			t.Fatalf("Seek backward inline failed: %v", it.Err())
+		}
+		total += len(it.KeyView()) + len(it.ValueView())
+
+		if !it.Seek(keys[133]) {
+			t.Fatalf("Seek forward external failed: %v", it.Err())
+		}
+		total += len(it.KeyView()) + len(it.ValueView())
+	})
+	if total == 0 {
+		t.Fatal("expected non-zero bytes read")
+	}
+	if allocs != 0 {
+		t.Fatalf("Iterator.Seek + KeyView + ValueView allocated %.2f allocs/op, want 0", allocs)
+	}
+}
