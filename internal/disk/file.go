@@ -24,11 +24,23 @@ var (
 	errInvalidPageOffset  = errors.New("invalid index page offset")
 	// ErrInvalidCommit indicates that the proposed root or page range is invalid.
 	ErrInvalidCommit = errors.New("invalid index commit")
+	// ErrInvalidSyncMode indicates an unrecognized SyncMode value.
+	ErrInvalidSyncMode = errors.New("invalid sync mode")
 )
 
-// NewFile creates an exclusive index or recovers an existing one.
+// NewFile creates an exclusive index or recovers an existing one using SyncFull.
 func NewFile(path string, create bool) (d *File, err error) {
-	d = &File{}
+	return NewFileWithSyncMode(path, create, SyncFull)
+}
+
+// NewFileWithSyncMode creates an exclusive index or recovers an existing one
+// using the specified sync mode.
+func NewFileWithSyncMode(path string, create bool, mode SyncMode) (d *File, err error) {
+	if !mode.Valid() {
+		return nil, ErrInvalidSyncMode
+	}
+
+	d = &File{syncMode: mode}
 	d.nextMapSize.Store(segmentSize)
 	if d.file, err = os.OpenFile(path, openFlags(create), 0o600); err != nil {
 		return nil, fmt.Errorf("open index %q: %w", path, err)
@@ -62,6 +74,7 @@ type File struct {
 	mapMu        sync.Mutex
 	mapDisabled  bool
 	closed       bool
+	syncMode     SyncMode
 	mapFn        func(offset int64, length int) ([]byte, error)
 	syncFn       func() error
 	writeFn      func(offset uint64, pages []byte) error
@@ -182,7 +195,7 @@ func (d *File) initialize() (err error) {
 		return fmt.Errorf("initialize index superblocks: %w", err)
 	}
 
-	if err = d.file.Sync(); err != nil {
+	if err = d.sync(); err != nil {
 		return fmt.Errorf("sync initial index superblocks: %w", err)
 	}
 
@@ -669,7 +682,7 @@ func (d *File) sync() (err error) {
 		return d.syncFn()
 	}
 
-	return d.file.Sync()
+	return syncFile(d.file, d.syncMode)
 }
 
 // Close releases the index file and its mapped segments after its last reader finishes.

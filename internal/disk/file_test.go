@@ -1260,3 +1260,64 @@ func readDiskSuperblocks(t *testing.T, path string) (data []byte) {
 
 	return data
 }
+
+func Test_File_SyncMode(t *testing.T) {
+	var invalidPath = filepath.Join(t.TempDir(), "invalid-index")
+	if _, err := NewFileWithSyncMode(invalidPath, true, SyncMode(99)); !errors.Is(err, ErrInvalidSyncMode) {
+		t.Fatalf("NewFileWithSyncMode(invalid) error = %v, want %v", err, ErrInvalidSyncMode)
+	}
+
+	var modes = []struct {
+		name string
+		mode SyncMode
+	}{
+		{name: "SyncFull", mode: SyncFull},
+		{name: "SyncNormal", mode: SyncNormal},
+		{name: "SyncNone", mode: SyncNone},
+	}
+
+	for _, tc := range modes {
+		t.Run(tc.name, func(t *testing.T) {
+			var path = filepath.Join(t.TempDir(), "index")
+			d, err := NewFileWithSyncMode(path, true, tc.mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var (
+				page [PageSize]byte
+				off  = d.NextOffset()
+			)
+
+			binary.LittleEndian.PutUint64(page[:], 0xdeadbeef)
+			if err = d.Commit(off, page[:]); err != nil {
+				t.Fatal(err)
+			}
+			if err = d.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			reopened, err := NewFileWithSyncMode(path, false, tc.mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if closeErr := reopened.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			})
+
+			if reopened.Metadata().Root != off {
+				t.Fatalf("reopened root = %d, want %d", reopened.Metadata().Root, off)
+			}
+
+			got, err := reopened.Read(off)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got[:], page[:]) {
+				t.Fatal("reopened page content mismatch")
+			}
+		})
+	}
+}

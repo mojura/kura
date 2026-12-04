@@ -78,12 +78,12 @@ func syncDirectory(path string) (err error) {
 	return err
 }
 
-func loadGeneration(dir string) (g *generation, err error) {
+func loadGeneration(dir string, syncMode SyncMode) (g *generation, err error) {
 	var data []byte
 	data, err = os.ReadFile(filepath.Join(dir, currentFile))
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return createStoreGeneration(dir)
+		return createStoreGeneration(dir, syncMode)
 	case err != nil:
 		return nil, fmt.Errorf("read generation manifest: %w", err)
 	}
@@ -93,17 +93,17 @@ func loadGeneration(dir string) (g *generation, err error) {
 		return nil, fmt.Errorf("invalid generation manifest in %q", dir)
 	}
 
-	return newGeneration(filepath.Join(dir, name), false)
+	return newGeneration(filepath.Join(dir, name), false, syncMode)
 }
 
-func createStoreGeneration(dir string) (g *generation, err error) {
+func createStoreGeneration(dir string, syncMode SyncMode) (g *generation, err error) {
 	// The opener that wins the file lock also makes the store's directory
 	// entry durable, even if another opener just created the directory.
 	if err = syncDirectory(filepath.Dir(dir)); err != nil {
 		return nil, err
 	}
 
-	if g, err = createDetachedGeneration(dir); err != nil {
+	if g, err = createDetachedGeneration(dir, syncMode); err != nil {
 		return nil, err
 	}
 
@@ -121,13 +121,13 @@ func createStoreGeneration(dir string) (g *generation, err error) {
 	return g, nil
 }
 
-func createDetachedGeneration(dir string) (g *generation, err error) {
+func createDetachedGeneration(dir string, syncMode SyncMode) (g *generation, err error) {
 	var path string
 	if path, err = os.MkdirTemp(dir, generationPrefix); err != nil {
 		return nil, fmt.Errorf("create generation directory: %w", err)
 	}
 
-	if g, err = newGeneration(path, true); err != nil {
+	if g, err = newGeneration(path, true, syncMode); err != nil {
 		return nil, errors.Join(err, removeGeneration(path))
 	}
 

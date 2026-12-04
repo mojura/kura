@@ -31,6 +31,35 @@ func BenchmarkStoreMillion(b *testing.B) {
 	benchmarkMillion(b, openKuraBenchmark)
 }
 
+// BenchmarkStoreMillionSyncMode compares SyncFull, SyncNormal, and SyncNone on
+// one million sequential and random writes.
+func BenchmarkStoreMillionSyncMode(b *testing.B) {
+	var modes = []struct {
+		name string
+		mode SyncMode
+	}{
+		{name: "SyncFull", mode: SyncFull},
+		{name: "SyncNormal", mode: SyncNormal},
+		{name: "SyncNone", mode: SyncNone},
+	}
+
+	for _, tc := range modes {
+		b.Run(tc.name, func(sub *testing.B) {
+			var open = openKuraBenchmarkWithOptions(Options{SyncMode: tc.mode})
+			sub.Run("SequentialWrite", func(ss *testing.B) {
+				ss.StopTimer()
+				var d = makeBenchmarkDataset(false)
+				d.measureWrites(ss, open)
+			})
+			sub.Run("RandomWrite", func(ss *testing.B) {
+				ss.StopTimer()
+				var d = makeBenchmarkDataset(true)
+				d.measureWrites(ss, open)
+			})
+		})
+	}
+}
+
 func benchmarkMillion(b *testing.B, open benchmarkOpener) {
 	b.Run("SequentialWrite", func(sub *testing.B) {
 		sub.StopTimer()

@@ -66,3 +66,14 @@ func openKuraBenchmark(dir string) (s benchmarkStore, err error) {
 
 	return store, nil
 }
+
+func openKuraBenchmarkWithOptions(options Options) (open benchmarkOpener) {
+	return func(dir string) (s benchmarkStore, err error) {
+		var store = &kuraBenchmarkStore{}
+		if store.Store, err = NewStoreWithOptions(dir, options); err != nil {
+			return nil, err
+		}
+
+		return store, nil
+	}
+}

@@ -1393,3 +1393,63 @@ func Test_Log_TailBlockConcurrentGrowthAndPromotion(t *testing.T) {
 		}
 	}
 }
+
+func Test_Log_SyncMode(t *testing.T) {
+	var invalidPath = filepath.Join(t.TempDir(), "invalid.log")
+	if _, err := NewLogWithSyncMode(invalidPath, true, SyncMode(99)); !errors.Is(err, ErrInvalidSyncMode) {
+		t.Fatalf("NewLogWithSyncMode(invalid) error = %v, want %v", err, ErrInvalidSyncMode)
+	}
+
+	var modes = []struct {
+		name string
+		mode SyncMode
+	}{
+		{name: "SyncFull", mode: SyncFull},
+		{name: "SyncNormal", mode: SyncNormal},
+		{name: "SyncNone", mode: SyncNone},
+	}
+
+	for _, tc := range modes {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				path  = filepath.Join(t.TempDir(), "values.log")
+				key   = []byte("sync-key")
+				value = bytes.Repeat([]byte{0x61}, 256)
+			)
+
+			v, err := NewLogWithSyncMode(path, true, tc.mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ref, err := v.Append(key, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = v.Sync(); err != nil {
+				t.Fatal(err)
+			}
+			if err = v.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			reopened, err := NewLogWithSyncMode(path, false, tc.mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if closeErr := reopened.Close(); closeErr != nil {
+					t.Error(closeErr)
+				}
+			})
+
+			got, err := reopened.Read(key, ref, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, value) {
+				t.Fatal("reopened value mismatch")
+			}
+		})
+	}
+}
