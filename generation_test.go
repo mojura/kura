@@ -619,7 +619,7 @@ func Test_Generation_ShardedRefCountLifecycle(t *testing.T) {
 		t.Fatalf("refShard size = %d, want 128 bytes", got)
 	}
 
-	g, err := newGeneration(t.TempDir(), true)
+	g, err := newGeneration(t.TempDir(), true, SyncFull)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -688,7 +688,7 @@ func Test_Generation_ShardedRefCountLifecycle(t *testing.T) {
 
 	// Concurrent retain/release racing with retire must never leak or double-close.
 	for range 16 {
-		cg, openErr := newGeneration(t.TempDir(), true)
+		cg, openErr := newGeneration(t.TempDir(), true, SyncFull)
 		if openErr != nil {
 			t.Fatal(openErr)
 		}

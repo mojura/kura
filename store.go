@@ -28,6 +28,8 @@ var (
 	ErrKeyTooLarge = errors.New("key exceeds 1971 bytes")
 	// ErrValueTooLarge indicates that a value cannot be encoded in the log.
 	ErrValueTooLarge = errors.New("value exceeds the supported log record size")
+	// ErrInvalidSyncMode indicates an unrecognized Options.SyncMode value.
+	ErrInvalidSyncMode = errors.New("invalid sync mode")
 )
 
 // NewStore opens or creates a store directory under an existing parent using
@@ -39,17 +41,24 @@ func NewStore(dir string) (s *Store, err error) {
 // NewStoreWithOptions opens or creates a store directory under an existing
 // parent with the provided options. One store at a time may open the same directory.
 func NewStoreWithOptions(dir string, options Options) (s *Store, err error) {
+	if !options.SyncMode.Valid() {
+		return nil, ErrInvalidSyncMode
+	}
+
 	if dir, err = prepareStoreDirectory(dir); err != nil {
 		return nil, err
 	}
 
-	s = &Store{verifyValueChecksum: options.VerifyValueChecksum}
+	s = &Store{
+		verifyValueChecksum: options.VerifyValueChecksum,
+		syncMode:            options.SyncMode,
+	}
 	if s.lock, err = newStoreLock(dir); err != nil {
 		return nil, err
 	}
 
 	var g *generation
-	if g, err = loadGeneration(dir); err != nil {
+	if g, err = loadGeneration(dir, options.SyncMode); err != nil {
 		return nil, errors.Join(err, s.lock.close())
 	}
 
@@ -69,6 +78,7 @@ type Store struct {
 	writer              writer
 	lock                *storeLock
 	verifyValueChecksum bool
+	syncMode            SyncMode
 	scratchPool         sync.Pool
 }
 
@@ -360,7 +370,7 @@ func (s *Store) compact() (err error) {
 		dst *generation
 	)
 
-	if dst, err = createDetachedGeneration(filepath.Dir(old.dir)); err != nil {
+	if dst, err = createDetachedGeneration(filepath.Dir(old.dir), s.syncMode); err != nil {
 		return err
 	}
 

@@ -23,16 +23,16 @@ const (
 	valueFile        = "values.log"
 	cachePages       = 1024
 	maxEpochPool     = 16
-	parallelFlushMin = 64
+	parallelFlushMin = 8
 )
 
-func newGeneration(dir string, create bool) (g *generation, err error) {
-	g = &generation{dir: dir}
-	if g.index, err = disk.NewFile(filepath.Join(dir, indexFile), create); err != nil {
+func newGeneration(dir string, create bool, syncMode SyncMode) (g *generation, err error) {
+	g = &generation{dir: dir, syncMode: syncMode}
+	if g.index, err = disk.NewFileWithSyncMode(filepath.Join(dir, indexFile), create, disk.SyncMode(syncMode)); err != nil {
 		return nil, err
 	}
 
-	if g.values, err = valuelog.NewLog(filepath.Join(dir, valueFile), create); err != nil {
+	if g.values, err = valuelog.NewLogWithSyncMode(filepath.Join(dir, valueFile), create, valuelog.SyncMode(syncMode)); err != nil {
 		return nil, errors.Join(err, g.index.Close())
 	}
 
@@ -48,6 +48,7 @@ func newGeneration(dir string, create bool) (g *generation, err error) {
 // open and retired pages stay quarantined until every older epoch drains.
 type generation struct {
 	dir         string
+	syncMode    SyncMode
 	index       *disk.File
 	values      *valuelog.Log
 	pages       *cache.Cache
@@ -231,46 +232,24 @@ func (g *generation) commit(edit *tree.Editor, batch *valuelog.Batch) (root uint
 		return 0, err
 	}
 
-	switch {
-	case !logged:
-		if pages, err = edit.PackPages(); err != nil {
-			return 0, err
-		}
-	case len(offsets) >= parallelFlushMin && runtime.GOMAXPROCS(0) > 1:
-		var (
-			wg       sync.WaitGroup
-			flushErr error
-			packErr  error
-		)
-
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			flushErr = batch.Flush()
-		}()
-
-		pages, packErr = edit.PackPages()
-		wg.Wait()
-		if err = errors.Join(flushErr, packErr); err != nil {
-			return 0, err
-		}
-	default:
-		if pages, err = edit.PackPages(); err != nil {
-			return 0, err
-		}
-		if err = batch.Flush(); err != nil {
-			return 0, err
-		}
-	}
-
 	var indexChanged = root != g.index.Metadata().Root
 	switch {
 	case !logged && !indexChanged:
 		return root, nil
 	case !logged:
+		if pages, err = edit.PackPages(); err != nil {
+			return 0, err
+		}
 		return g.commitIndexOnly(root, offsets, pages)
 	case !indexChanged:
+		if err = batch.Flush(); err != nil {
+			return 0, err
+		}
 		return root, g.syncValueLog()
+	}
+
+	if pages, err = g.flushAndPack(edit, batch, len(offsets)); err != nil {
+		return 0, err
 	}
 
 	var pending disk.PendingCommit
@@ -283,6 +262,39 @@ func (g *generation) commit(edit *tree.Editor, batch *valuelog.Batch) (root uint
 	}
 
 	return root, nil
+}
+
+func (g *generation) flushAndPack(edit *tree.Editor, batch *valuelog.Batch, pageCount int) (pages []byte, err error) {
+	if pageCount < parallelFlushMin || runtime.GOMAXPROCS(0) <= 1 {
+		if pages, err = edit.PackPages(); err != nil {
+			return nil, err
+		}
+		if err = batch.Flush(); err != nil {
+			return nil, err
+		}
+
+		return pages, nil
+	}
+
+	var (
+		wg       sync.WaitGroup
+		flushErr error
+		packErr  error
+	)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		flushErr = batch.Flush()
+	}()
+
+	pages, packErr = edit.PackPages()
+	wg.Wait()
+	if err = errors.Join(flushErr, packErr); err != nil {
+		return nil, err
+	}
+
+	return pages, nil
 }
 
 func (g *generation) commitIndexOnly(root uint64, offsets []uint64, pages []byte) (out uint64, err error) {
@@ -298,6 +310,10 @@ func (g *generation) commitIndexOnly(root uint64, offsets []uint64, pages []byte
 }
 
 func (g *generation) syncDataBarrier(root uint64, offsets []uint64, pages []byte) (pending disk.PendingCommit, err error) {
+	if g.syncMode == SyncNone && g.syncValues == nil {
+		return g.stageIndexCommit(root, offsets, pages)
+	}
+
 	var (
 		wg        sync.WaitGroup
 		valuesErr error
