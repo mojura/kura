@@ -36,27 +36,35 @@ import (
 )
 
 func main() {
-	store, err := kura.NewStore("./data")
-	if err != nil {
+	var (
+		store *kura.Store
+		val   []byte
+		err   error
+	)
+
+	if store, err = kura.NewStore("./data"); err != nil {
 		log.Fatal(err)
 	}
 	defer store.Close()
 
 	// Basic Put, Get, Delete
-	if err := store.Put([]byte("alpha"), []byte("first")); err != nil {
+	if err = store.Put([]byte("alpha"), []byte("first")); err != nil {
 		log.Fatal(err)
 	}
 
-	val, err := store.Get([]byte("alpha"))
-	if errors.Is(err, kura.ErrNotFound) {
+	val, err = store.Get([]byte("alpha"))
+	switch {
+	case errors.Is(err, kura.ErrNotFound):
 		fmt.Println("key not found")
-	} else if err != nil {
+
+	case err != nil:
 		log.Fatal(err)
-	} else {
+
+	default:
 		fmt.Printf("alpha = %s\n", val)
 	}
 
-	if err := store.Delete([]byte("alpha")); err != nil {
+	if err = store.Delete([]byte("alpha")); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -71,9 +79,11 @@ Framed keys may contain up to 1,971 bytes (up to 1,970 bytes for root `Store` ke
 `Read` provides a scoped `io.ReadSeeker` for streaming large values back without loading them into memory. Both handles are invalidated when their callback returns (escaping a writer fails with `kura.ErrClosed`; escaping a reader fails with `kura.ErrReaderClosed`). `Write` is available on `Store` and `Bucket`; `Read` is available on `Store`, `Bucket`, `Tx`, and `TxBucket`.
 
 ```go
+var err error
+
 // Stream a large payload directly to disk without buffering it in memory:
-err := store.Write([]byte("large-blob"), func(w io.Writer) error {
-	_, err := io.Copy(w, srcReader)
+err = store.Write([]byte("large-blob"), func(w io.Writer) (err error) {
+	_, err = io.Copy(w, srcReader)
 	return err
 })
 if err != nil {
@@ -81,8 +91,8 @@ if err != nil {
 }
 
 // Stream the value back via a scoped io.ReadSeeker:
-err = store.Read([]byte("large-blob"), func(r io.ReadSeeker) error {
-	_, err := io.Copy(io.Discard, r)
+err = store.Read([]byte("large-blob"), func(r io.ReadSeeker) (err error) {
+	_, err = io.Copy(io.Discard, r)
 	return err
 })
 if err != nil {
@@ -97,25 +107,29 @@ if err != nil {
 `ScanBuckets` iterates direct non-empty child buckets (including buckets that only contain non-empty sub-buckets) in framed key order from a single snapshot using O(log N) seeks to skip bucket contents. `ScanBuckets` is available on `Store`, `Bucket`, `Tx`, and `TxBucket`.
 
 ```go
-users := store.Bucket("users")
-roles := store.Bucket("tenant", "acme").Bucket("roles")
+var (
+	users = store.Bucket("users")
+	roles = store.Bucket("tenant", "acme").Bucket("roles")
+	err   error
+)
 
-if err := users.Put([]byte("1"), []byte("alice")); err != nil {
+if err = users.Put([]byte("1"), []byte("alice")); err != nil {
 	log.Fatal(err)
 }
-if err := roles.Put([]byte("admin"), []byte("all")); err != nil {
+if err = roles.Put([]byte("admin"), []byte("all")); err != nil {
 	log.Fatal(err)
 }
 
 // Root Store keys are isolated from bucket keys:
-_, err := store.Get([]byte("1")) // returns kura.ErrNotFound
+_, err = store.Get([]byte("1")) // returns kura.ErrNotFound
 _ = err
 
 // List direct non-empty top-level buckets:
-if err := store.ScanBuckets(func(name string, b *kura.Bucket) error {
+err = store.ScanBuckets(func(name string, b *kura.Bucket) (err error) {
 	fmt.Printf("bucket: %s\n", name)
 	return nil
-}); err != nil {
+})
+if err != nil {
 	log.Fatal(err)
 }
 ```
@@ -130,8 +144,8 @@ type User struct {
 	Name string
 }
 
-func (u *User) MarshalEnkodo(enc *enkodo.Encoder) error {
-	if err := enc.Uint64(u.ID); err != nil {
+func (u *User) MarshalEnkodo(enc *enkodo.Encoder) (err error) {
+	if err = enc.Uint64(u.ID); err != nil {
 		return err
 	}
 	return enc.String(u.Name)
@@ -145,13 +159,16 @@ func (u *User) UnmarshalEnkodo(dec *enkodo.Decoder) (err error) {
 	return err
 }
 
-users := store.Bucket("users")
-if err := users.PutValue([]byte("1"), &User{ID: 1, Name: "alice"}); err != nil {
+var (
+	users = store.Bucket("users")
+	out   User
+	err   error
+)
+
+if err = users.PutValue([]byte("1"), &User{ID: 1, Name: "alice"}); err != nil {
 	log.Fatal(err)
 }
-
-var out User
-if err := users.GetValue([]byte("1"), &out); err != nil {
+if err = users.GetValue([]byte("1"), &out); err != nil {
 	log.Fatal(err)
 }
 ```
@@ -181,30 +198,41 @@ batch.Reset()
 Both expose `Tx` and `TxBucket` with `Writable`, `Bucket`, `Get`, `GetValue`, `Read`, `Put`, `PutValue`, `Delete`, `Scan`, `ScanPrefix`, and `ScanBuckets`. Using a `Tx`, `TxBucket`, or transaction `Iterator` after its callback returns fails with `kura.ErrTxClosed`.
 
 ```go
+var err error
+
 // Read-write transaction (atomic commit on nil, rollback on error or panic):
-err := store.Update(func(tx *kura.Tx) error {
-	users := tx.Bucket("users")
-	if err := users.Put([]byte("1"), []byte("alice")); err != nil {
+err = store.Update(func(tx *kura.Tx) (err error) {
+	var (
+		users = tx.Bucket("users")
+		val   []byte
+	)
+
+	if err = users.Put([]byte("1"), []byte("alice")); err != nil {
 		return err
 	}
 	// Read-your-own-writes works before commit:
-	val, err := users.Get([]byte("1"))
-	if err != nil {
+	if val, err = users.Get([]byte("1")); err != nil {
 		return err
 	}
 	fmt.Printf("staged user: %s\n", val)
 	return nil
 })
+if err != nil {
+	log.Fatal(err)
+}
 
 // Lock-free read-only snapshot transaction:
-err = store.View(func(tx *kura.Tx) error {
-	val, err := tx.Bucket("users").Get([]byte("1"))
-	if err != nil {
+err = store.View(func(tx *kura.Tx) (err error) {
+	var val []byte
+	if val, err = tx.Bucket("users").Get([]byte("1")); err != nil {
 		return err
 	}
 	fmt.Printf("committed user: %s\n", val)
 	return nil
 })
+if err != nil {
+	log.Fatal(err)
+}
 ```
 
 ### Range Scans (`Scan`, `ScanPrefix`, and `Iterator.Seek`)
@@ -214,8 +242,12 @@ err = store.View(func(tx *kura.Tx) error {
 An `Iterator` releases its snapshot on exhaustion, error, or `Close()`—always `defer it.Close()` when stopping early, and use an iterator from a single goroutine.
 
 ```go
-it, err := store.Bucket("users").ScanPrefix([]byte("user:"))
-if err != nil {
+var (
+	it  *kura.Iterator
+	err error
+)
+
+if it, err = store.Bucket("users").ScanPrefix([]byte("user:")); err != nil {
 	log.Fatal(err)
 }
 defer it.Close()
@@ -228,12 +260,13 @@ for ok := it.Seek([]byte("user:2")); ok; ok = it.Next() {
 
 	// Decode enkodo values directly from ValueView():
 	// var u User
-	// err := it.UnmarshalValue(&u)
+	// err = it.UnmarshalValue(&u)
 
 	// Or caller-owned copies safe to retain:
 	fmt.Printf("%s = %s\n", it.Key(), it.Value())
 }
-if err := it.Err(); err != nil {
+
+if err = it.Err(); err != nil {
 	log.Fatal(err)
 }
 ```
