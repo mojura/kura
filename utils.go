@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ const (
 	bucketSegmentSep      byte = 0x01
 	bucketKeyStackSize         = 256
 	maxPooledEnkodoWriter      = 64 * 1024
+	streamCopyChunkSize        = 64 << 10
 )
 
 var rootBucketPrefix = []byte{bucketLeafSep}
@@ -350,4 +352,76 @@ func removeGeneration(dir string) (err error) {
 	}
 
 	return syncDirectory(filepath.Dir(dir))
+}
+
+func mapStreamWriteErr(err error) (out error) {
+	if errors.Is(err, valuelog.ErrInvalidRecord) {
+		return ErrValueTooLarge
+	}
+
+	return err
+}
+
+func runStreamCallback(sw *scopedWriter, fn func(w io.Writer) error) (err error, panicked bool, panicVal any) {
+	defer func() {
+		sw.invalidate()
+		if r := recover(); r != nil {
+			panicked = true
+			panicVal = r
+		}
+	}()
+
+	return fn(sw), false, nil
+}
+
+func copyCompactionStreamRefs(src, dst *valuelog.Log, muts []tree.Mutation) (err error) {
+	var copyBuf []byte
+	for i := range muts {
+		if muts[i].Remove || !muts[i].HasRef {
+			continue
+		}
+		if copyBuf == nil {
+			copyBuf = make([]byte, streamCopyChunkSize)
+		}
+
+		var ref valuelog.Ref
+		if ref, err = copyStreamRef(src, dst, muts[i].Key, muts[i].Ref, copyBuf); err != nil {
+			return err
+		}
+
+		muts[i].Ref = ref
+	}
+
+	return nil
+}
+
+func copyStreamRef(src, dst *valuelog.Log, key []byte, srcRef valuelog.Ref, copyBuf []byte) (ref valuelog.Ref, err error) {
+	var (
+		mapped  []byte
+		section *io.SectionReader
+		sw      *valuelog.StreamWriter
+	)
+
+	if mapped, section, err = src.OpenValueSection(key, srcRef, true); err != nil {
+		return ref, err
+	}
+	if sw, err = dst.BeginStream(key); err != nil {
+		return ref, err
+	}
+
+	switch section {
+	case nil:
+		_, err = sw.Write(mapped)
+	default:
+		_, err = io.CopyBuffer(sw, section, copyBuf)
+	}
+	if err != nil {
+		return ref, errors.Join(err, sw.Abort())
+	}
+
+	if ref, err = sw.Commit(); err != nil {
+		return ref, errors.Join(err, sw.Abort())
+	}
+
+	return ref, nil
 }

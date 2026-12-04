@@ -70,6 +70,7 @@ type Editor struct {
 	branchTasks []branchEditTask
 	subs        []*Editor
 	logged      bool
+	preLogged   bool
 }
 
 // Reset prepares the editor for a new copy-on-write edit while reusing its
@@ -92,6 +93,7 @@ func (t *Editor) Reset(read Reader, root uint64) {
 		sub.Reset(read, 0)
 	}
 	t.logged = false
+	t.preLogged = false
 }
 
 // Retired returns the unique physical page offsets replaced, emptied, or
@@ -284,6 +286,9 @@ func (t *Editor) applySortedParallel(muts []Mutation) (handled bool, err error) 
 
 	for w := range workers {
 		t.retired = append(t.retired, t.subs[w].retired...)
+		if t.subs[w].preLogged {
+			t.preLogged = true
+		}
 	}
 
 	for j := range t.branchTasks {
@@ -800,9 +805,16 @@ func (t *Editor) editLeaf(n *editedNode, m Mutation) (changed bool) {
 		return true
 	}
 
-	var c = cell{key: m.Key, value: m.Value}
-	if len(m.Value) > valuelog.InlineLimit {
-		c.ref.Length = uint32(len(m.Value))
+	var c cell
+	switch m.HasRef {
+	case true:
+		c = cell{key: m.Key, ref: m.Ref}
+		t.preLogged = true
+	default:
+		c = cell{key: m.Key, value: m.Value}
+		if len(m.Value) > valuelog.InlineLimit {
+			c.ref.Length = uint32(len(m.Value))
+		}
 	}
 
 	var (
@@ -966,7 +978,7 @@ func (t *Editor) EncodePages(alloc *disk.PageAllocator, appendValue func([]byte,
 func (t *Editor) PlanPages(alloc *disk.PageAllocator, appendValue func([]byte, []byte) (valuelog.Ref, error)) (root uint64, offsets []uint64, logged bool, err error) {
 	t.offsets = t.offsets[:0]
 	t.tasks = t.tasks[:0]
-	t.logged = false
+	t.logged = t.preLogged
 	if root, err = t.flatten(t.root, alloc, appendValue); err != nil {
 		return 0, nil, false, err
 	}

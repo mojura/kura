@@ -124,3 +124,64 @@ func growScratch(scratch *[]byte, size int) (buf []byte) {
 
 	return (*scratch)[:size]
 }
+
+// crc32Combine combines two CRC32C (Castagnoli) checksums where crc1 is the
+// checksum of block 1 and crc2 is the checksum of block 2 of length len2.
+func crc32Combine(crc1, crc2 uint32, len2 int64) (out uint32) {
+	if len2 <= 0 {
+		return crc1
+	}
+
+	var (
+		even [32]uint32
+		odd  [32]uint32
+		row  uint32 = 1
+	)
+
+	odd[0] = crc32.Castagnoli
+	for n := 1; n < 32; n++ {
+		odd[n] = row
+		row <<= 1
+	}
+
+	gf2MatrixSquare(&even, &odd)
+	gf2MatrixSquare(&odd, &even)
+
+	for len2 != 0 {
+		gf2MatrixSquare(&even, &odd)
+		if len2&1 != 0 {
+			crc1 = gf2MatrixTimes(&even, crc1)
+		}
+		len2 >>= 1
+		if len2 == 0 {
+			break
+		}
+
+		gf2MatrixSquare(&odd, &even)
+		if len2&1 != 0 {
+			crc1 = gf2MatrixTimes(&odd, crc1)
+		}
+		len2 >>= 1
+	}
+
+	return crc1 ^ crc2
+}
+
+func gf2MatrixTimes(mat *[32]uint32, vec uint32) (sum uint32) {
+	var idx int
+	for vec != 0 {
+		if vec&1 != 0 {
+			sum ^= mat[idx]
+		}
+		vec >>= 1
+		idx++
+	}
+
+	return sum
+}
+
+func gf2MatrixSquare(square, mat *[32]uint32) {
+	for n := range 32 {
+		square[n] = gf2MatrixTimes(mat, mat[n])
+	}
+}

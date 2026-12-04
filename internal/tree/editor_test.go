@@ -3,6 +3,7 @@ package tree
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"math/rand"
 	"slices"
 	"testing"
@@ -663,4 +664,65 @@ func Test_Editor_ApplySorted(t *testing.T) {
 		unsplitBatch[i] = Mutation{Key: key, Value: make([]byte, 46)}
 	}
 	applyPair(unsplitBatch)
+}
+
+func Test_Editor_PreWrittenRef(t *testing.T) {
+	var (
+		pages = make(map[uint64]*disk.Page)
+		read  = Reader(func(offset uint64) (*disk.Page, error) {
+			p, ok := pages[offset]
+			if !ok {
+				return nil, errInvalidNode
+			}
+			return p, nil
+		})
+		nextOffset uint64 = disk.DataStart
+		wantRef           = valuelog.Ref{Offset: 1234, Length: valuelog.InlineLimit + 100}
+		appends    int
+	)
+
+	var appendValue = func(k, v []byte) (valuelog.Ref, error) {
+		appends++
+		return valuelog.Ref{Offset: 9999, Length: uint32(len(v))}, nil
+	}
+
+	var edit = MakeEditor(read, 0)
+	if err := edit.Apply(Mutation{Key: []byte("blob"), Ref: wantRef, HasRef: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	root, encoded, logged, err := edit.Encode(nextOffset, appendValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !logged {
+		t.Fatal("Encode returned logged=false for pre-written Ref, want true")
+	}
+	if appends != 0 {
+		t.Fatalf("appendValue called %d times for pre-written Ref, want 0", appends)
+	}
+
+	for off := nextOffset; len(encoded) > 0; off += disk.PageSize {
+		var p disk.Page
+		copy(p[:], encoded[:disk.PageSize])
+		pages[off] = &p
+		encoded = encoded[disk.PageSize:]
+	}
+
+	entry, found, err := read.Get(root, []byte("blob"))
+	if err != nil || !found {
+		t.Fatalf("Get(blob) = (%+v, %t, %v)", entry, found, err)
+	}
+	if entry.Ref != wantRef || len(entry.Value) != 0 {
+		t.Fatalf("entry = %+v, want Ref=%+v and empty Value", entry, wantRef)
+	}
+
+	// Reject invalid pre-written Ref with length <= InlineLimit.
+	edit.Reset(read, root)
+	if err = edit.Apply(Mutation{Key: []byte("bad"), Ref: valuelog.Ref{Offset: 10, Length: valuelog.InlineLimit}, HasRef: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err = edit.Encode(nextOffset+disk.PageSize, appendValue); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("Encode with invalid Ref returned %v, want errInvalidNode", err)
+	}
 }

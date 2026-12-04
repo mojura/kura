@@ -114,6 +114,14 @@ func (v *Log) Append(key, value []byte) (ref Ref, err error) {
 	return v.appendRecord(offset, length, key, value)
 }
 
+// BeginStream starts a single-writer streaming append for key at the current
+// log end. The log's committed extent is not advanced until Commit succeeds, so
+// concurrent readers never observe uncommitted bytes. Call Commit or Abort to
+// finish the stream.
+func (v *Log) BeginStream(key []byte) (sw *StreamWriter, err error) {
+	return newStreamWriter(v, key)
+}
+
 func (v *Log) appendRecord(offset uint64, length int, key, value []byte) (ref Ref, err error) {
 	var record = make([]byte, length)
 	encodeRecord(record, key, value)
