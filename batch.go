@@ -3,6 +3,7 @@ package kura
 import (
 	"slices"
 
+	"github.com/mojura/enkodo"
 	"github.com/mojura/kura/internal/tree"
 )
 
@@ -37,6 +38,27 @@ func (b *Batch) Bucket(name ...string) (bb *BatchBucket) {
 // batch's internal buffer.
 func (b *Batch) Put(key, value []byte) {
 	b.putPrefixed(nil, key, value)
+}
+
+// PutValue encodes val with enkodo and appends a key/value write to the batch.
+// It returns ErrNilValue if val is nil.
+func (b *Batch) PutValue(key []byte, val enkodo.Encodee) (err error) {
+	if val == nil {
+		return ErrNilValue
+	}
+	if b == nil {
+		return nil
+	}
+
+	var w = getEnkodoWriter()
+	defer putEnkodoWriter(w)
+
+	if err = w.Encode(val); err != nil {
+		return err
+	}
+
+	b.putPrefixed(nil, key, w.Bytes())
+	return nil
 }
 
 // Delete appends a key removal to the batch, copying key into the batch's

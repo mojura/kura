@@ -3,6 +3,7 @@ package kura
 import (
 	"io"
 
+	"github.com/mojura/enkodo"
 	"github.com/mojura/kura/internal/tree"
 )
 
@@ -41,6 +42,27 @@ func (b *Bucket) Put(key, value []byte) (err error) {
 	return b.store.Put(frameBucketKey(b.prefix, key), value)
 }
 
+// PutValue encodes val with enkodo and commits the resulting bytes under key in
+// the bucket. It returns ErrClosed if the bucket has no backing store or
+// ErrNilValue if val is nil.
+func (b *Bucket) PutValue(key []byte, val enkodo.Encodee) (err error) {
+	if b == nil || b.store == nil {
+		return ErrClosed
+	}
+	if val == nil {
+		return ErrNilValue
+	}
+
+	var w = getEnkodoWriter()
+	defer putEnkodoWriter(w)
+
+	if err = w.Encode(val); err != nil {
+		return err
+	}
+
+	return b.Put(key, w.Bytes())
+}
+
 // Get returns a caller-owned copy of the value for key in the bucket.
 // It returns ErrNotFound when the key is absent.
 func (b *Bucket) Get(key []byte) (val []byte, err error) {
@@ -50,6 +72,23 @@ func (b *Bucket) Get(key []byte) (val []byte, err error) {
 
 	var stackBuf [bucketKeyStackSize]byte
 	return b.store.Get(joinPrefix(&stackBuf, b.prefix, key))
+}
+
+// GetValue reads the value for key in the bucket and decodes it into dst using
+// enkodo without copying the raw value slice. It returns ErrClosed if the
+// bucket has no backing store, ErrNilValue if dst is nil, or ErrNotFound when
+// the key is absent.
+func (b *Bucket) GetValue(key []byte, dst enkodo.Decodee) (err error) {
+	if b == nil || b.store == nil {
+		return ErrClosed
+	}
+	if dst == nil {
+		return ErrNilValue
+	}
+
+	return b.View(key, func(raw []byte) error {
+		return enkodo.Unmarshal(raw, dst)
+	})
 }
 
 // Delete removes key from the bucket if present.

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/mojura/enkodo"
 	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/tree"
 )
@@ -29,6 +30,8 @@ var (
 	ErrValueTooLarge = errors.New("value exceeds the supported log record size")
 	// ErrInvalidSyncMode indicates an unrecognized Options.SyncMode value.
 	ErrInvalidSyncMode = errors.New("invalid sync mode")
+	// ErrNilValue indicates that a nil enkodo value was passed to an encode or decode method.
+	ErrNilValue = errors.New("value must not be nil")
 )
 
 // NewStore opens or creates a store directory under an existing parent using
@@ -219,6 +222,36 @@ func (s *Store) Put(key, value []byte) (err error) {
 	}
 
 	return s.write([]tree.Mutation{{Key: key, Value: value}})
+}
+
+// PutValue encodes val with enkodo and commits the resulting bytes under key.
+// It returns ErrNilValue if val is nil.
+func (s *Store) PutValue(key []byte, val enkodo.Encodee) (err error) {
+	if val == nil {
+		return ErrNilValue
+	}
+
+	var w = getEnkodoWriter()
+	defer putEnkodoWriter(w)
+
+	if err = w.Encode(val); err != nil {
+		return err
+	}
+
+	return s.Put(key, w.Bytes())
+}
+
+// GetValue reads the value for key and decodes it into dst using enkodo without
+// copying the raw value slice. It returns ErrNilValue if dst is nil or
+// ErrNotFound when the key is absent.
+func (s *Store) GetValue(key []byte, dst enkodo.Decodee) (err error) {
+	if dst == nil {
+		return ErrNilValue
+	}
+
+	return s.View(key, func(raw []byte) error {
+		return enkodo.Unmarshal(raw, dst)
+	})
 }
 
 // Delete removes key if present, with durability governed by Options.SyncMode.
