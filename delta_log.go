@@ -7,7 +7,10 @@ import (
 	"github.com/mojura/kura/internal/tree"
 )
 
-const maxRetainedDeltaBytes = 4 << 20
+const (
+	maxRetainedDeltaBytes   = 4 << 20
+	maxRetainedDeltaEntries = 16 << 10
+)
 
 type deltaEntry struct {
 	keyOff int
@@ -42,8 +45,11 @@ func (d *deltaLog) stop() {
 	clear(d.muts)
 	d.muts = d.muts[:0]
 	d.order = d.order[:0]
-	switch cap(d.buf) > maxRetainedDeltaBytes {
-	case true:
+	switch {
+	case cap(d.buf) > maxRetainedDeltaBytes ||
+		cap(d.entries) > maxRetainedDeltaEntries ||
+		cap(d.muts) > maxRetainedDeltaEntries ||
+		cap(d.order) > maxRetainedDeltaEntries:
 		d.buf = nil
 		d.entries = nil
 		d.muts = nil
