@@ -154,6 +154,66 @@ func Test_packNode_invalidCells(t *testing.T) {
 	}
 }
 
+func Test_packSortedNode(t *testing.T) {
+	var cases = []struct {
+		name  string
+		kind  nodeType
+		cells []cell
+	}{
+		{name: "empty leaf", kind: nodeLeaf},
+		{
+			name: "leaf",
+			kind: nodeLeaf,
+			cells: []cell{
+				{key: []byte("ab"), value: []byte("xy")},
+				{key: []byte("abcd"), ref: valuelog.Ref{Offset: 0x0102030405060708, Length: 512}},
+			},
+		},
+		{
+			name: "branch",
+			kind: nodeBranch,
+			cells: []cell{
+				{child: disk.DataStart},
+				{key: []byte("mid"), child: disk.DataStart + disk.PageSize},
+			},
+		},
+	}
+
+	for _, tt := range cases {
+		t.Run(tt.name, func(subtest *testing.T) {
+			var want, got disk.Page
+			for i := range got {
+				got[i] = 0xff
+			}
+
+			if err := packNode(&want, tt.kind, tt.cells); err != nil {
+				subtest.Fatal(err)
+			}
+
+			if err := packSortedNode(&got, tt.kind, tt.cells, nodeSize(tt.kind, tt.cells)); err != nil {
+				subtest.Fatal(err)
+			}
+
+			if got != want {
+				subtest.Fatal("packSortedNode output differs from packNode")
+			}
+		})
+	}
+
+	var p disk.Page
+	if err := packSortedNode(&p, nodeBranch, nil, nodeHeaderSize); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("empty branch error = %v, want %v", err, errInvalidNode)
+	}
+
+	if err := packSortedNode(&p, nodeLeaf, []cell{{key: make([]byte, MaxKeySize+1)}}, nodeHeaderSize+slotSize+keyLengthSize+MaxKeySize+1+valueFlagSize); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("oversized key error = %v, want %v", err, errInvalidNode)
+	}
+
+	if err := packSortedNode(&p, nodeLeaf, nil, disk.PageSize+1); !errors.Is(err, errNodeTooLarge) {
+		t.Fatalf("oversized usedSize error = %v, want %v", err, errNodeTooLarge)
+	}
+}
+
 func packTestNode(t *testing.T, p *disk.Page, kind nodeType, cells []cell) (n Node) {
 	t.Helper()
 	if err := packNode(p, kind, cells); err != nil {

@@ -26,7 +26,11 @@ type cell struct {
 }
 
 func (c cell) size(kind nodeType) (size int) {
-	var keySize = slotSize + keyLengthSize + len(c.key)
+	return slotSize + c.payloadSize(kind)
+}
+
+func (c cell) payloadSize(kind nodeType) (size int) {
+	var keySize = keyLengthSize + len(c.key)
 	switch {
 	case kind == nodeBranch:
 		return keySize + childSize
@@ -53,17 +57,35 @@ func (c cell) valid(kind nodeType) (valid bool) {
 }
 
 func (c cell) encode(kind nodeType, dst []byte) {
-	binary.LittleEndian.PutUint16(dst, uint16(len(c.key)))
-	copy(dst[keyLengthSize:], c.key)
-	var body = dst[keyLengthSize+len(c.key):]
+	var keyLen = len(c.key)
+	if uint(keyLen) > MaxKeySize || len(dst) < keyLengthSize+keyLen {
+		return
+	}
+
+	var keyEnd = keyLengthSize + keyLen
+	binary.LittleEndian.PutUint16(dst[:keyLengthSize], uint16(keyLen))
+	copy(dst[keyLengthSize:keyEnd], c.key)
+	var body = dst[keyEnd:]
 	switch {
 	case kind == nodeBranch:
-		binary.LittleEndian.PutUint64(body, c.child)
+		if len(body) < childSize {
+			return
+		}
+
+		binary.LittleEndian.PutUint64(body[:childSize], c.child)
 	case c.ref.Length != 0:
+		if len(body) < valueFlagSize+valueRefSize {
+			return
+		}
+
 		body[0] = externalFlag
 		binary.LittleEndian.PutUint64(body[1:9], c.ref.Offset)
 		binary.LittleEndian.PutUint32(body[9:13], c.ref.Length)
 	default:
+		if len(body) < valueFlagSize {
+			return
+		}
+
 		body[0] = byte(len(c.value))
 		copy(body[valueFlagSize:], c.value)
 	}

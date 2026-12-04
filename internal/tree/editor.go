@@ -251,14 +251,8 @@ func (t *Editor) load(offset uint64) (out editedNode, err error) {
 		cells: t.allocCells(n.count, n.count+1),
 		size:  nodeHeaderSize + n.count*slotSize + disk.PageSize - n.free,
 	}
-	for i := range out.cells {
-		if out.cells[i], err = n.cell(i); err != nil {
-			return editedNode{}, err
-		}
-
-		if out.cells[i].child >= offset {
-			return editedNode{}, errInvalidNode
-		}
+	if err = n.decodeCells(out.cells, offset); err != nil {
+		return editedNode{}, err
 	}
 
 	return out, nil
@@ -364,7 +358,7 @@ func (t *Editor) flatten(offset, nextOffset uint64, appendValue func([]byte, []b
 		t.packed = slices.Grow(t.packed, disk.PageSize)
 	}
 	t.packed = t.packed[:end]
-	if err = packNode((*disk.Page)(t.packed[start:end]), n.kind, n.cells); err != nil {
+	if err = packSortedNode((*disk.Page)(t.packed[start:end]), n.kind, n.cells, n.size); err != nil {
 		return 0, err
 	}
 
