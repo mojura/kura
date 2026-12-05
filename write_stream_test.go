@@ -84,6 +84,7 @@ func Test_Store_Write_InlineAndBoundary(t *testing.T) {
 						return writeErr
 					}
 				}
+
 				return nil
 			}); err != nil {
 				t.Fatalf("Write(%s) error: %v", tt.name, err)
@@ -160,6 +161,7 @@ func Test_Store_Write_LargeMultiSegment(t *testing.T) {
 			for i := range n {
 				chunk[i] = byte(i) ^ seq
 			}
+
 			seq++
 			writeHash.Write(chunk[:n])
 			if _, writeErr := w.Write(chunk[:n]); writeErr != nil {
@@ -167,6 +169,7 @@ func Test_Store_Write_LargeMultiSegment(t *testing.T) {
 			}
 			rem -= n
 		}
+
 		return nil
 	}); err != nil {
 		t.Fatalf("Write large blob error: %v", err)
@@ -520,6 +523,7 @@ func Test_Store_Write_PersistAcrossReopen(t *testing.T) {
 				return wErr
 			}
 		}
+
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -669,6 +673,7 @@ func Test_Store_Write_ConcurrentCompactAndRead(t *testing.T) {
 							return wErr
 						}
 					}
+
 					return nil
 				}); err != nil {
 					t.Errorf("writer %d iter %d Write error: %v", id, i, err)
