@@ -896,6 +896,7 @@ func Test_Store_ConcurrentTransactions(t *testing.T) {
 					for it.Next() {
 						count++
 					}
+
 					if cErr := errors.Join(it.Err(), it.Close()); cErr != nil {
 						return cErr
 					}
@@ -1483,6 +1484,7 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 				for it.Next() {
 					tail = append(tail, string(it.KeyView())+"="+string(it.ValueView()))
 				}
+
 				if err = it.Err(); err != nil {
 					return err
 				}

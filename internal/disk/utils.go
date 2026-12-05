@@ -14,6 +14,25 @@ func ValidOffset(offset uint64) (valid bool) {
 	return offset >= DataStart && offset%PageSize == 0 && offset <= math.MaxInt64-PageSize
 }
 
+func hasUnsupportedMagic(p *Page) (magic string, ok bool) {
+	if string(p[:4]) != metaMagicPrefix {
+		return "", false
+	}
+
+	for _, b := range p[4:8] {
+		if b < '0' || b > '9' {
+			return "", false
+		}
+	}
+
+	magic = string(p[:8])
+	if magic == metaMagic {
+		return "", false
+	}
+
+	return magic, true
+}
+
 func openFlags(create bool) (flags int) {
 	switch create {
 	case true:
