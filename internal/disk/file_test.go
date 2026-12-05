@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -145,6 +146,122 @@ func Test_File_rejectsInvalidSuperblocks(t *testing.T) {
 
 	if _, err := NewFile(path, false); !errors.Is(err, errInvalidSuperblocks) {
 		t.Fatalf("newDisk error = %v, want %v", err, errInvalidSuperblocks)
+	}
+}
+
+func Test_File_formatVersionGuard(t *testing.T) {
+	type testcase struct {
+		name        string
+		slot0Magic  string
+		slot1Magic  string
+		keepValid0  bool
+		keepValid1  bool
+		wantErr     error
+		wantContain string
+		wantTxID    uint64
+	}
+
+	var tests = []testcase{
+		{
+			name:        "older format KURA0001",
+			slot0Magic:  "KURA0001",
+			slot1Magic:  "KURA0001",
+			wantErr:     ErrUnsupportedFormatVersion,
+			wantContain: "KURA0001",
+		},
+		{
+			name:        "future format KURA0003",
+			slot0Magic:  "KURA0003",
+			slot1Magic:  "KURA0003",
+			wantErr:     ErrUnsupportedFormatVersion,
+			wantContain: "KURA0003",
+		},
+		{
+			name:        "unsupported magic in slot 1 only",
+			slot0Magic:  "\x00\x00\x00\x00\x00\x00\x00\x00",
+			slot1Magic:  "KURA0001",
+			wantErr:     ErrUnsupportedFormatVersion,
+			wantContain: "KURA0001",
+		},
+		{
+			name:       "garbage bytes",
+			slot0Magic: "GARBAGE!",
+			slot1Magic: "GARBAGE!",
+			wantErr:    errInvalidSuperblocks,
+		},
+		{
+			name:       "non-digit KURA prefix",
+			slot0Magic: "KURAxxxx",
+			slot1Magic: "KURAxxxx",
+			wantErr:    errInvalidSuperblocks,
+		},
+		{
+			name:       "zero bytes",
+			slot0Magic: "\x00\x00\x00\x00\x00\x00\x00\x00",
+			slot1Magic: "\x00\x00\x00\x00\x00\x00\x00\x00",
+			wantErr:    errInvalidSuperblocks,
+		},
+		{
+			name:       "valid slot 0 with mismatched slot 1",
+			keepValid0: true,
+			slot1Magic: "KURA0001",
+			wantTxID:   2,
+		},
+		{
+			name:       "mismatched slot 0 with valid slot 1",
+			slot0Magic: "KURA0003",
+			keepValid1: true,
+			wantTxID:   1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var path = filepath.Join(t.TempDir(), "index")
+			d := openTestDisk(t, path, true)
+			var page [PageSize]byte
+			if err := d.Commit(d.nextOffset, page[:]); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.Commit(d.nextOffset, page[:]); err != nil {
+				t.Fatal(err)
+			}
+
+			if !tt.keepValid0 {
+				if _, err := d.file.WriteAt([]byte(tt.slot0Magic), 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tt.keepValid1 {
+				if _, err := d.file.WriteAt([]byte(tt.slot1Magic), PageSize); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			closeTestDisk(t, d)
+
+			reopened, err := NewFile(path, false)
+			if tt.wantErr != nil {
+				if reopened != nil {
+					closeTestDisk(t, reopened)
+				}
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("NewFile error = %v, want %v", err, tt.wantErr)
+				}
+				if tt.wantContain != "" && !strings.Contains(err.Error(), tt.wantContain) {
+					t.Fatalf("NewFile error = %q, want substring %q", err.Error(), tt.wantContain)
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("NewFile unexpected error: %v", err)
+			}
+			defer closeTestDisk(t, reopened)
+			if reopened.Metadata().TxID != tt.wantTxID {
+				t.Fatalf("recovered TxID = %d, want %d", reopened.Metadata().TxID, tt.wantTxID)
+			}
+		})
 	}
 }
 

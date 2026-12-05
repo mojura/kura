@@ -107,6 +107,89 @@ func Test_Store_RecoverValueLog(t *testing.T) {
 	assertStoreValue(t, s, key, second)
 }
 
+func Test_NewStore_unsupportedFormatVersion(t *testing.T) {
+	type testcase struct {
+		name  string
+		magic string
+	}
+
+	var tests = []testcase{
+		{name: "older format KURA0001", magic: "KURA0001"},
+		{name: "future format KURA0003", magic: "KURA0003"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				dir   = t.TempDir()
+				key   = []byte("k")
+				value = []byte("v")
+			)
+
+			s, err := NewStore(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = s.Put(key, value); err != nil {
+				_ = s.Close()
+				t.Fatal(err)
+			}
+
+			var indexPath = filepath.Join(s.live.Load().generation.dir, indexFile)
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			var origHeader [disk.DataStart]byte
+			f, err := os.OpenFile(indexPath, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.ReadAt(origHeader[:], 0); err != nil {
+				_ = f.Close()
+				t.Fatal(err)
+			}
+			for _, off := range []int64{0, disk.PageSize} {
+				if _, err = f.WriteAt([]byte(tt.magic), off); err != nil {
+					_ = f.Close()
+					t.Fatal(err)
+				}
+			}
+
+			if err = f.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			reopened, openErr := NewStore(dir)
+			if reopened != nil {
+				_ = reopened.Close()
+			}
+			if !errors.Is(openErr, ErrUnsupportedFormatVersion) {
+				t.Fatalf("NewStore error = %v, want %v", openErr, ErrUnsupportedFormatVersion)
+			}
+			if !strings.Contains(openErr.Error(), tt.magic) {
+				t.Fatalf("NewStore error = %q, want format %q", openErr.Error(), tt.magic)
+			}
+
+			// Restore valid superblocks and verify the store lock was released.
+			f, err = os.OpenFile(indexPath, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = f.WriteAt(origHeader[:], 0); err != nil {
+				_ = f.Close()
+				t.Fatal(err)
+			}
+			if err = f.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			s = openTestStore(t, dir)
+			assertStoreValue(t, s, key, value)
+		})
+	}
+}
+
 func Test_Store_MixedTreeEdits(t *testing.T) {
 	s := openTestStore(t, t.TempDir())
 	var model = make(map[string][]byte)
