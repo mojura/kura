@@ -46,7 +46,7 @@ func (w *scopedWriter) Write(p []byte) (written int, err error) {
 		return written, nil
 	}
 
-	if w.n+len(p) <= valuelog.InlineLimit {
+	if len(p) <= valuelog.InlineLimit-w.n {
 		var copied = copy(w.buf[w.n:], p)
 		w.n += copied
 		return copied, nil

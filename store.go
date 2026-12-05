@@ -37,6 +37,10 @@ var (
 	ErrTxNotWritable = errors.New("transaction is not writable")
 	// ErrTxClosed indicates a transaction was used after its callback returned.
 	ErrTxClosed = errors.New("transaction is closed")
+	// ErrUnsupportedFormatVersion indicates that an existing store directory uses
+	// an incompatible on-disk format version (such as pre-[0x00] root-key framing
+	// or a newer format version than this binary supports).
+	ErrUnsupportedFormatVersion = errors.New("unsupported store format version")
 )
 
 // NewStore opens or creates a store directory under an existing parent using
