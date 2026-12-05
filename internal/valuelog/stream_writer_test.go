@@ -23,27 +23,34 @@ func Test_crc32Combine(t *testing.T) {
 		{name: "first_empty", len1: 0, len2: 65},
 		{name: "second_empty", len1: 6, len2: 0},
 		{name: "one_byte", len1: 6, len2: 1},
-		{name: "inline_boundary_plus_one", len1: 6, len2: InlineLimit + 1},
+		{name: "inline_limit_minus_one", len1: 10, len2: InlineLimit - 1},
+		{name: "inline_limit", len1: 10, len2: InlineLimit},
+		{name: "inline_boundary_plus_one", len1: 10, len2: InlineLimit + 1},
 		{name: "four_kb", len1: 6, len2: 4 << 10},
+		{name: "sixty_four_kb", len1: 17, len2: 64 << 10},
 		{name: "one_mb", len1: 6, len2: 1 << 20},
+		{name: "four_mb_plus_one", len1: 17, len2: (4 << 20) + 1},
 	}
 
 	var rng = rand.New(rand.NewPCG(42, 99))
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var (
-				part1 = make([]byte, tt.len1)
-				part2 = make([]byte, tt.len2)
+				part1    = make([]byte, tt.len1)
+				part2    = make([]byte, tt.len2)
+				combined = make([]byte, tt.len1+tt.len2)
 			)
 
 			fillRandom(rng, part1)
 			fillRandom(rng, part2)
+			copy(combined, part1)
+			copy(combined[tt.len1:], part2)
 
 			var (
 				crc1 = crc32.Checksum(part1, castagnoliTable)
 				crc2 = crc32.Checksum(part2, castagnoliTable)
 				got  = crc32Combine(crc1, crc2, int64(len(part2)))
-				want = crc32.Update(crc1, castagnoliTable, part2)
+				want = crc32.Checksum(combined, castagnoliTable)
 			)
 
 			if got != want {
@@ -55,20 +62,23 @@ func Test_crc32Combine(t *testing.T) {
 	t.Run("random_lengths", func(t *testing.T) {
 		for range 128 {
 			var (
-				len1  = rng.IntN(64)
-				len2  = rng.IntN(8 << 10)
-				part1 = make([]byte, len1)
-				part2 = make([]byte, len2)
+				len1     = rng.IntN(64)
+				len2     = rng.IntN(8 << 10)
+				part1    = make([]byte, len1)
+				part2    = make([]byte, len2)
+				combined = make([]byte, len1+len2)
 			)
 
 			fillRandom(rng, part1)
 			fillRandom(rng, part2)
+			copy(combined, part1)
+			copy(combined[len1:], part2)
 
 			var (
 				crc1 = crc32.Checksum(part1, castagnoliTable)
 				crc2 = crc32.Checksum(part2, castagnoliTable)
 				got  = crc32Combine(crc1, crc2, int64(len(part2)))
-				want = crc32.Update(crc1, castagnoliTable, part2)
+				want = crc32.Checksum(combined, castagnoliTable)
 			)
 
 			if got != want {

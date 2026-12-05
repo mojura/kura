@@ -704,3 +704,382 @@ func Test_Store_Write_ConcurrentCompactAndRead(t *testing.T) {
 		return true
 	})
 }
+
+func Test_Store_And_Bucket_Write_RollbackBoundaries(t *testing.T) {
+	const (
+		segmentSize    = 4 << 20
+		fiveMiBPayload = 5 << 20
+	)
+
+	type testcase struct {
+		name      string
+		useBucket bool
+		doPanic   bool
+		chunks    []int
+	}
+
+	var tests = []testcase{
+		{name: "store_error_64B", useBucket: false, doPanic: false, chunks: []int{32, 32}},
+		{name: "store_panic_64B", useBucket: false, doPanic: true, chunks: []int{32, 32}},
+		{name: "store_error_65B", useBucket: false, doPanic: false, chunks: []int{40, 25}},
+		{name: "store_panic_65B", useBucket: false, doPanic: true, chunks: []int{40, 25}},
+		{name: "store_error_straddle_4MiB", useBucket: false, doPanic: false, chunks: []int{segmentSize - 512, 1536}},
+		{name: "store_panic_straddle_4MiB", useBucket: false, doPanic: true, chunks: []int{segmentSize - 512, 1536}},
+		{name: "store_error_5MiB", useBucket: false, doPanic: false, chunks: []int{2 << 20, 2 << 20, 1 << 20}},
+		{name: "store_panic_5MiB", useBucket: false, doPanic: true, chunks: []int{2 << 20, 2 << 20, 1 << 20}},
+		{name: "bucket_error_64B", useBucket: true, doPanic: false, chunks: []int{30, 34}},
+		{name: "bucket_panic_64B", useBucket: true, doPanic: true, chunks: []int{30, 34}},
+		{name: "bucket_error_65B", useBucket: true, doPanic: false, chunks: []int{64, 1}},
+		{name: "bucket_panic_65B", useBucket: true, doPanic: true, chunks: []int{64, 1}},
+		{name: "bucket_error_straddle_4MiB", useBucket: true, doPanic: false, chunks: []int{segmentSize - 256, 1280}},
+		{name: "bucket_panic_straddle_4MiB", useBucket: true, doPanic: true, chunks: []int{segmentSize - 256, 1280}},
+		{name: "bucket_error_5MiB", useBucket: true, doPanic: false, chunks: []int{fiveMiBPayload}},
+		{name: "bucket_panic_5MiB", useBucket: true, doPanic: true, chunks: []int{fiveMiBPayload}},
+	}
+
+	var wantErr = errors.New("aborted stream write")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				dir = t.TempDir()
+				s   = openTestStoreWithOptions(t, dir, Options{VerifyValueChecksum: true, SyncMode: SyncNone})
+				b   = s.Bucket("streams", "nested")
+			)
+
+			var (
+				baseKey = []byte("existing-base")
+				baseVal = makePattern(1024, 0x21)
+				newKey  = []byte("aborted-new")
+			)
+
+			switch tt.useBucket {
+			case true:
+				if err := b.Put(baseKey, baseVal); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := s.Put(baseKey, baseVal); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			var valueLogSize = func() int64 {
+				t.Helper()
+				var logPath = filepath.Join(s.live.Load().generation.dir, valueFile)
+				info, err := os.Stat(logPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return info.Size()
+			}
+
+			var (
+				beforeStats = s.Stats().ValueLogBytes
+				beforeFile  = valueLogSize()
+			)
+
+			runTargetWrite := func(key []byte, fn func(w io.Writer) error) error {
+				switch tt.useBucket {
+				case true:
+					return b.Write(key, fn)
+				default:
+					return s.Write(key, fn)
+				}
+			}
+
+			// Abort on both an existing key overwrite and a brand-new key.
+			for _, targetKey := range [][]byte{baseKey, newKey} {
+				var (
+					recovered any
+					writeErr  error
+				)
+
+				func() {
+					defer func() {
+						recovered = recover()
+					}()
+
+					writeErr = runTargetWrite(targetKey, func(w io.Writer) error {
+						for _, sz := range tt.chunks {
+							if _, err := w.Write(bytes.Repeat([]byte{0x5c}, sz)); err != nil {
+								return err
+							}
+						}
+
+						if tt.doPanic {
+							panic("stream callback panic")
+						}
+						return wantErr
+					})
+				}()
+
+				switch tt.doPanic {
+				case true:
+					if recovered != "stream callback panic" {
+						t.Fatalf("panic value = %v, want %q", recovered, "stream callback panic")
+					}
+				default:
+					if !errors.Is(writeErr, wantErr) {
+						t.Fatalf("Write error = %v, want %v", writeErr, wantErr)
+					}
+				}
+
+				if got := s.Stats().ValueLogBytes; got != beforeStats {
+					t.Fatalf("ValueLogBytes = %d, want %d", got, beforeStats)
+				}
+				if got := valueLogSize(); got != beforeFile {
+					t.Fatalf("values.log size = %d, want %d", got, beforeFile)
+				}
+			}
+
+			// Verify no dangling HasRef or mutated state.
+			var (
+				gotBase []byte
+				gotErr  error
+			)
+
+			switch tt.useBucket {
+			case true:
+				gotBase, gotErr = b.Get(baseKey)
+			default:
+				gotBase, gotErr = s.Get(baseKey)
+			}
+
+			if gotErr != nil || !bytes.Equal(gotBase, baseVal) {
+				t.Fatalf("base key = (len=%d, %v), want len=%d", len(gotBase), gotErr, len(baseVal))
+			}
+
+			switch tt.useBucket {
+			case true:
+				_, gotErr = b.Get(newKey)
+			default:
+				_, gotErr = s.Get(newKey)
+			}
+
+			if !errors.Is(gotErr, ErrNotFound) {
+				t.Fatalf("aborted new key Get = %v, want ErrNotFound", gotErr)
+			}
+
+			// Subsequent Put, Write, Get, Read, and Compact all succeed cleanly.
+			var (
+				putKey   = []byte("after-put")
+				putVal   = makePattern(256, 0x33)
+				writeKey = []byte("after-write")
+				writeVal = makePattern(8<<10, 0x44)
+			)
+
+			switch tt.useBucket {
+			case true:
+				if err := b.Put(putKey, putVal); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Write(writeKey, func(w io.Writer) error {
+					_, err := w.Write(writeVal)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				assertBucketValue(t, b, putKey, putVal)
+				assertBucketValue(t, b, writeKey, writeVal)
+			default:
+				if err := s.Put(putKey, putVal); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Write(writeKey, func(w io.Writer) error {
+					_, err := w.Write(writeVal)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				assertStoreValue(t, s, putKey, putVal)
+				assertStoreRead(t, s, writeKey, writeVal)
+			}
+
+			if err := s.Compact(); err != nil {
+				t.Fatalf("Compact after rollback = %v", err)
+			}
+
+			switch tt.useBucket {
+			case true:
+				assertBucketValue(t, b, baseKey, baseVal)
+				assertBucketValue(t, b, writeKey, writeVal)
+			default:
+				assertStoreValue(t, s, baseKey, baseVal)
+				assertStoreRead(t, s, writeKey, writeVal)
+			}
+		})
+	}
+}
+
+func Test_Store_Write_CompactPhase2_HasRef(t *testing.T) {
+	const largeSize = (4 << 20) + (64 << 10)
+
+	var (
+		dir = t.TempDir()
+		s   = openTestStoreWithOptions(t, dir, Options{VerifyValueChecksum: true, SyncMode: SyncNone})
+	)
+
+	var (
+		seedKey = []byte("seed-existing")
+		seedVal = makePattern(2048, 0x12)
+		keepKey = []byte("phase2-keep-large")
+		keepVal = makePattern(largeSize, 0x34)
+		delKey  = []byte("phase2-write-then-del")
+		putKey  = []byte("phase2-write-then-put")
+		putVal  = []byte("coalesced-inline-final")
+		abortK  = []byte("phase2-aborted-write")
+		panicK  = []byte("phase2-panicked-write")
+	)
+
+	if err := s.Put(seedKey, seedVal); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(delKey, makePattern(512, 0x05)); err != nil {
+		t.Fatal(err)
+	}
+
+	writeChunked := func(key, payload []byte) error {
+		return s.Write(key, func(w io.Writer) error {
+			for off := 0; off < len(payload); off += 128 << 10 {
+				var end = min(off+(128<<10), len(payload))
+				if _, err := w.Write(payload[off:end]); err != nil {
+					return err
+				}
+			}
+
+			return nil
+		})
+	}
+
+	var (
+		abortErr   = errors.New("phase2 abort")
+		largeNoise = makePattern(largeSize, 0x77)
+	)
+
+	s.compactHook = func() error {
+		// Concurrent > 4 MiB writes during Phase 2:
+		// - keepKey survives as a HasRef delta.
+		// - delKey is written > 4 MiB then coalesced with Delete.
+		// - putKey is written > 4 MiB then coalesced with Put.
+		var (
+			wg    sync.WaitGroup
+			errCh = make(chan error, 4)
+		)
+
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			if err := writeChunked(keepKey, keepVal); err != nil {
+				errCh <- fmt.Errorf("keepKey write: %w", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := writeChunked(delKey, largeNoise); err != nil {
+				errCh <- fmt.Errorf("delKey write: %w", err)
+				return
+			}
+			if err := s.Delete(delKey); err != nil {
+				errCh <- fmt.Errorf("delKey delete: %w", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if err := writeChunked(putKey, largeNoise); err != nil {
+				errCh <- fmt.Errorf("putKey write: %w", err)
+				return
+			}
+			if err := s.Put(putKey, putVal); err != nil {
+				errCh <- fmt.Errorf("putKey put: %w", err)
+			}
+		}()
+
+		// Aborted Store.Write (error and panic) during Phase 2.
+		if err := s.Write(abortK, func(w io.Writer) error {
+			if _, wErr := w.Write(largeNoise); wErr != nil {
+				return wErr
+			}
+			return abortErr
+		}); !errors.Is(err, abortErr) {
+			errCh <- fmt.Errorf("abortK Write = %v, want %v", err, abortErr)
+		}
+
+		var recovered any
+		func() {
+			defer func() {
+				recovered = recover()
+			}()
+			_ = s.Write(panicK, func(w io.Writer) error {
+				if _, wErr := w.Write(bytes.Repeat([]byte{0x9a}, 128<<10)); wErr != nil {
+					return wErr
+				}
+				panic("phase2 stream panic")
+			})
+		}()
+		if recovered != "phase2 stream panic" {
+			errCh <- fmt.Errorf("panicK recovered = %v, want %q", recovered, "phase2 stream panic")
+		}
+
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			return err
+		}
+
+		return nil
+	}
+
+	if err := s.Compact(); err != nil {
+		t.Fatalf("Compact with Phase 2 HasRef deltas failed: %v", err)
+	}
+	s.compactHook = nil
+
+	assertStoreValue(t, s, seedKey, seedVal)
+	assertStoreValue(t, s, putKey, putVal)
+	assertStoreRead(t, s, keepKey, keepVal)
+
+	for _, absent := range [][]byte{delKey, abortK, panicK} {
+		if _, err := s.Get(absent); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("Get(%q) = %v, want ErrNotFound", absent, err)
+		}
+	}
+
+	// Only seedKey, delKey's Phase-1 512B seed, and keepKey should reside in dst's
+	// values.log (delKey's and putKey's Phase-2 >4 MiB writes were coalesced away,
+	// and aborted writes left no delta).
+	var wantLogSize = uint64(valuelog.HeaderSize+len(rootBucketPrefix)+len(seedKey)+len(seedVal)) +
+		uint64(valuelog.HeaderSize+len(rootBucketPrefix)+len(delKey)+512) +
+		uint64(valuelog.HeaderSize+len(rootBucketPrefix)+len(keepKey)+len(keepVal))
+	if got := s.live.Load().generation.values.Size(); got != wantLogSize {
+		t.Fatalf("compacted values.log size = %d, want %d", got, wantLogSize)
+	}
+
+	// Verify persistence across Close + Reopen + subsequent Compact.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var reopened = openTestStoreWithOptions(t, dir, Options{VerifyValueChecksum: true})
+	assertStoreValue(t, reopened, seedKey, seedVal)
+	assertStoreValue(t, reopened, putKey, putVal)
+	assertStoreRead(t, reopened, keepKey, keepVal)
+	if err := reopened.Compact(); err != nil {
+		t.Fatalf("post-reopen Compact failed: %v", err)
+	}
+}
+
+func assertStoreRead(t *testing.T, s *Store, key, want []byte) {
+	t.Helper()
+	if err := s.Read(key, func(r io.ReadSeeker) error {
+		var got, err = io.ReadAll(r)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(got, want) {
+			return fmt.Errorf("Read(%q) len=%d, want %d", key, len(got), len(want))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("Read(%q) failed: %v", key, err)
+	}
+}
