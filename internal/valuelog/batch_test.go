@@ -3,6 +3,7 @@ package valuelog
 import (
 	"bytes"
 	"errors"
+	"math"
 	"os"
 	"testing"
 )
@@ -187,4 +188,66 @@ func Test_Batch_LargeBatchMultiFlush(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Fatal("large batch bytes differ from direct appends")
 	}
+}
+
+func Test_Batch_AppendErrors(t *testing.T) {
+	type testcase struct {
+		name  string
+		key   []byte
+		value []byte
+	}
+
+	var tests = []testcase{
+		{
+			name:  "value at InlineLimit",
+			key:   []byte("k"),
+			value: bytes.Repeat([]byte("v"), InlineLimit),
+		},
+		{
+			name:  "empty value",
+			key:   []byte("k"),
+			value: nil,
+		},
+		{
+			name:  "oversized key",
+			key:   make([]byte, math.MaxUint16+1),
+			value: bytes.Repeat([]byte("v"), InlineLimit+1),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				v     = openTestLog(t)
+				batch = MakeBatch(v)
+			)
+
+			if _, err := batch.Append(tt.key, tt.value); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("Batch.Append = %v, want %v", err, ErrInvalidRecord)
+			}
+			if len(batch.records) != 0 || v.Size() != 0 {
+				t.Fatalf("failed Append mutated state: staged=%d, size=%d", len(batch.records), v.Size())
+			}
+		})
+	}
+
+	t.Run("mid-batch flush error propagates", func(t *testing.T) {
+		var (
+			v        = openTestLog(t)
+			batch    = MakeBatch(v)
+			errWrite = errors.New("injected batch write failure")
+		)
+
+		if _, err := batch.Append([]byte("first"), bytes.Repeat([]byte("a"), 512)); err != nil {
+			t.Fatal(err)
+		}
+
+		v.SetFaultHooks(func(uint64, []byte) (int, error) {
+			return 0, errWrite
+		}, nil)
+
+		if _, err := batch.Append([]byte("second"), bytes.Repeat([]byte("b"), maxBatchBytes)); !errors.Is(err, errWrite) {
+			t.Fatalf("Batch.Append flush error = %v, want %v", err, errWrite)
+		}
+	})
 }
