@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"sync"
 	"testing"
 
@@ -94,6 +96,19 @@ func (e errCodec) MarshalEnkodo(*enkodo.Encoder) (err error) {
 
 func (e errCodec) UnmarshalEnkodo(*enkodo.Decoder) (err error) {
 	return e.unmarshalErr
+}
+
+type codecFuncs struct {
+	marshal   func(*enkodo.Encoder) error
+	unmarshal func(*enkodo.Decoder) error
+}
+
+func (c codecFuncs) MarshalEnkodo(enc *enkodo.Encoder) (err error) {
+	return c.marshal(enc)
+}
+
+func (c codecFuncs) UnmarshalEnkodo(dec *enkodo.Decoder) (err error) {
+	return c.unmarshal(dec)
 }
 
 func Test_Enkodo_StoreRoundTrip(t *testing.T) {
@@ -572,6 +587,315 @@ func Test_Enkodo_Errors(t *testing.T) {
 	if err = bucket.GetValue([]byte("k"), &rec); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed Bucket.GetValue = %v, want ErrClosed", err)
 	}
+}
+
+func Test_Enkodo_SentinelErrors(t *testing.T) {
+	t.Run("encode sentinels", func(t *testing.T) {
+		type testcase struct {
+			name string
+			val  enkodo.Encodee
+			want error
+		}
+
+		var (
+			s      = openTestStore(t, t.TempDir())
+			bucket = s.Bucket("sentinel-enc")
+			tests  = []testcase{
+				{
+					name: "nil encodee returns kura ErrNilValue",
+					val:  nil,
+					want: ErrNilValue,
+				},
+				{
+					name: "nested nil encodee returns enkodo ErrNilValue",
+					val: codecFuncs{
+						marshal: func(enc *enkodo.Encoder) error {
+							return enc.Encode(nil)
+						},
+					},
+					want: enkodo.ErrNilValue,
+				},
+				{
+					name: "nil writer WriteTo returns enkodo ErrNilWriter",
+					val: codecFuncs{
+						marshal: func(enc *enkodo.Encoder) error {
+							var w = enkodo.NewWriter(nil)
+							if err := enc.Uint64(42); err != nil {
+								return err
+							}
+
+							_, err := w.WriteTo(nil)
+							return err
+						},
+					},
+					want: enkodo.ErrNilWriter,
+				},
+			}
+		)
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					key   = []byte("enc-key")
+					batch = NewBatch()
+					err   error
+				)
+
+				if err = s.PutValue(key, tt.val); !errors.Is(err, tt.want) {
+					t.Fatalf("Store.PutValue = %v, want %v", err, tt.want)
+				}
+				if err = bucket.PutValue(key, tt.val); !errors.Is(err, tt.want) {
+					t.Fatalf("Bucket.PutValue = %v, want %v", err, tt.want)
+				}
+				if err = batch.PutValue(key, tt.val); !errors.Is(err, tt.want) {
+					t.Fatalf("Batch.PutValue = %v, want %v", err, tt.want)
+				}
+				if err = batch.Bucket("sentinel-enc").PutValue(key, tt.val); !errors.Is(err, tt.want) {
+					t.Fatalf("BatchBucket.PutValue = %v, want %v", err, tt.want)
+				}
+				if batch.Len() != 0 {
+					t.Fatalf("Batch.Len() = %d, want 0", batch.Len())
+				}
+
+				err = s.Update(func(tx *Tx) error {
+					if txErr := tx.PutValue(key, tt.val); !errors.Is(txErr, tt.want) {
+						return fmt.Errorf("Tx.PutValue = %v, want %v", txErr, tt.want)
+					}
+					if txErr := tx.Bucket("sentinel-enc").PutValue(key, tt.val); !errors.Is(txErr, tt.want) {
+						return fmt.Errorf("TxBucket.PutValue = %v, want %v", txErr, tt.want)
+					}
+
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if _, err = s.Get(key); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("Store.Get after failed PutValue = %v, want ErrNotFound", err)
+				}
+				if _, err = bucket.Get(key); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("Bucket.Get after failed PutValue = %v, want ErrNotFound", err)
+				}
+			})
+		}
+	})
+
+	t.Run("decode sentinels", func(t *testing.T) {
+		type testcase struct {
+			name string
+			raw  []byte
+			dst  enkodo.Decodee
+			want error
+		}
+
+		var (
+			uint64Overflow, marshalUintErr = enkodo.Marshal(codecFuncs{
+				marshal: func(enc *enkodo.Encoder) error {
+					return enc.Uint64(uint64(math.MaxUint32) + 1)
+				},
+			})
+			negLength, marshalNegErr = enkodo.Marshal(codecFuncs{
+				marshal: func(enc *enkodo.Encoder) error {
+					return enc.Int64(-1)
+				},
+			})
+		)
+
+		if marshalUintErr != nil {
+			t.Fatalf("Marshal(uint64Overflow) = %v", marshalUintErr)
+		}
+		if marshalNegErr != nil {
+			t.Fatalf("Marshal(negLength) = %v", marshalNegErr)
+		}
+
+		var tests = []testcase{
+			{
+				name: "nil decodee returns kura ErrNilValue",
+				raw:  []byte{0x01},
+				dst:  nil,
+				want: ErrNilValue,
+			},
+			{
+				name: "nil slice pointer returns enkodo ErrNilTarget",
+				raw:  []byte{0x01, 'a'},
+				dst: codecFuncs{
+					unmarshal: func(dec *enkodo.Decoder) error {
+						return dec.Bytes(nil)
+					},
+				},
+				want: enkodo.ErrNilTarget,
+			},
+			{
+				name: "nested nil decodee returns enkodo ErrNilTarget",
+				raw:  []byte{0x01},
+				dst: codecFuncs{
+					unmarshal: func(dec *enkodo.Decoder) error {
+						return dec.Decode(nil)
+					},
+				},
+				want: enkodo.ErrNilTarget,
+			},
+			{
+				name: "uint16 overflow returns enkodo ErrOverflow",
+				raw:  uint64Overflow,
+				dst: codecFuncs{
+					unmarshal: func(dec *enkodo.Decoder) error {
+						_, err := dec.Uint16()
+						return err
+					},
+				},
+				want: enkodo.ErrOverflow,
+			},
+			{
+				name: "int32 overflow returns enkodo ErrOverflow",
+				raw:  uint64Overflow,
+				dst: codecFuncs{
+					unmarshal: func(dec *enkodo.Decoder) error {
+						_, err := dec.Int32()
+						return err
+					},
+				},
+				want: enkodo.ErrOverflow,
+			},
+			{
+				name: "float32 overflow returns enkodo ErrOverflow",
+				raw:  uint64Overflow,
+				dst: codecFuncs{
+					unmarshal: func(dec *enkodo.Decoder) error {
+						_, err := dec.Float32()
+						return err
+					},
+				},
+				want: enkodo.ErrOverflow,
+			},
+			{
+				name: "negative bytes length returns enkodo ErrInvalidLength",
+				raw:  negLength,
+				dst: codecFuncs{
+					unmarshal: func(dec *enkodo.Decoder) error {
+						var bs []byte
+						return dec.Bytes(&bs)
+					},
+				},
+				want: enkodo.ErrInvalidLength,
+			},
+			{
+				name: "truncated varint returns io ErrUnexpectedEOF",
+				raw:  []byte{0xff, 0xff},
+				dst: codecFuncs{
+					unmarshal: func(dec *enkodo.Decoder) error {
+						_, err := dec.Uint64()
+						return err
+					},
+				},
+				want: io.ErrUnexpectedEOF,
+			},
+			{
+				name: "truncated string payload returns io ErrUnexpectedEOF",
+				raw:  []byte{0x05, 'a', 'b'},
+				dst: codecFuncs{
+					unmarshal: func(dec *enkodo.Decoder) error {
+						_, err := dec.String()
+						return err
+					},
+				},
+				want: io.ErrUnexpectedEOF,
+			},
+			{
+				name: "truncated bytes payload returns io ErrUnexpectedEOF",
+				raw:  []byte{0x04, 0x01},
+				dst: codecFuncs{
+					unmarshal: func(dec *enkodo.Decoder) error {
+						var bs []byte
+						return dec.Bytes(&bs)
+					},
+				},
+				want: io.ErrUnexpectedEOF,
+			},
+			{
+				name: "empty payload returns io EOF",
+				raw:  []byte{},
+				dst: codecFuncs{
+					unmarshal: func(dec *enkodo.Decoder) error {
+						_, err := dec.Uint64()
+						return err
+					},
+				},
+				want: io.EOF,
+			},
+		}
+
+		for i, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					s      = openTestStore(t, t.TempDir())
+					bucket = s.Bucket("sentinel-dec")
+					key    = []byte(fmt.Sprintf("dec-%02d", i))
+					ryow   = []byte("ryow-key")
+					err    error
+				)
+
+				if err = s.Put(key, tt.raw); err != nil {
+					t.Fatalf("Store.Put = %v", err)
+				}
+				if err = bucket.Put(key, tt.raw); err != nil {
+					t.Fatalf("Bucket.Put = %v", err)
+				}
+
+				if err = s.GetValue(key, tt.dst); !errors.Is(err, tt.want) {
+					t.Fatalf("Store.GetValue = %v, want %v", err, tt.want)
+				}
+				if err = bucket.GetValue(key, tt.dst); !errors.Is(err, tt.want) {
+					t.Fatalf("Bucket.GetValue = %v, want %v", err, tt.want)
+				}
+
+				// Committed reads and RYOW reads inside a transaction.
+				err = s.Update(func(tx *Tx) error {
+					var tb = tx.Bucket("sentinel-dec")
+					if txErr := tx.GetValue(key, tt.dst); !errors.Is(txErr, tt.want) {
+						return fmt.Errorf("Tx.GetValue(committed) = %v, want %v", txErr, tt.want)
+					}
+					if txErr := tb.GetValue(key, tt.dst); !errors.Is(txErr, tt.want) {
+						return fmt.Errorf("TxBucket.GetValue(committed) = %v, want %v", txErr, tt.want)
+					}
+					if txErr := tx.Put(ryow, tt.raw); txErr != nil {
+						return fmt.Errorf("Tx.Put(ryow) = %v", txErr)
+					}
+					if txErr := tb.Put(ryow, tt.raw); txErr != nil {
+						return fmt.Errorf("TxBucket.Put(ryow) = %v", txErr)
+					}
+					if txErr := tx.GetValue(ryow, tt.dst); !errors.Is(txErr, tt.want) {
+						return fmt.Errorf("Tx.GetValue(ryow) = %v, want %v", txErr, tt.want)
+					}
+					if txErr := tb.GetValue(ryow, tt.dst); !errors.Is(txErr, tt.want) {
+						return fmt.Errorf("TxBucket.GetValue(ryow) = %v, want %v", txErr, tt.want)
+					}
+
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				// Iterator.UnmarshalValue on committed store scan.
+				var it *Iterator
+				if it, err = s.Scan(key, append(bytes.Clone(key), 0x00)); err != nil {
+					t.Fatalf("Store.Scan = %v", err)
+				}
+				defer func() {
+					_ = it.Close()
+				}()
+
+				if !it.Next() {
+					t.Fatalf("Iterator.Next() = false, err = %v", it.Err())
+				}
+				if err = it.UnmarshalValue(tt.dst); !errors.Is(err, tt.want) {
+					t.Fatalf("Iterator.UnmarshalValue = %v, want %v", err, tt.want)
+				}
+			})
+		}
+	})
 }
 
 func Test_Enkodo_ConcurrentPoolSafety(t *testing.T) {
