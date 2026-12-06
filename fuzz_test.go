@@ -1363,6 +1363,7 @@ func verifyTxPointAndScan(tx *Tx, staged v1Oracle, space int, key []byte, stream
 		expected = expectedScanEntries(staged.raw[space], pref, prefEnd)
 		it       *Iterator
 	)
+
 	switch space {
 	case 0:
 		it, err = tx.ScanPrefix(pref)
@@ -1384,6 +1385,7 @@ func verifyTxPointAndScan(tx *Tx, staged v1Oracle, space int, key []byte, stream
 			return fmt.Errorf("tx ScanPrefix mismatch at %d", i)
 		}
 	}
+
 	if it.Next() || it.Err() != nil {
 		return fmt.Errorf("tx ScanPrefix extra entry or err=%v", it.Err())
 	}
@@ -1539,6 +1541,7 @@ func verifyV1ScanAndSeek(t *testing.T, s *Store, oracle v1Oracle, space int, str
 			}
 		}
 	}
+
 	if it.Next() || it.Err() != nil {
 		t.Fatalf("step %d Scan(space=%d) extra entry or err=%v", step, space, it.Err())
 	}
@@ -1620,6 +1623,7 @@ func verifyV1AllSpaces(t *testing.T, s *Store, oracle v1Oracle, step int) {
 				t.Fatalf("step %d verifyAll(space=%d) mismatch at %d", step, space, i)
 			}
 		}
+
 		if it.Next() || it.Err() != nil {
 			_ = it.Close()
 			t.Fatalf("step %d verifyAll(space=%d) extra entry or err=%v", step, space, it.Err())
