@@ -354,3 +354,338 @@ func Test_Reader_GetRejectsMultiNodeCycle(t *testing.T) {
 		t.Fatalf("Reader.Get on multi-node cycle = %v, want %v", err, errInvalidNode)
 	}
 }
+
+func Test_Node_get(t *testing.T) {
+	var p disk.Page
+	var n = packTestNode(t, &p, nodeLeaf, []cell{
+		{key: []byte("alpha"), value: []byte("one")},
+		{key: []byte("beta"), value: []byte("two")},
+		{key: []byte("gamma"), value: []byte("three")},
+	})
+
+	var entry, found, err = n.get([]byte("beta"))
+	if err != nil || !found || !bytes.Equal(entry.Value, []byte("two")) {
+		t.Fatalf("get(beta) = (%+v, %t, %v)", entry, found, err)
+	}
+
+	if _, found, err = n.get([]byte("delta")); err != nil || found {
+		t.Fatalf("get(delta) = (%t, %v), want (false, nil)", found, err)
+	}
+
+	// Corrupt value flag on "beta" (slot 1) -> decodeValue error.
+	var betaOff = n.cellOffset(1)
+	p[betaOff+keyLengthSize+len("beta")] = 99
+	if _, _, err = n.get([]byte("beta")); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("get(corrupt value) = %v, want %v", err, errInvalidNode)
+	}
+
+	// Corrupt slot 1 offset -> searchParts error.
+	binary.LittleEndian.PutUint16(p[nodeHeaderSize+slotSize+hintSize:], 0)
+	if _, _, err = n.get([]byte("beta")); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("get(corrupt slot) = %v, want %v", err, errInvalidNode)
+	}
+}
+
+func Test_Node_entry(t *testing.T) {
+	var p disk.Page
+	var n = packTestNode(t, &p, nodeLeaf, []cell{
+		{key: []byte("alpha"), value: []byte("one")},
+	})
+
+	var entry, err = n.entry(0)
+	if err != nil || !bytes.Equal(entry.Key, []byte("alpha")) || !bytes.Equal(entry.Value, []byte("one")) {
+		t.Fatalf("entry(0) = (%+v, %v)", entry, err)
+	}
+
+	if _, err = n.entry(1); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("entry(1) out of range = %v, want %v", err, errInvalidNode)
+	}
+
+	// Corrupt value flag on slot 0 -> decodeValue error.
+	p[n.cellOffset(0)+keyLengthSize+len("alpha")] = externalFlag
+	if _, err = n.entry(0); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("entry(corrupt value) = %v, want %v", err, errInvalidNode)
+	}
+}
+
+func Test_Node_corruptBoundsAndCounts(t *testing.T) {
+	var p disk.Page
+	var oversized = Node{data: &p, kind: nodeLeaf, count: maxNodeSlots + 1, free: disk.PageSize}
+	if _, _, _, _, err := oversized.searchParts([]byte("a")); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("searchParts oversized count = %v, want %v", err, errInvalidNode)
+	}
+
+	if err := oversized.decodeCells(make([]cell, maxNodeSlots+1), 0); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("decodeCells oversized count = %v, want %v", err, errInvalidNode)
+	}
+
+	if _, _, err := oversized.parts(0); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("parts oversized count = %v, want %v", err, errInvalidNode)
+	}
+
+	if off := oversized.cellOffset(maxNodeSlots); off != 0 {
+		t.Fatalf("cellOffset(maxNodeSlots) = %d, want 0", off)
+	}
+
+	// childIndex / childFor on leaf.
+	var leaf = packTestNode(t, &p, nodeLeaf, []cell{{key: []byte("a")}})
+	if _, err := leaf.childIndex([]byte("a")); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("leaf.childIndex = %v, want %v", err, errInvalidNode)
+	}
+	if _, err := leaf.childFor([]byte("a"), disk.DataStart); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("leaf.childFor = %v, want %v", err, errInvalidNode)
+	}
+
+	// childIndex and childFor on branch with corrupt midpoint and corrupt lower-bound slot.
+	var branchPage disk.Page
+	var branch = packTestNode(t, &branchPage, nodeBranch, []cell{
+		{key: []byte("a"), child: disk.DataStart},
+		{key: []byte("c"), child: disk.DataStart + disk.PageSize},
+		{key: []byte("e"), child: disk.DataStart + 2*disk.PageSize},
+	})
+
+	var slot0Copy = branchPage
+	binary.LittleEndian.PutUint16(slot0Copy[nodeHeaderSize+hintSize:], 0)
+	var badSlot0, err = makeNode(&slot0Copy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Query "b" misses midpoint "c", falls back to slot 0, and fails in n.parts(0).
+	if _, err = badSlot0.childFor([]byte("b"), disk.DataStart+3*disk.PageSize); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("childFor corrupt lower bound = %v, want %v", err, errInvalidNode)
+	}
+
+	// Corrupt midpoint slot 1 -> searchParts fails for both childIndex and childFor.
+	binary.LittleEndian.PutUint16(branchPage[nodeHeaderSize+slotSize+hintSize:], 0)
+	if _, err = branch.childIndex([]byte("c")); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("childIndex corrupt midpoint = %v, want %v", err, errInvalidNode)
+	}
+	if _, err = branch.childFor([]byte("c"), disk.DataStart+3*disk.PageSize); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("childFor corrupt midpoint = %v, want %v", err, errInvalidNode)
+	}
+
+	// entryWithEnd and partsWithBounds keyStart > end and keyLength > len(cell).
+	var leafPage disk.Page
+	var entryLeaf = packTestNode(t, &leafPage, nodeLeaf, []cell{{key: []byte("alpha"), value: []byte("one")}})
+	var start = entryLeaf.cellOffset(0)
+	if _, _, err = entryLeaf.entryWithEnd(0, start+1); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("entryWithEnd keyStart > end = %v, want %v", err, errInvalidNode)
+	}
+	if _, _, err = entryLeaf.partsWithBounds(0, start, start+1); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("partsWithBounds keyStart > end = %v, want %v", err, errInvalidNode)
+	}
+
+	binary.LittleEndian.PutUint16(leafPage[start:], 200)
+	if _, _, err = entryLeaf.entryWithEnd(0, disk.PageSize); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("entryWithEnd keyLength > len(cell) = %v, want %v", err, errInvalidNode)
+	}
+}
+
+func Test_Node_decodeCells_corrupt(t *testing.T) {
+	t.Run("mismatched dst length", func(t *testing.T) {
+		var p disk.Page
+		var n = packTestNode(t, &p, nodeLeaf, []cell{{key: []byte("a")}})
+		if err := n.decodeCells(nil, 0); !errors.Is(err, errInvalidNode) {
+			t.Fatalf("decodeCells(len mismatch) = %v, want %v", err, errInvalidNode)
+		}
+	})
+
+	t.Run("leaf corruption", func(t *testing.T) {
+		var tests = []struct {
+			name    string
+			cells   []cell
+			corrupt func(*disk.Page, Node)
+		}{
+			{
+				name:  "slot offset below free",
+				cells: []cell{{key: []byte("a"), value: []byte("1")}},
+				corrupt: func(p *disk.Page, n Node) {
+					binary.LittleEndian.PutUint16(p[nodeHeaderSize+hintSize:], uint16(n.free-1))
+				},
+			},
+			{
+				name:  "last cell start not equal to free",
+				cells: []cell{{key: []byte("a"), value: []byte("1")}, {key: []byte("b"), value: []byte("2")}},
+				corrupt: func(p *disk.Page, n Node) {
+					binary.LittleEndian.PutUint16(p[nodeHeaderSize+slotSize+hintSize:], uint16(n.free+1))
+				},
+			},
+			{
+				name:  "keyStart beyond end",
+				cells: []cell{{key: []byte("a"), value: []byte("1")}},
+				corrupt: func(p *disk.Page, _ Node) {
+					var newFree = disk.PageSize - 1
+					binary.LittleEndian.PutUint16(p[3:5], uint16(newFree))
+					binary.LittleEndian.PutUint16(p[nodeHeaderSize+hintSize:], uint16(newFree))
+				},
+			},
+			{
+				name:  "keyLength exceeds cell",
+				cells: []cell{{key: []byte("a"), value: []byte("1")}},
+				corrupt: func(p *disk.Page, n Node) {
+					binary.LittleEndian.PutUint16(p[n.cellOffset(0):], 100)
+				},
+			},
+			{
+				name:  "body missing value flag",
+				cells: []cell{{key: []byte("a"), value: []byte("1")}},
+				corrupt: func(p *disk.Page, n Node) {
+					// Set keyLength to consume the entire raw cell, leaving empty body.
+					var rawLen = disk.PageSize - n.cellOffset(0) - keyLengthSize
+					binary.LittleEndian.PutUint16(p[n.cellOffset(0):], uint16(rawLen))
+				},
+			},
+			{
+				name:  "external ref length at inline limit",
+				cells: []cell{{key: []byte("a"), ref: valuelog.Ref{Offset: 100, Length: valuelog.InlineLimit + 1}}},
+				corrupt: func(p *disk.Page, n Node) {
+					var lenAt = n.cellOffset(0) + keyLengthSize + len("a") + valueFlagSize + 8
+					binary.LittleEndian.PutUint32(p[lenAt:], valuelog.InlineLimit)
+				},
+			},
+			{
+				name:  "invalid inline flag",
+				cells: []cell{{key: []byte("a"), value: []byte("1")}},
+				corrupt: func(p *disk.Page, n Node) {
+					p[n.cellOffset(0)+keyLengthSize+len("a")] = 10
+				},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var p disk.Page
+				var n = packTestNode(t, &p, nodeLeaf, tt.cells)
+				tt.corrupt(&p, n)
+				var err error
+				if n, err = makeNode(&p); err != nil {
+					t.Fatalf("makeNode failed unexpectedly: %v", err)
+				}
+
+				var dst = make([]cell, n.count)
+				if err = n.decodeCells(dst, 0); !errors.Is(err, errInvalidNode) {
+					t.Fatalf("decodeCells() = %v, want %v", err, errInvalidNode)
+				}
+			})
+		}
+	})
+
+	t.Run("branch corruption", func(t *testing.T) {
+		const parent = disk.DataStart + 10*disk.PageSize
+		var tests = []struct {
+			name    string
+			cells   []cell
+			corrupt func(*disk.Page, Node)
+		}{
+			{
+				name:  "slot offset below free",
+				cells: []cell{{child: disk.DataStart}},
+				corrupt: func(p *disk.Page, n Node) {
+					binary.LittleEndian.PutUint16(p[nodeHeaderSize+hintSize:], uint16(n.free-1))
+				},
+			},
+			{
+				name:  "keyStart beyond end",
+				cells: []cell{{child: disk.DataStart}},
+				corrupt: func(p *disk.Page, _ Node) {
+					var newFree = disk.PageSize - 1
+					binary.LittleEndian.PutUint16(p[3:5], uint16(newFree))
+					binary.LittleEndian.PutUint16(p[nodeHeaderSize+hintSize:], uint16(newFree))
+				},
+			},
+			{
+				name:  "keyLength exceeds cell",
+				cells: []cell{{key: []byte("a"), child: disk.DataStart}},
+				corrupt: func(p *disk.Page, n Node) {
+					binary.LittleEndian.PutUint16(p[n.cellOffset(0):], 100)
+				},
+			},
+			{
+				name:  "body length not equal to childSize",
+				cells: []cell{{key: []byte("abcd"), child: disk.DataStart}},
+				corrupt: func(p *disk.Page, n Node) {
+					binary.LittleEndian.PutUint16(p[n.cellOffset(0):], 6)
+				},
+			},
+			{
+				name:  "invalid child offset",
+				cells: []cell{{child: disk.DataStart}},
+				corrupt: func(p *disk.Page, n Node) {
+					var childAt = n.cellOffset(0) + keyLengthSize
+					binary.LittleEndian.PutUint64(p[childAt:], disk.PageSize)
+				},
+			},
+			{
+				name:  "self cycle child offset",
+				cells: []cell{{child: disk.DataStart}},
+				corrupt: func(p *disk.Page, n Node) {
+					var childAt = n.cellOffset(0) + keyLengthSize
+					binary.LittleEndian.PutUint64(p[childAt:], parent)
+				},
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var p disk.Page
+				var n = packTestNode(t, &p, nodeBranch, tt.cells)
+				tt.corrupt(&p, n)
+				var err error
+				if n, err = makeNode(&p); err != nil {
+					t.Fatalf("makeNode failed unexpectedly: %v", err)
+				}
+
+				var dst = make([]cell, n.count)
+				if err = n.decodeCells(dst, parent); !errors.Is(err, errInvalidNode) {
+					t.Fatalf("decodeCells() = %v, want %v", err, errInvalidNode)
+				}
+			})
+		}
+	})
+}
+
+func Test_Reader_Get_errors(t *testing.T) {
+	var readErr = errors.New("read failed")
+	var emptyRead Reader = func(uint64) (*disk.Page, error) {
+		return nil, readErr
+	}
+
+	if entry, found, err := emptyRead.Get(0, []byte("k")); err != nil || found || entry.Key != nil {
+		t.Fatalf("Get(0) = (%+v, %t, %v), want zero not-found", entry, found, err)
+	}
+
+	if _, _, err := emptyRead.Get(disk.DataStart, []byte("k")); !errors.Is(err, readErr) {
+		t.Fatalf("Get(read error) = %v, want %v", err, readErr)
+	}
+
+	var badHeaderPage disk.Page
+	var badHeaderRead Reader = func(uint64) (*disk.Page, error) {
+		return &badHeaderPage, nil
+	}
+
+	if _, _, err := badHeaderRead.Get(disk.DataStart, []byte("k")); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("Get(invalid header) = %v, want %v", err, errInvalidNode)
+	}
+
+	var corruptLeafPage disk.Page
+	var leaf = packTestNode(t, &corruptLeafPage, nodeLeaf, []cell{{key: []byte("k"), value: []byte("v")}})
+	corruptLeafPage[leaf.cellOffset(0)+keyLengthSize+len("k")] = 99
+	var corruptLeafRead Reader = func(uint64) (*disk.Page, error) {
+		return &corruptLeafPage, nil
+	}
+
+	if _, _, err := corruptLeafRead.Get(disk.DataStart, []byte("k")); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("Get(corrupt leaf value) = %v, want %v", err, errInvalidNode)
+	}
+
+	var corruptBranchPage disk.Page
+	packTestNode(t, &corruptBranchPage, nodeBranch, []cell{{child: disk.DataStart}})
+	var corruptBranchRead Reader = func(uint64) (*disk.Page, error) {
+		return &corruptBranchPage, nil
+	}
+
+	if _, _, err := corruptBranchRead.Get(disk.DataStart, []byte("k")); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("Get(self cycle) = %v, want %v", err, errInvalidNode)
+	}
+}
