@@ -279,3 +279,76 @@ func Test_Cache_ConcurrentReadAndInvalidate(t *testing.T) {
 	close(stop)
 	wg.Wait()
 }
+
+func Test_Cache_ZeroCapacity(t *testing.T) {
+	var tests = []struct {
+		name     string
+		capacity int
+	}{
+		{name: "zero", capacity: 0},
+		{name: "negative", capacity: -4},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				loads int
+				want  = errors.New("load failed")
+			)
+
+			var c = NewCache(func(offset uint64) (*disk.Page, error) {
+				loads++
+				if offset == disk.DataStart+disk.PageSize {
+					return nil, want
+				}
+
+				var p = new(disk.Page)
+				p[0] = 7
+				return p, nil
+			}, tt.capacity)
+
+			if len(c.buckets) != 0 {
+				t.Fatalf("buckets len = %d, want 0", len(c.buckets))
+			}
+
+			var first, err = c.Read(disk.DataStart)
+			if err != nil || first[0] != 7 {
+				t.Fatalf("first Read = (%v, %v), want page[0]=7", first, err)
+			}
+
+			var second *disk.Page
+			if second, err = c.Read(disk.DataStart); err != nil || second[0] != 7 {
+				t.Fatalf("second Read = (%v, %v), want page[0]=7", second, err)
+			}
+
+			if loads != 2 {
+				t.Fatalf("loads = %d, want 2 (uncached)", loads)
+			}
+
+			if _, err = c.Read(disk.DataStart + disk.PageSize); !errors.Is(err, want) {
+				t.Fatalf("error Read = %v, want %v", err, want)
+			}
+
+			c.Invalidate([]uint64{disk.DataStart})
+			c.Invalidate(nil)
+		})
+	}
+}
+
+func Test_Cache_InvalidateEmpty(t *testing.T) {
+	var (
+		d = makeCacheTestDisk(t, 2)
+		c = NewCache(d.Read, 2)
+	)
+
+	// Invalidating on an empty cache returns early without error.
+	c.Invalidate([]uint64{disk.DataStart})
+
+	readCacheTestPage(t, c, 0)
+	readCacheTestPage(t, c, 1)
+
+	// Empty and nil slices leave existing entries intact.
+	c.Invalidate(nil)
+	c.Invalidate([]uint64{})
+	assertCacheResidents(t, c, []int{0, 1})
+}
