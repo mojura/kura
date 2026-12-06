@@ -2150,3 +2150,248 @@ func copyGenerationStoreSnapshot(srcDir, dstDir string) (err error) {
 
 	return nil
 }
+
+func Test_generation_commitValueLogOnly(t *testing.T) {
+	var (
+		errWrite = errors.New("injected valuelog write error")
+		errSync  = errors.New("injected valuelog sync error")
+	)
+
+	var setupGen = func(t *testing.T) (g *generation, edit tree.Editor, batch valuelog.Batch) {
+		t.Helper()
+		var err error
+		if g, err = createDetachedGeneration(t.TempDir(), SyncFull); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if discardErr := g.discard(); discardErr != nil {
+				t.Error(discardErr)
+			}
+		})
+
+		edit.Reset(g.read, g.index.Metadata().Root)
+		if err = edit.Apply(tree.Mutation{Key: []byte("k"), Ref: valuelog.Ref{Offset: 0, Length: 128}, HasRef: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err = edit.Apply(tree.Mutation{Key: []byte("k"), Remove: true}); err != nil {
+			t.Fatal(err)
+		}
+
+		batch.Reset(g.values)
+		return g, edit, batch
+	}
+
+	t.Run("success", func(t *testing.T) {
+		var g, edit, batch = setupGen(t)
+		var root, err = g.commit(&edit, &batch)
+		if err != nil || root != 0 {
+			t.Fatalf("commit value-log-only = (%d, %v), want (0, nil)", root, err)
+		}
+	})
+
+	t.Run("batch_flush_error", func(t *testing.T) {
+		var g, edit, batch = setupGen(t)
+		if _, err := batch.Append([]byte("ext"), bytes.Repeat([]byte{'v'}, 128)); err != nil {
+			t.Fatal(err)
+		}
+
+		g.values.SetFaultHooks(func(uint64, []byte) (int, error) {
+			return 0, errWrite
+		}, nil)
+
+		if _, err := g.commit(&edit, &batch); !errors.Is(err, errWrite) {
+			t.Fatalf("commit value-log-only flush error = %v, want %v", err, errWrite)
+		}
+	})
+
+	t.Run("sync_error", func(t *testing.T) {
+		var g, edit, batch = setupGen(t)
+		g.syncValues = func() error {
+			return errSync
+		}
+
+		if _, err := g.commit(&edit, &batch); !errors.Is(err, errSync) {
+			t.Fatalf("commit value-log-only sync error = %v, want %v", err, errSync)
+		}
+	})
+}
+
+func Test_generation_flushAndPackErrors(t *testing.T) {
+	var (
+		s        = openTestStore(t, t.TempDir())
+		errWrite = errors.New("injected parallel valuelog write error")
+		muts     = make([]tree.Mutation, 24)
+	)
+
+	for i := range muts {
+		var prefix = fmt.Sprintf("par-%03d-", i)
+		var key = append([]byte(prefix), bytes.Repeat([]byte{'k'}, 1600-len(prefix))...)
+		muts[i] = tree.Mutation{Key: key, Value: bytes.Repeat([]byte{byte(i + 1)}, 256)}
+	}
+
+	var g = s.live.Load().generation
+	g.values.SetFaultHooks(func(uint64, []byte) (int, error) {
+		return 0, errWrite
+	}, nil)
+
+	if err := s.write(muts); !errors.Is(err, errWrite) {
+		t.Fatalf("parallel flushAndPack error = %v, want %v", err, errWrite)
+	}
+	g.values.SetFaultHooks(nil, nil)
+}
+
+func Test_generation_rebuildErrorsAndClosing(t *testing.T) {
+	var seedStore = func(t *testing.T, count int, valSize int) (s *Store, it *Iterator) {
+		t.Helper()
+		s = openTestStoreWithOptions(t, t.TempDir(), Options{SyncMode: SyncNone})
+		var muts = make([]tree.Mutation, count)
+		for i := range count {
+			muts[i] = tree.Mutation{
+				Key:   []byte(fmt.Sprintf("rb-%04d", i)),
+				Value: bytes.Repeat([]byte{byte(i + 1)}, valSize),
+			}
+		}
+		if err := s.write(muts); err != nil {
+			t.Fatal(err)
+		}
+
+		var err error
+		if it, err = s.Scan(nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = it.Close()
+		})
+		return s, it
+	}
+
+	var makeDetached = func(t *testing.T) (dst *generation) {
+		t.Helper()
+		var err error
+		if dst, err = createDetachedGeneration(t.TempDir(), SyncNone); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = dst.discard()
+		})
+		return dst
+	}
+
+	t.Run("closing_mid_iteration", func(t *testing.T) {
+		var _, it = seedStore(t, 300, 32)
+		var dst = makeDetached(t)
+		var closing atomic.Bool
+		closing.Store(true)
+
+		if _, err := dst.rebuild(it, &closing); !errors.Is(err, ErrClosed) {
+			t.Fatalf("rebuild mid-iteration closing = %v, want ErrClosed", err)
+		}
+	})
+
+	t.Run("closing_after_loop", func(t *testing.T) {
+		var _, it = seedStore(t, 5, 32)
+		var dst = makeDetached(t)
+		var closing atomic.Bool
+		closing.Store(true)
+
+		if _, err := dst.rebuild(it, &closing); !errors.Is(err, ErrClosed) {
+			t.Fatalf("rebuild post-loop closing = %v, want ErrClosed", err)
+		}
+	})
+
+	t.Run("builder_finish_error", func(t *testing.T) {
+		var _, it = seedStore(t, 4, 32)
+		var dst = makeDetached(t)
+		var errWrite = errors.New("index WritePages fault")
+		dst.index.SetFaultHooks(func(uint64, []byte) error {
+			return errWrite
+		}, nil, nil)
+
+		if _, err := dst.rebuild(it, nil); !errors.Is(err, errWrite) {
+			t.Fatalf("rebuild builder.Finish error = %v, want %v", err, errWrite)
+		}
+	})
+
+	t.Run("batch_flush_error", func(t *testing.T) {
+		var _, it = seedStore(t, 2, 256)
+		var dst = makeDetached(t)
+		var errFlush = errors.New("values flush fault")
+		dst.values.SetFaultHooks(func(uint64, []byte) (int, error) {
+			return 0, errFlush
+		}, nil)
+
+		if _, err := dst.rebuild(it, nil); !errors.Is(err, errFlush) {
+			t.Fatalf("rebuild batch.Flush error = %v, want %v", err, errFlush)
+		}
+	})
+
+	t.Run("values_sync_error", func(t *testing.T) {
+		var _, it = seedStore(t, 2, 256)
+		var dst = makeDetached(t)
+		var errSync = errors.New("values sync fault")
+		dst.values.SetFaultHooks(nil, func() error {
+			return errSync
+		})
+
+		if _, err := dst.rebuild(it, nil); !errors.Is(err, errSync) {
+			t.Fatalf("rebuild values.Sync error = %v, want %v", err, errSync)
+		}
+	})
+
+	t.Run("commit_built_error", func(t *testing.T) {
+		var _, it = seedStore(t, 2, 32)
+		var dst = makeDetached(t)
+		var errCommit = errors.New("commit built blocked")
+		dst.index.BlockWrites(errCommit)
+
+		if _, err := dst.rebuild(it, nil); !errors.Is(err, errCommit) {
+			t.Fatalf("rebuild CommitBuilt error = %v, want %v", err, errCommit)
+		}
+	})
+}
+
+func Test_generation_publishAndDrainErrors(t *testing.T) {
+	t.Run("drain_epochs_reclaim_error", func(t *testing.T) {
+		var g, err = createDetachedGeneration(t.TempDir(), SyncNone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = g.discard()
+		}()
+
+		var prev, _ = g.rotateEpoch([]uint64{0})
+		if err = prev.retire(); err != nil {
+			t.Fatal(err)
+		}
+		if err = g.drainEpochs(); err == nil {
+			t.Fatal("drainEpochs with invalid retired page offset = nil, want error")
+		}
+	})
+
+	t.Run("publish_and_manifest_errors", func(t *testing.T) {
+		var dir = t.TempDir()
+		var g, err = createDetachedGeneration(dir, SyncNone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = g.retire()
+		}()
+
+		// Missing manifest temp file fails publishManifest and publish (rename).
+		var missingManifest = filepath.Join(dir, ".current-missing")
+		var renamed bool
+		if renamed, err = g.publishManifest(missingManifest); renamed || err == nil {
+			t.Fatalf("publishManifest(missing) = (%t, %v), want (false, err)", renamed, err)
+		}
+
+		// Removing generation dir makes preparePublish fail on syncDirectory(g.dir).
+		if err = os.RemoveAll(g.dir); err != nil {
+			t.Fatal(err)
+		}
+		if renamed, err = g.publish(); renamed || err == nil {
+			t.Fatalf("publish() on removed generation dir = (%t, %v), want (false, err)", renamed, err)
+		}
+	})
+}

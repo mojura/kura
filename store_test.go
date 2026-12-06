@@ -1070,3 +1070,99 @@ func Test_Store_ErrorPathsNoFDOrGoroutineOrMmapLeaks(t *testing.T) {
 		}
 	}
 }
+
+func Test_Store_EdgeAndErrorPaths(t *testing.T) {
+	t.Run("zero_store_update_nil", func(t *testing.T) {
+		var s Store
+		if err := s.Update(nil); !errors.Is(err, ErrClosed) {
+			t.Fatalf("zero Store.Update(nil) = %v, want ErrClosed", err)
+		}
+	})
+
+	t.Run("scanBuckets_invalid_framing_and_scanRaw_empty_start", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		if err := s.writeRaw([]tree.Mutation{
+			{Key: []byte{bucketSegmentSep, 5, 'a'}, Value: []byte("bad")},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.ScanBuckets(func(string, *Bucket) error { return nil }); err == nil {
+			t.Fatal("ScanBuckets on malformed key framing = nil, want error")
+		}
+
+		it, err := s.scanRaw(nil, []byte{0xff}, nil, false)
+		if err != nil {
+			t.Fatalf("scanRaw(nil, end) = %v", err)
+		}
+		if err = it.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("viewSnapshot_large_unmapped_checksum_error", func(t *testing.T) {
+		var (
+			dir = t.TempDir()
+			s   = openTestStoreWithOptions(t, dir, Options{VerifyValueChecksum: true})
+			key = []byte("large-rec")
+			rec = testRecord{ID: 7, Name: "large", Active: true, Payload: bytes.Repeat([]byte{'x'}, 128<<10)}
+		)
+
+		if err := s.PutValue(key, &rec); err != nil {
+			t.Fatal(err)
+		}
+
+		var logPath = filepath.Join(s.live.Load().generation.dir, valueFile)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		f, err := os.OpenFile(logPath, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if _, err = f.WriteAt([]byte{0xff}, info.Size()-16); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err = f.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		var reopened = openTestStoreWithOptions(t, dir, Options{VerifyValueChecksum: true})
+		var dst testRecord
+		if err = reopened.GetValue(key, &dst); !errors.Is(err, valuelog.ErrInvalidRecord) {
+			t.Fatalf("GetValue on corrupted large unmapped record = %v, want ErrInvalidRecord", err)
+		}
+	})
+
+	t.Run("backup_to_readonly_dir", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+
+		var (
+			s      = openTestStore(t, t.TempDir())
+			dstDir = t.TempDir()
+		)
+
+		if err := s.Put([]byte("k"), []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dstDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(dstDir, 0o700)
+		})
+
+		if err := s.BackupToDir(dstDir); err == nil {
+			t.Fatal("BackupToDir into read-only directory = nil, want error")
+		}
+	})
+}
