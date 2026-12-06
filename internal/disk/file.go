@@ -26,6 +26,9 @@ var (
 	ErrInvalidCommit = errors.New("invalid index commit")
 	// ErrInvalidSyncMode indicates an unrecognized SyncMode value.
 	ErrInvalidSyncMode = errors.New("invalid sync mode")
+	// ErrUnsupportedFormatVersion indicates that the index superblocks use a
+	// recognized KURA format version that this binary cannot read.
+	ErrUnsupportedFormatVersion = errors.New("unsupported index format version")
 )
 
 // NewFile creates an exclusive index or recovers an existing one using SyncFull.
@@ -251,8 +254,9 @@ func (d *File) recover() (err error) {
 	}
 
 	var (
-		size  = uint64(info.Size())
-		found bool
+		size             = uint64(info.Size())
+		found            bool
+		unsupportedMagic string
 	)
 
 	for offset := uint64(0); offset < DataStart; offset += PageSize {
@@ -262,14 +266,27 @@ func (d *File) recover() (err error) {
 		}
 
 		var m Metadata
-		if m.decode(&p, size/PageSize) && (!found || m.TxID > d.meta.TxID) {
-			d.meta = m
-			d.metaOffset = offset
-			found = true
+		if m.decode(&p, size/PageSize) {
+			if !found || m.TxID > d.meta.TxID {
+				d.meta = m
+				d.metaOffset = offset
+				found = true
+			}
+			continue
+		}
+
+		if unsupportedMagic == "" {
+			if magic, ok := hasUnsupportedMagic(&p); ok {
+				unsupportedMagic = magic
+			}
 		}
 	}
 
 	if !found {
+		if unsupportedMagic != "" {
+			return fmt.Errorf("index format %q: %w", unsupportedMagic, ErrUnsupportedFormatVersion)
+		}
+
 		return errInvalidSuperblocks
 	}
 

@@ -31,6 +31,10 @@ func newGeneration(dir string, create bool, syncMode SyncMode) (out *generation,
 	g.dir = dir
 	g.syncMode = syncMode
 	if g.index, err = disk.NewFileWithSyncMode(filepath.Join(dir, indexFile), create, disk.SyncMode(syncMode)); err != nil {
+		if errors.Is(err, disk.ErrUnsupportedFormatVersion) {
+			return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormatVersion, err)
+		}
+
 		return nil, err
 	}
 

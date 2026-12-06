@@ -967,3 +967,674 @@ func assertTxClosed(t *testing.T, tx *Tx, b *TxBucket, it *Iterator) {
 		t.Errorf("escaped Iterator.Err() = %v, want ErrTxClosed", it.Err())
 	}
 }
+
+func Test_Store_Update_RYOWRegressions(t *testing.T) {
+	t.Run("insert_overwrite_verify_tx_and_txbucket", func(t *testing.T) {
+		var (
+			s    = openTestStore(t, t.TempDir())
+			key  = []byte("item-1")
+			rec1 = testRecord{ID: 1, Name: "initial", Active: false, Payload: []byte("small")}
+			rec2 = testRecord{ID: 2, Name: "overwritten", Active: true, Payload: bytes.Repeat([]byte("z"), 256)}
+		)
+
+		var wantBytes, encErr = encodeTestRecord(rec2)
+		if encErr != nil {
+			t.Fatal(encErr)
+		}
+
+		verifyTarget := func(
+			label string,
+			putVal func([]byte, *testRecord) error,
+			get func([]byte) ([]byte, error),
+			getVal func([]byte, *testRecord) error,
+			read func([]byte, func(io.ReadSeeker) error) error,
+			scan func([]byte, []byte) (*Iterator, error),
+			scanPrefix func([]byte) (*Iterator, error),
+		) error {
+			if err := putVal(key, &rec1); err != nil {
+				return fmt.Errorf("%s initial PutValue: %w", label, err)
+			}
+			if err := putVal(key, &rec2); err != nil {
+				return fmt.Errorf("%s overwrite PutValue: %w", label, err)
+			}
+
+			gotRaw, err := get(key)
+			if err != nil || !bytes.Equal(gotRaw, wantBytes) {
+				return fmt.Errorf("%s Get = (len=%d, %v), want len=%d", label, len(gotRaw), err, len(wantBytes))
+			}
+
+			var decoded testRecord
+			if err = getVal(key, &decoded); err != nil || !decoded.equal(rec2) {
+				return fmt.Errorf("%s GetValue = (%+v, %v), want %+v", label, decoded, err, rec2)
+			}
+
+			if err = read(key, func(r io.ReadSeeker) error {
+				var streamed, readErr = io.ReadAll(r)
+				if readErr != nil {
+					return readErr
+				}
+				if !bytes.Equal(streamed, wantBytes) {
+					return fmt.Errorf("%s Read mismatch: len=%d, want %d", label, len(streamed), len(wantBytes))
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+
+			it, err := scan(nil, nil)
+			if err != nil {
+				return fmt.Errorf("%s Scan: %w", label, err)
+			}
+			if !it.Next() || !bytes.Equal(it.KeyView(), key) || !bytes.Equal(it.ValueView(), wantBytes) {
+				_ = it.Close()
+				return fmt.Errorf("%s Scan first entry mismatch (err=%v)", label, it.Err())
+			}
+
+			var scanDecoded testRecord
+			if err = it.UnmarshalValue(&scanDecoded); err != nil || !scanDecoded.equal(rec2) {
+				_ = it.Close()
+				return fmt.Errorf("%s Scan UnmarshalValue = (%+v, %v)", label, scanDecoded, err)
+			}
+			if it.Next() {
+				_ = it.Close()
+				return fmt.Errorf("%s Scan yielded unexpected second entry", label)
+			}
+			if err = errors.Join(it.Err(), it.Close()); err != nil {
+				return err
+			}
+
+			itPref, err := scanPrefix([]byte("item-"))
+			if err != nil {
+				return fmt.Errorf("%s ScanPrefix: %w", label, err)
+			}
+			if !itPref.Next() || !bytes.Equal(itPref.KeyView(), key) || !bytes.Equal(itPref.ValueView(), wantBytes) {
+				_ = itPref.Close()
+				return fmt.Errorf("%s ScanPrefix entry mismatch (err=%v)", label, itPref.Err())
+			}
+			if itPref.Next() {
+				_ = itPref.Close()
+				return fmt.Errorf("%s ScanPrefix yielded unexpected second entry", label)
+			}
+
+			return errors.Join(itPref.Err(), itPref.Close())
+		}
+
+		if err := s.Update(func(tx *Tx) error {
+			if err := verifyTarget(
+				"Tx",
+				func(k []byte, v *testRecord) error { return tx.PutValue(k, v) },
+				tx.Get,
+				func(k []byte, dst *testRecord) error { return tx.GetValue(k, dst) },
+				tx.Read,
+				tx.Scan,
+				tx.ScanPrefix,
+			); err != nil {
+				return err
+			}
+
+			var tb = tx.Bucket("orders", "active")
+			return verifyTarget(
+				"TxBucket",
+				func(k []byte, v *testRecord) error { return tb.PutValue(k, v) },
+				tb.Get,
+				func(k []byte, dst *testRecord) error { return tb.GetValue(k, dst) },
+				tb.Read,
+				tb.Scan,
+				tb.ScanPrefix,
+			)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var postRoot testRecord
+		if err := s.GetValue(key, &postRoot); err != nil || !postRoot.equal(rec2) {
+			t.Fatalf("post-commit root GetValue = (%+v, %v)", postRoot, err)
+		}
+
+		var postBucket testRecord
+		if err := s.Bucket("orders", "active").GetValue(key, &postBucket); err != nil || !postBucket.equal(rec2) {
+			t.Fatalf("post-commit bucket GetValue = (%+v, %v)", postBucket, err)
+		}
+	})
+
+	t.Run("brand_new_bucket_insert_then_delete_sole_key", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+
+		if err := s.Update(func(tx *Tx) error {
+			var (
+				fresh  = tx.Bucket("fresh")
+				nested = tx.Bucket("outer", "inner")
+				sole   = []byte("sole")
+			)
+
+			if err := fresh.Put(sole, []byte("v1")); err != nil {
+				return err
+			}
+			if err := nested.Put(sole, []byte("v2")); err != nil {
+				return err
+			}
+			if err := fresh.Delete(sole); err != nil {
+				return err
+			}
+			if err := nested.Delete(sole); err != nil {
+				return err
+			}
+
+			if _, err := fresh.Get(sole); !errors.Is(err, ErrNotFound) {
+				return fmt.Errorf("fresh.Get after Delete = %v, want ErrNotFound", err)
+			}
+			if it, err := fresh.Scan(nil, nil); err != nil {
+				return err
+			} else if keys := collectIteratorKeys(t, it); len(keys) != 0 {
+				return fmt.Errorf("fresh.Scan = %q, want empty", keys)
+			}
+			if it, err := fresh.ScanPrefix([]byte("s")); err != nil {
+				return err
+			} else if keys := collectIteratorKeys(t, it); len(keys) != 0 {
+				return fmt.Errorf("fresh.ScanPrefix = %q, want empty", keys)
+			}
+
+			var buckets []string
+			if err := tx.ScanBuckets(func(name string, _ *TxBucket) error {
+				buckets = append(buckets, name)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if len(buckets) != 0 {
+				return fmt.Errorf("tx.ScanBuckets = %q, want empty", buckets)
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if it, err := s.Bucket("fresh").Scan(nil, nil); err != nil {
+			t.Fatal(err)
+		} else if keys := collectIteratorKeys(t, it); len(keys) != 0 {
+			t.Fatalf("post-commit fresh.Scan = %q, want empty", keys)
+		}
+
+		if it, err := s.Bucket("fresh").ScanPrefix([]byte("s")); err != nil {
+			t.Fatal(err)
+		} else if keys := collectIteratorKeys(t, it); len(keys) != 0 {
+			t.Fatalf("post-commit fresh.ScanPrefix = %q, want empty", keys)
+		}
+
+		var postBuckets []string
+		if err := s.ScanBuckets(func(name string, _ *Bucket) error {
+			postBuckets = append(postBuckets, name)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(postBuckets) != 0 {
+			t.Fatalf("post-commit ScanBuckets = %q, want empty", postBuckets)
+		}
+	})
+
+	t.Run("delete_committed_bucket_and_nested_lifecycle", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		if err := s.Bucket("solo").Put([]byte("last"), []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Bucket("a").Put([]byte("direct"), []byte("dv")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Bucket("a", "b").Put([]byte("nested"), []byte("nv")); err != nil {
+			t.Fatal(err)
+		}
+
+		// Delete solo's last key and a's sole direct key while a/b remains live.
+		if err := s.Update(func(tx *Tx) error {
+			if err := tx.Bucket("solo").Delete([]byte("last")); err != nil {
+				return err
+			}
+			if err := tx.Bucket("a").Delete([]byte("direct")); err != nil {
+				return err
+			}
+
+			var rootBuckets []string
+			if err := tx.ScanBuckets(func(name string, _ *TxBucket) error {
+				rootBuckets = append(rootBuckets, name)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if !slices.Equal(rootBuckets, []string{"a"}) {
+				return fmt.Errorf("tx.ScanBuckets = %q, want [a]", rootBuckets)
+			}
+
+			var aChildren []string
+			if err := tx.Bucket("a").ScanBuckets(func(name string, _ *TxBucket) error {
+				aChildren = append(aChildren, name)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if !slices.Equal(aChildren, []string{"b"}) {
+				return fmt.Errorf("tx.Bucket(a).ScanBuckets = %q, want [b]", aChildren)
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var postRoot []string
+		if err := s.ScanBuckets(func(name string, _ *Bucket) error {
+			postRoot = append(postRoot, name)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(postRoot, []string{"a"}) {
+			t.Fatalf("post-commit ScanBuckets = %q, want [a]", postRoot)
+		}
+
+		// Now delete a/b's sole key -> a must disappear from ScanBuckets.
+		if err := s.Update(func(tx *Tx) error {
+			if err := tx.Bucket("a", "b").Delete([]byte("nested")); err != nil {
+				return err
+			}
+
+			var aChildren []string
+			if err := tx.Bucket("a").ScanBuckets(func(name string, _ *TxBucket) error {
+				aChildren = append(aChildren, name)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if len(aChildren) != 0 {
+				return fmt.Errorf("tx.Bucket(a).ScanBuckets = %q, want empty", aChildren)
+			}
+
+			var rootBuckets []string
+			if err := tx.ScanBuckets(func(name string, _ *TxBucket) error {
+				rootBuckets = append(rootBuckets, name)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if len(rootBuckets) != 0 {
+				return fmt.Errorf("tx.ScanBuckets = %q, want empty", rootBuckets)
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		postRoot = nil
+		if err := s.ScanBuckets(func(name string, _ *Bucket) error {
+			postRoot = append(postRoot, name)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(postRoot) != 0 {
+			t.Fatalf("final post-commit ScanBuckets = %q, want empty", postRoot)
+		}
+	})
+
+	t.Run("tx_iterator_seek_edges", func(t *testing.T) {
+		t.Run("consecutive_tombstones_at_tail", func(t *testing.T) {
+			var s = openTestStore(t, t.TempDir())
+			for _, k := range []string{"a", "b", "c", "d", "e"} {
+				if err := s.Put([]byte(k), []byte("val-"+k)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := s.Update(func(tx *Tx) error {
+				for _, k := range []string{"c", "d", "e", "f"} {
+					if err := tx.Delete([]byte(k)); err != nil {
+						return err
+					}
+				}
+
+				it, err := tx.Scan(nil, nil)
+				if err != nil {
+					return err
+				}
+				if keys := collectIteratorKeys(t, it); !slices.Equal(keys, []string{"a", "b"}) {
+					return fmt.Errorf("Scan = %q, want [a b]", keys)
+				}
+
+				itSeekTail, err := tx.Scan(nil, nil)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = itSeekTail.Close() }()
+
+				if itSeekTail.Seek([]byte("c")) || itSeekTail.Err() != nil {
+					return fmt.Errorf("Seek(c) at tombstone tail = true or err=%v, want (false, nil)", itSeekTail.Err())
+				}
+
+				itSeekBefore, err := tx.Scan(nil, nil)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = itSeekBefore.Close() }()
+
+				if !itSeekBefore.Seek([]byte("b")) || string(itSeekBefore.KeyView()) != "b" {
+					return fmt.Errorf("Seek(b) failed: err=%v", itSeekBefore.Err())
+				}
+				if itSeekBefore.Seek([]byte("d")) || itSeekBefore.Err() != nil {
+					return fmt.Errorf("Seek(d) at tombstone tail = true or err=%v, want (false, nil)", itSeekBefore.Err())
+				}
+
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		t.Run("pending_key_in_bounded_txbucket_scan_and_scanprefix", func(t *testing.T) {
+			var s = openTestStore(t, t.TempDir())
+			var b = s.Bucket("bounded")
+			for _, k := range []string{"k0", "k2", "k4", "p-1", "p-3"} {
+				if err := b.Put([]byte(k), []byte("base-"+k)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := s.Update(func(tx *Tx) error {
+				var tb = tx.Bucket("bounded")
+				if err := tb.Put([]byte("k1"), []byte("pending-k1")); err != nil {
+					return err
+				}
+				if err := tb.Delete([]byte("k2")); err != nil {
+					return err
+				}
+				if err := tb.Put([]byte("k3"), []byte("pending-k3")); err != nil {
+					return err
+				}
+				if err := tb.Put([]byte("k5"), []byte("excluded-k5")); err != nil {
+					return err
+				}
+				if err := tb.Put([]byte("p-2"), []byte("pending-p2")); err != nil {
+					return err
+				}
+				if err := tb.Delete([]byte("p-3")); err != nil {
+					return err
+				}
+				if err := tb.Put([]byte("p-4"), []byte("pending-p4")); err != nil {
+					return err
+				}
+
+				it, err := tb.Scan([]byte("k1"), []byte("k5"))
+				if err != nil {
+					return err
+				}
+				defer func() { _ = it.Close() }()
+
+				if !it.Seek([]byte("k1")) || string(it.KeyView()) != "k1" || string(it.ValueView()) != "pending-k1" {
+					return fmt.Errorf("bounded Seek(k1) = (%q, %q, %v)", it.KeyView(), it.ValueView(), it.Err())
+				}
+				if !it.Seek([]byte("k2")) || string(it.KeyView()) != "k3" || string(it.ValueView()) != "pending-k3" {
+					return fmt.Errorf("bounded Seek(k2) = (%q, %q, %v)", it.KeyView(), it.ValueView(), it.Err())
+				}
+				if !it.Next() || string(it.KeyView()) != "k4" {
+					return fmt.Errorf("bounded Next after k3 = (%q, %v)", it.KeyView(), it.Err())
+				}
+				if it.Next() || it.Err() != nil {
+					return fmt.Errorf("bounded Next past end = true or err=%v", it.Err())
+				}
+
+				itEnd, err := tb.Scan([]byte("k1"), []byte("k5"))
+				if err != nil {
+					return err
+				}
+				defer func() { _ = itEnd.Close() }()
+
+				if itEnd.Seek([]byte("k5")) || itEnd.Err() != nil {
+					return fmt.Errorf("bounded Seek(end) = true or err=%v", itEnd.Err())
+				}
+
+				itPref, err := tb.ScanPrefix([]byte("p-"))
+				if err != nil {
+					return err
+				}
+				defer func() { _ = itPref.Close() }()
+
+				if !itPref.Seek([]byte("p-2")) || string(itPref.KeyView()) != "p-2" || string(itPref.ValueView()) != "pending-p2" {
+					return fmt.Errorf("ScanPrefix Seek(p-2) = (%q, %q, %v)", itPref.KeyView(), itPref.ValueView(), itPref.Err())
+				}
+				if !itPref.Seek([]byte("p-3")) || string(itPref.KeyView()) != "p-4" || string(itPref.ValueView()) != "pending-p4" {
+					return fmt.Errorf("ScanPrefix Seek(p-3) = (%q, %q, %v)", itPref.KeyView(), itPref.ValueView(), itPref.Err())
+				}
+				// Backward Seek inside TxBucket.ScanPrefix.
+				if !itPref.Seek([]byte("p-0")) || string(itPref.KeyView()) != "p-1" {
+					return fmt.Errorf("ScanPrefix backward Seek(p-0) = (%q, %v)", itPref.KeyView(), itPref.Err())
+				}
+				if !itPref.Next() || string(itPref.KeyView()) != "p-2" {
+					return fmt.Errorf("ScanPrefix Next after backward Seek = (%q, %v)", itPref.KeyView(), itPref.Err())
+				}
+				if !itPref.Next() || string(itPref.KeyView()) != "p-4" {
+					return fmt.Errorf("ScanPrefix Next to p-4 = (%q, %v)", itPref.KeyView(), itPref.Err())
+				}
+				if itPref.Next() || itPref.Err() != nil {
+					return fmt.Errorf("ScanPrefix exhaustion = true or err=%v", itPref.Err())
+				}
+
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		t.Run("backward_seek_merged_overlay", func(t *testing.T) {
+			var s = openTestStore(t, t.TempDir())
+			for _, kv := range []struct{ k, v string }{
+				{"a", "base-a"},
+				{"c", "base-c"},
+				{"e", "base-e"},
+				{"g", "base-g"},
+			} {
+				if err := s.Put([]byte(kv.k), []byte(kv.v)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := s.Update(func(tx *Tx) error {
+				if err := tx.Put([]byte("b"), []byte("tx-b")); err != nil {
+					return err
+				}
+				if err := tx.Put([]byte("d"), []byte("tx-d")); err != nil {
+					return err
+				}
+				if err := tx.Delete([]byte("e")); err != nil {
+					return err
+				}
+				if err := tx.Put([]byte("f"), []byte("tx-f")); err != nil {
+					return err
+				}
+
+				it, err := tx.Scan(nil, nil)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = it.Close() }()
+
+				var steps = []struct {
+					target string
+					wantK  string
+					wantV  string
+				}{
+					{target: "f", wantK: "f", wantV: "tx-f"},
+					{target: "d", wantK: "d", wantV: "tx-d"},
+					{target: "b", wantK: "b", wantV: "tx-b"},
+					{target: "e", wantK: "f", wantV: "tx-f"},
+					{target: "a", wantK: "a", wantV: "base-a"},
+				}
+
+				for _, st := range steps {
+					if !it.Seek([]byte(st.target)) {
+						return fmt.Errorf("Seek(%q) = false, err=%v", st.target, it.Err())
+					}
+					if string(it.Key()) != st.wantK || string(it.Value()) != st.wantV {
+						return fmt.Errorf("Seek(%q) = (%q, %q), want (%q, %q)", st.target, it.Key(), it.Value(), st.wantK, st.wantV)
+					}
+				}
+
+				var tail []string
+				for it.Next() {
+					tail = append(tail, string(it.KeyView())+"="+string(it.ValueView()))
+				}
+				if err = it.Err(); err != nil {
+					return err
+				}
+
+				var wantTail = []string{"b=tx-b", "c=base-c", "d=tx-d", "f=tx-f", "g=base-g"}
+				if !slices.Equal(tail, wantTail) {
+					return fmt.Errorf("tail after backward Seek(a) = %q, want %q", tail, wantTail)
+				}
+
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+
+	t.Run("rollback_delete_error_and_panic", func(t *testing.T) {
+		var seedStore = func(t *testing.T) *Store {
+			t.Helper()
+			var s = openTestStore(t, t.TempDir())
+			if err := s.Put([]byte("root-k"), []byte("root-v")); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Bucket("b1").Put([]byte("k1"), []byte("v1")); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Bucket("b2", "sub").Put([]byte("k2"), []byte("v2")); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+
+		var assertIntact = func(t *testing.T, s *Store) {
+			t.Helper()
+			assertStoreValue(t, s, []byte("root-k"), []byte("root-v"))
+			assertBucketValue(t, s.Bucket("b1"), []byte("k1"), []byte("v1"))
+			assertBucketValue(t, s.Bucket("b2", "sub"), []byte("k2"), []byte("v2"))
+
+			if _, err := s.Get([]byte("temp")); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("rolled-back key temp = %v, want ErrNotFound", err)
+			}
+
+			var buckets []string
+			if err := s.ScanBuckets(func(name string, _ *Bucket) error {
+				buckets = append(buckets, name)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(buckets, []string{"b1", "b2"}) {
+				t.Fatalf("ScanBuckets = %q, want [b1 b2]", buckets)
+			}
+
+			var sub []string
+			if err := s.Bucket("b2").ScanBuckets(func(name string, _ *Bucket) error {
+				sub = append(sub, name)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(sub, []string{"sub"}) {
+				t.Fatalf("b2.ScanBuckets = %q, want [sub]", sub)
+			}
+		}
+
+		var mutateAndDelete = func(tx *Tx) error {
+			if err := tx.Delete([]byte("root-k")); err != nil {
+				return err
+			}
+			if err := tx.Bucket("b1").Delete([]byte("k1")); err != nil {
+				return err
+			}
+			if err := tx.Bucket("b2", "sub").Delete([]byte("k2")); err != nil {
+				return err
+			}
+			if err := tx.Put([]byte("temp"), []byte("v")); err != nil {
+				return err
+			}
+
+			var buckets []string
+			if err := tx.ScanBuckets(func(name string, _ *TxBucket) error {
+				buckets = append(buckets, name)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if len(buckets) != 0 {
+				return fmt.Errorf("expected empty RYOW ScanBuckets before abort, got %q", buckets)
+			}
+			return nil
+		}
+
+		t.Run("error", func(t *testing.T) {
+			var (
+				s       = seedStore(t)
+				wantErr = errors.New("abort after deletes")
+			)
+
+			err := s.Update(func(tx *Tx) error {
+				if err := mutateAndDelete(tx); err != nil {
+					return err
+				}
+				return wantErr
+			})
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("Update = %v, want %v", err, wantErr)
+			}
+
+			assertIntact(t, s)
+		})
+
+		t.Run("panic", func(t *testing.T) {
+			var (
+				s         = seedStore(t)
+				recovered any
+			)
+
+			func() {
+				defer func() {
+					recovered = recover()
+				}()
+
+				_ = s.Update(func(tx *Tx) error {
+					if err := mutateAndDelete(tx); err != nil {
+						return err
+					}
+					panic("delete panic")
+				})
+			}()
+
+			if recovered != "delete panic" {
+				t.Fatalf("recovered = %v, want %q", recovered, "delete panic")
+			}
+
+			assertIntact(t, s)
+			if err := s.Update(func(tx *Tx) error {
+				return tx.Put([]byte("after-panic"), []byte("ok"))
+			}); err != nil {
+				t.Fatalf("Update after panic = %v", err)
+			}
+			assertStoreValue(t, s, []byte("after-panic"), []byte("ok"))
+		})
+	})
+}
+
+func encodeTestRecord(rec testRecord) (out []byte, err error) {
+	var w = getEnkodoWriter()
+	defer putEnkodoWriter(w)
+
+	if err = w.Encode(&rec); err != nil {
+		return nil, err
+	}
+
+	return bytes.Clone(w.Bytes()), nil
+}
