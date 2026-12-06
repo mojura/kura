@@ -1,4 +1,11 @@
-# Kura
+# Kura &emsp; [![GoDoc][GoDoc Badge]][GoDoc URL] [![Coverage][Coverage Badge]][Coverage URL] [![CI][CI Badge]][CI URL]
+
+[GoDoc Badge]: https://pkg.go.dev/badge/github.com/mojura/kura
+[GoDoc URL]: https://pkg.go.dev/github.com/mojura/kura
+[Coverage Badge]: https://codecov.io/gh/mojura/kura/branch/main/graph/badge.svg
+[Coverage URL]: https://codecov.io/gh/mojura/kura
+[CI Badge]: https://github.com/mojura/kura/actions/workflows/ci.yml/badge.svg
+[CI URL]: https://github.com/mojura/kura/actions/workflows/ci.yml
 
 Kura is an embedded, crash-safe key-value store for Go backed by a copy-on-write B+ tree and an external append-only value log. It is written in pure Go with zero `unsafe` in production packages—with [`enkodo`](https://github.com/mojura/enkodo) as its only module dependency—and supports Linux and macOS.
 
