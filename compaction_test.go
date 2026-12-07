@@ -1505,3 +1505,235 @@ func Test_Store_CompactDeltaCoalescingInvariants(t *testing.T) {
 		assertStoreContents(t, s, nil)
 	})
 }
+
+func Test_Store_Compact_FaultAndRacePaths(t *testing.T) {
+	t.Run("publish_manifest_sync_error_blocks_writes_and_keeps_old_dir", func(t *testing.T) {
+		var (
+			dir     = t.TempDir()
+			s       = openTestStore(t, dir)
+			errSync = errors.New("injected parent dir sync error")
+		)
+
+		if err := s.Put([]byte("k1"), []byte("v1")); err != nil {
+			t.Fatal(err)
+		}
+
+		var oldDir = s.live.Load().generation.dir
+		s.publishManifestHook = func(dst *generation, manifest string) (bool, error) {
+			var renamed, _ = dst.publishManifest(manifest)
+			return renamed, errSync
+		}
+
+		var err = s.Compact()
+		s.publishManifestHook = nil
+		if !errors.Is(err, errSync) {
+			t.Fatalf("Compact with manifest sync error = %v, want %v", err, errSync)
+		}
+
+		// Subsequent writes are blocked until reopen.
+		if err = s.Put([]byte("k2"), []byte("v2")); !errors.Is(err, errSync) {
+			t.Fatalf("Put after blocked compaction publication = %v, want %v", err, errSync)
+		}
+
+		// Both generations remain on disk when manifest sync fails.
+		if _, statErr := os.Stat(oldDir); statErr != nil {
+			t.Fatalf("old generation dir removed on uncertain publish: %v", statErr)
+		}
+
+		entries, globErr := filepath.Glob(filepath.Join(dir, generationPrefix+"*"))
+		if globErr != nil || len(entries) != 2 {
+			t.Fatalf("generation count = %d (%v), want 2", len(entries), globErr)
+		}
+
+		// Reopening succeeds and preserves committed state.
+		if err = s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var reopened = openTestStore(t, dir)
+		assertStoreValue(t, reopened, []byte("k1"), []byte("v1"))
+		if err = reopened.Put([]byte("k2"), []byte("v2")); err != nil {
+			t.Fatalf("Put after reopen failed: %v", err)
+		}
+		assertStoreValue(t, reopened, []byte("k2"), []byte("v2"))
+	})
+
+	t.Run("apply_compaction_deltas_empty_and_errors", func(t *testing.T) {
+		// Empty coalesced deltas is a no-op.
+		var (
+			dir = t.TempDir()
+			s   = openTestStore(t, dir)
+			old = s.live.Load().generation
+		)
+
+		dst, err := createDetachedGeneration(t.TempDir(), SyncNone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = dst.discard()
+		}()
+
+		root, err := s.applyCompactionDeltas(old, dst, 4096)
+		if err != nil || root != 4096 {
+			t.Fatalf("applyCompactionDeltas(empty) = (%d, %v), want (4096, nil)", root, err)
+		}
+
+		// Delta commit failure returns error.
+		var errCommit = errors.New("delta commit fault")
+		s.writer.deltas.start()
+		s.writer.deltas.recordBatch([]writeRequest{{
+			mutations: []tree.Mutation{{Key: []byte("dk"), Value: bytes.Repeat([]byte{'d'}, 128)}},
+		}})
+		dst.values.SetFaultHooks(func(uint64, []byte) (int, error) {
+			return 0, errCommit
+		}, nil)
+		if _, err = s.applyCompactionDeltas(old, dst, 0); !errors.Is(err, errCommit) {
+			t.Fatalf("applyCompactionDeltas(commit error) = %v, want %v", err, errCommit)
+		}
+		dst.values.SetFaultHooks(nil, nil)
+		s.writer.deltas.stop()
+
+		// Delta reclaim failure after overwriting a seeded key in dst.
+		var seedStore = openTestStore(t, t.TempDir())
+		if err = seedStore.Put([]byte("rk"), []byte("seed-val")); err != nil {
+			t.Fatal(err)
+		}
+		it, err := seedStore.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = it.Close()
+		}()
+
+		dstReclaim, err := createDetachedGeneration(t.TempDir(), SyncNone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = dstReclaim.discard()
+		}()
+
+		rebuiltRoot, err := dstReclaim.rebuild(it, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var errReclaim = errors.New("reclaim blocked after publish")
+		dstReclaim.publishIndex = func(pending disk.PendingCommit) error {
+			if pubErr := dstReclaim.index.PublishCommit(pending); pubErr != nil {
+				return pubErr
+			}
+
+			dstReclaim.index.BlockWrites(errReclaim)
+			return nil
+		}
+		seedStore.writer.deltas.start()
+		seedStore.writer.deltas.recordBatch([]writeRequest{{
+			mutations: []tree.Mutation{{Key: frameBucketKey(rootBucketPrefix, []byte("rk")), Value: []byte("new-val")}},
+		}})
+		if _, err = seedStore.applyCompactionDeltas(seedStore.live.Load().generation, dstReclaim, rebuiltRoot); !errors.Is(err, errReclaim) {
+			t.Fatalf("applyCompactionDeltas(reclaim error) = %v, want %v", err, errReclaim)
+		}
+		seedStore.writer.deltas.stop()
+
+		// copyCompactionStreamRefs failure inside finishCompaction when Phase 2 streamed record is corrupted.
+		var sCorrupt = openTestStore(t, t.TempDir())
+		if err = sCorrupt.Put([]byte("seed"), []byte("ok")); err != nil {
+			t.Fatal(err)
+		}
+
+		sCorrupt.compactHook = func() error {
+			if wErr := sCorrupt.Write([]byte("phase2-corrupt"), func(w io.Writer) error {
+				_, writeErr := w.Write(bytes.Repeat([]byte{'c'}, 1024))
+				return writeErr
+			}); wErr != nil {
+				return wErr
+			}
+
+			var logPath = filepath.Join(sCorrupt.live.Load().generation.dir, valueFile)
+			f, openErr := os.OpenFile(logPath, os.O_RDWR, 0)
+			if openErr != nil {
+				return openErr
+			}
+			info, statErr := f.Stat()
+			if statErr != nil {
+				_ = f.Close()
+				return statErr
+			}
+			_, wErr := f.WriteAt([]byte{0xff}, info.Size()-16)
+			return errors.Join(wErr, f.Close())
+		}
+
+		if err = sCorrupt.Compact(); !errors.Is(err, valuelog.ErrInvalidRecord) {
+			t.Fatalf("Compact with corrupted Phase 2 stream ref = %v, want ErrInvalidRecord", err)
+		}
+		sCorrupt.compactHook = nil
+	})
+
+	t.Run("closing_guards_and_mid_rebuild_race", func(t *testing.T) {
+		var sGuards = openTestStore(t, t.TempDir())
+		sGuards.closing.Store(true)
+		if _, _, _, _, err := sGuards.startCompaction(); !errors.Is(err, ErrClosed) {
+			t.Fatalf("startCompaction while closing = %v, want ErrClosed", err)
+		}
+		if _, _, _, err := sGuards.finishCompaction(nil, 0, ""); !errors.Is(err, ErrClosed) {
+			t.Fatalf("finishCompaction while closing = %v, want ErrClosed", err)
+		}
+		if err := sGuards.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Race Compact() with Close() during dst.rebuild (>256 keys).
+		var (
+			dir        = t.TempDir()
+			s          = openTestStoreWithOptions(t, dir, Options{SyncMode: SyncNone})
+			muts       = make([]tree.Mutation, 320)
+			closeErrCh = make(chan error, 1)
+			compactCh  = make(chan error, 1)
+		)
+
+		for i := range muts {
+			muts[i] = tree.Mutation{
+				Key:   []byte(fmt.Sprintf("race-%04d", i)),
+				Value: bytes.Repeat([]byte{byte(i + 1)}, 32),
+			}
+		}
+		if err := s.write(muts); err != nil {
+			t.Fatal(err)
+		}
+
+		var (
+			oldGen   = s.live.Load().generation
+			origRead = oldGen.read
+			readNum  atomic.Int64
+			closing  sync.Once
+		)
+
+		oldGen.read = func(offset uint64) (*disk.Page, error) {
+			if readNum.Add(1) == 2 {
+				closing.Do(func() {
+					go func() {
+						closeErrCh <- s.Close()
+					}()
+				})
+				var deadline = time.Now().Add(5 * time.Second)
+				for !s.closing.Load() && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+			}
+			return origRead(offset)
+		}
+
+		go func() {
+			compactCh <- s.Compact()
+		}()
+
+		if err := <-closeErrCh; err != nil {
+			t.Fatalf("Close during rebuild = %v", err)
+		}
+		if err := <-compactCh; !errors.Is(err, ErrClosed) {
+			t.Fatalf("Compact during rebuild Close = %v, want ErrClosed", err)
+		}
+	})
+}

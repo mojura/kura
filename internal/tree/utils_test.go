@@ -279,3 +279,159 @@ func makeCursorFixture(t testing.TB) (read Reader, root uint64, cells []cell) {
 	}
 	return read, disk.DataStart + 6*disk.PageSize, cells
 }
+
+func Test_validatePlannedNode(t *testing.T) {
+	type validateCase struct {
+		name string
+		node editedNode
+		want error
+	}
+
+	var leafCell = cell{key: []byte("a"), value: []byte("1")}
+	var branchCell = cell{child: disk.DataStart}
+
+	var tests = []validateCase{
+		{
+			name: "valid empty leaf",
+			node: editedNode{kind: nodeLeaf, size: nodeHeaderSize},
+		},
+		{
+			name: "valid leaf with inline and external",
+			node: editedNode{
+				kind: nodeLeaf,
+				cells: []cell{
+					leafCell,
+					{key: []byte("b"), ref: valuelog.Ref{Offset: 512, Length: valuelog.InlineLimit + 1}},
+				},
+				size: nodeSize(nodeLeaf, []cell{
+					leafCell,
+					{key: []byte("b"), ref: valuelog.Ref{Offset: 512, Length: valuelog.InlineLimit + 1}},
+				}),
+			},
+		},
+		{
+			name: "valid branch",
+			node: editedNode{
+				kind:  nodeBranch,
+				cells: []cell{branchCell},
+				size:  nodeSize(nodeBranch, []cell{branchCell}),
+			},
+		},
+		{
+			name: "invalid node kind",
+			node: editedNode{kind: nodeType(99), size: nodeHeaderSize},
+			want: errInvalidNode,
+		},
+		{
+			name: "empty branch",
+			node: editedNode{kind: nodeBranch, size: nodeHeaderSize},
+			want: errInvalidNode,
+		},
+		{
+			name: "size below header",
+			node: editedNode{kind: nodeLeaf, size: nodeHeaderSize - 1},
+			want: errNodeTooLarge,
+		},
+		{
+			name: "size exceeds page",
+			node: editedNode{kind: nodeLeaf, size: disk.PageSize + 1},
+			want: errNodeTooLarge,
+		},
+		{
+			name: "directory exceeds page",
+			node: editedNode{kind: nodeLeaf, cells: make([]cell, maxNodeSlots+1), size: disk.PageSize},
+			want: errNodeTooLarge,
+		},
+		{
+			name: "oversized key",
+			node: editedNode{
+				kind:  nodeLeaf,
+				cells: []cell{{key: make([]byte, MaxKeySize+1)}},
+				size:  nodeHeaderSize + slotSize + keyLengthSize + MaxKeySize + 1 + valueFlagSize,
+			},
+			want: errInvalidNode,
+		},
+		{
+			name: "external ref length below limit",
+			node: editedNode{
+				kind:  nodeLeaf,
+				cells: []cell{{key: []byte("a"), ref: valuelog.Ref{Offset: 64, Length: valuelog.InlineLimit}}},
+				size:  nodeSize(nodeLeaf, []cell{{key: []byte("a"), ref: valuelog.Ref{Offset: 64, Length: valuelog.InlineLimit}}}),
+			},
+			want: errInvalidNode,
+		},
+		{
+			name: "inline cell with non-zero ref offset",
+			node: editedNode{
+				kind:  nodeLeaf,
+				cells: []cell{{key: []byte("a"), ref: valuelog.Ref{Offset: 64}}},
+				size:  nodeSize(nodeLeaf, []cell{{key: []byte("a")}}),
+			},
+			want: errInvalidNode,
+		},
+		{
+			name: "inline value exceeds InlineLimit",
+			node: editedNode{
+				kind:  nodeLeaf,
+				cells: []cell{{key: []byte("a"), value: make([]byte, valuelog.InlineLimit+1)}},
+				size:  nodeSize(nodeLeaf, []cell{{key: []byte("a"), value: make([]byte, valuelog.InlineLimit+1)}}),
+			},
+			want: errInvalidNode,
+		},
+		{
+			name: "mismatched size field",
+			node: editedNode{
+				kind:  nodeLeaf,
+				cells: []cell{leafCell},
+				size:  nodeSize(nodeLeaf, []cell{leafCell}) + 1,
+			},
+			want: errInvalidNode,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var err = validatePlannedNode(tt.node)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("validatePlannedNode() = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func Test_packSortedNode_errors(t *testing.T) {
+	var p disk.Page
+
+	if err := packSortedNode(&p, nodeLeaf, make([]cell, maxNodeSlots+1), nodeHeaderSize); !errors.Is(err, errNodeTooLarge) {
+		t.Fatalf("packSortedNode(too many slots) = %v, want %v", err, errNodeTooLarge)
+	}
+
+	// Lie about usedSize so packSortedLeaf detects free < dirEnd mid-loop.
+	var bigLeafCells = []cell{
+		{key: make([]byte, MaxKeySize), value: make([]byte, valuelog.InlineLimit)},
+		{key: make([]byte, MaxKeySize), value: make([]byte, valuelog.InlineLimit)},
+		{key: make([]byte, MaxKeySize), value: make([]byte, valuelog.InlineLimit)},
+	}
+
+	if err := packSortedNode(&p, nodeLeaf, bigLeafCells, nodeHeaderSize); !errors.Is(err, errNodeTooLarge) {
+		t.Fatalf("packSortedLeaf(overflow) = %v, want %v", err, errNodeTooLarge)
+	}
+
+	if err := packSortedNode(&p, nodeBranch, []cell{{key: make([]byte, MaxKeySize+1), child: disk.DataStart}}, nodeHeaderSize); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("packSortedBranch(oversized key) = %v, want %v", err, errInvalidNode)
+	}
+
+	var bigBranchCells = []cell{
+		{key: make([]byte, MaxKeySize), child: disk.DataStart},
+		{key: make([]byte, MaxKeySize), child: disk.DataStart + disk.PageSize},
+		{key: make([]byte, MaxKeySize), child: disk.DataStart + 2*disk.PageSize},
+	}
+
+	if err := packSortedNode(&p, nodeBranch, bigBranchCells, nodeHeaderSize); !errors.Is(err, errNodeTooLarge) {
+		t.Fatalf("packSortedBranch(overflow) = %v, want %v", err, errNodeTooLarge)
+	}
+
+	if _, _, err := decodeValue(nil); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("decodeValue(nil) = %v, want %v", err, errInvalidNode)
+	}
+}

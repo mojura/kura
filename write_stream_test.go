@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -1087,4 +1088,179 @@ func assertStoreRead(t *testing.T, s *Store, key, want []byte) {
 	}); err != nil {
 		t.Fatalf("Read(%q) failed: %v", key, err)
 	}
+}
+
+func Test_scopedWriter_WriteAndFinishErrors(t *testing.T) {
+	t.Run("empty_writes_and_inline_finish", func(t *testing.T) {
+		var logPath = filepath.Join(t.TempDir(), valueFile)
+		log, err := valuelog.NewLog(logPath, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if closeErr := log.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		}()
+
+		var sw = makeScopedWriter(log, []byte("k"))
+		var n int
+		if n, err = sw.Write(nil); err != nil || n != 0 {
+			t.Fatalf("Write(nil) = (%d, %v), want (0, nil)", n, err)
+		}
+		if n, err = sw.Write([]byte{}); err != nil || n != 0 {
+			t.Fatalf("Write(empty) = (%d, %v), want (0, nil)", n, err)
+		}
+		if n, err = sw.Write([]byte("abc")); err != nil || n != 3 {
+			t.Fatalf("Write(inline) = (%d, %v), want (3, nil)", n, err)
+		}
+
+		var mut tree.Mutation
+		if mut, err = sw.finish(); err != nil {
+			t.Fatalf("finish() = %v, want nil", err)
+		}
+		if mut.HasRef || !bytes.Equal(mut.Value, []byte("abc")) {
+			t.Fatalf("finish() mut = %+v, want inline abc", mut)
+		}
+	})
+
+	t.Run("begin_stream_error_mapping_and_sticky_err", func(t *testing.T) {
+		type testcase struct {
+			name     string
+			key      []byte
+			closeLog bool
+			wantErr  error
+		}
+
+		var tests = []testcase{
+			{
+				name:    "invalid_record_maps_to_ErrValueTooLarge",
+				key:     make([]byte, math.MaxUint16+1),
+				wantErr: ErrValueTooLarge,
+			},
+			{
+				name:     "closed_log_preserves_os_ErrClosed",
+				key:      []byte("k"),
+				closeLog: true,
+				wantErr:  os.ErrClosed,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var logPath = filepath.Join(t.TempDir(), valueFile)
+				log, err := valuelog.NewLog(logPath, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				switch tt.closeLog {
+				case true:
+					if closeErr := log.Close(); closeErr != nil {
+						t.Fatal(closeErr)
+					}
+				default:
+					defer func() {
+						if closeErr := log.Close(); closeErr != nil {
+							t.Error(closeErr)
+						}
+					}()
+				}
+
+				var (
+					sw      = makeScopedWriter(log, tt.key)
+					payload = bytes.Repeat([]byte{'a'}, valuelog.InlineLimit+1)
+				)
+
+				if _, err = sw.Write(payload); !errors.Is(err, tt.wantErr) {
+					t.Fatalf("first Write = %v, want %v", err, tt.wantErr)
+				}
+				if n, stickyErr := sw.Write([]byte("more")); n != 0 || !errors.Is(stickyErr, tt.wantErr) {
+					t.Fatalf("sticky Write = (%d, %v), want (0, %v)", n, stickyErr, tt.wantErr)
+				}
+				if _, finErr := sw.finish(); !errors.Is(finErr, tt.wantErr) {
+					t.Fatalf("finish after sticky error = %v, want %v", finErr, tt.wantErr)
+				}
+			})
+		}
+	})
+
+	t.Run("active_stream_write_and_commit_errors", func(t *testing.T) {
+		var logPath = filepath.Join(t.TempDir(), valueFile)
+		log, err := valuelog.NewLog(logPath, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if closeErr := log.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		}()
+
+		// Active stream Write fails after stream is aborted externally -> sticky w.err.
+		var sw = makeScopedWriter(log, []byte("stream-write-err"))
+		if _, err = sw.Write(bytes.Repeat([]byte{'x'}, valuelog.InlineLimit+1)); err != nil {
+			t.Fatal(err)
+		}
+		if err = sw.stream.Abort(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = sw.Write([]byte("next")); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("Write on aborted stream = %v, want os.ErrClosed", err)
+		}
+		if _, err = sw.Write([]byte("sticky")); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("sticky Write = %v, want os.ErrClosed", err)
+		}
+		if _, err = sw.finish(); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("finish after sticky Write error = %v, want os.ErrClosed", err)
+		}
+
+		// Commit fails with <= InlineLimit bytes on underlying stream -> mapped to ErrValueTooLarge.
+		var swShort = makeScopedWriter(log, []byte("stream-short-commit"))
+		if swShort.stream, err = log.BeginStream(swShort.key); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = swShort.stream.Write([]byte("short")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = swShort.finish(); !errors.Is(err, ErrValueTooLarge) {
+			t.Fatalf("finish short stream = %v, want ErrValueTooLarge", err)
+		}
+		if err = swShort.abort(); err != nil {
+			t.Fatalf("abort after failed finish = %v", err)
+		}
+	})
+
+	t.Run("store_write_barrier_and_finish_errors", func(t *testing.T) {
+		// Writable error inside barrier.
+		var sBlocked = openTestStore(t, t.TempDir())
+		var errBlocked = errors.New("blocked writes")
+		sBlocked.live.Load().generation.index.BlockWrites(errBlocked)
+		if err := sBlocked.Write([]byte("k"), func(w io.Writer) error {
+			t.Fatal("callback must not run when store is blocked")
+			return nil
+		}); !errors.Is(err, errBlocked) {
+			t.Fatalf("Store.Write on blocked store = %v, want %v", err, errBlocked)
+		}
+
+		// sw.finish() Commit error inside barrier when values log is closed before return.
+		var sCommitErr, openErr = NewStore(t.TempDir())
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		defer func() {
+			_ = sCommitErr.Close()
+		}()
+
+		var errWrite = sCommitErr.Write([]byte("k"), func(w io.Writer) error {
+			if _, wErr := w.Write(bytes.Repeat([]byte{'v'}, valuelog.InlineLimit+1)); wErr != nil {
+				return wErr
+			}
+
+			return sCommitErr.live.Load().generation.values.Close()
+		})
+		if !errors.Is(errWrite, os.ErrClosed) {
+			t.Fatalf("Store.Write with closed values log on Commit = %v, want os.ErrClosed", errWrite)
+		}
+	})
 }

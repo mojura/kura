@@ -5,9 +5,11 @@ import (
 	"errors"
 	"hash/crc32"
 	"io"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -315,6 +317,109 @@ func Test_StreamWriter_InlineLimitReject(t *testing.T) {
 	if v.Size() != 0 {
 		t.Fatalf("size after Abort = %d, want 0", v.Size())
 	}
+}
+
+func Test_StreamWriter_ErrorPaths(t *testing.T) {
+	t.Run("oversized key rejected", func(t *testing.T) {
+		var v = openTestLog(t)
+		if _, err := v.BeginStream(make([]byte, math.MaxUint16+1)); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("BeginStream(oversized key) = %v, want %v", err, ErrInvalidRecord)
+		}
+	})
+
+	t.Run("offset overflow rejected", func(t *testing.T) {
+		var v = openTestLog(t)
+		v.size.Store(math.MaxInt64 - 2)
+		if _, err := v.BeginStream([]byte("overflow")); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("BeginStream(overflow) = %v, want %v", err, ErrInvalidRecord)
+		}
+	})
+
+	t.Run("write overflow past MaxUint32 rejected", func(t *testing.T) {
+		var v = openTestLog(t)
+		sw, err := v.BeginStream([]byte("key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sw.valLen = math.MaxUint32 - 4
+		if _, err = sw.Write([]byte("12345")); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("Write overflow = %v, want %v", err, ErrInvalidRecord)
+		}
+		if err = sw.Abort(); err != nil {
+			t.Fatalf("Abort = %v", err)
+		}
+	})
+
+	t.Run("commit under InlineLimit rejected", func(t *testing.T) {
+		type testcase struct {
+			name string
+			size int
+		}
+
+		var tests = []testcase{
+			{name: "zero bytes", size: 0},
+			{name: "one byte", size: 1},
+			{name: "exact InlineLimit", size: InlineLimit},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var v = openTestLog(t)
+				sw, err := v.BeginStream([]byte("small"))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if tt.size > 0 {
+					if _, err = sw.Write(bytes.Repeat([]byte{'a'}, tt.size)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err = sw.Commit(); !errors.Is(err, ErrInvalidRecord) {
+					t.Fatalf("Commit(%d bytes) = %v, want %v", tt.size, err, ErrInvalidRecord)
+				}
+				if err = sw.Abort(); err != nil {
+					t.Fatalf("first Abort = %v", err)
+				}
+				if err = sw.Abort(); err != nil {
+					t.Fatalf("double Abort = %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("closed log file errors", func(t *testing.T) {
+		var path = filepath.Join(t.TempDir(), "values.log")
+		v, err := NewLog(path, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sw, err := v.BeginStream([]byte("k"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = sw.Write(bytes.Repeat([]byte{'x'}, InlineLimit+1)); err != nil {
+			t.Fatal(err)
+		}
+		if err = v.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err = v.BeginStream([]byte("closed")); !errors.Is(err, os.ErrClosed) || !strings.Contains(err.Error(), "begin value stream") {
+			t.Fatalf("BeginStream on closed file = %v, want wrapped os.ErrClosed", err)
+		}
+		if _, err = sw.Write([]byte("more")); !errors.Is(err, os.ErrClosed) || !strings.Contains(err.Error(), "write value stream") {
+			t.Fatalf("Write on closed file = %v, want wrapped os.ErrClosed", err)
+		}
+		if _, err = sw.Commit(); !errors.Is(err, os.ErrClosed) || !strings.Contains(err.Error(), "commit value stream header") {
+			t.Fatalf("Commit on closed file = %v, want wrapped os.ErrClosed", err)
+		}
+		if err = sw.Abort(); !errors.Is(err, os.ErrClosed) || !strings.Contains(err.Error(), "abort value stream") {
+			t.Fatalf("Abort on closed file = %v, want wrapped os.ErrClosed", err)
+		}
+	})
 }
 
 func fillRandom(rng *rand.Rand, dst []byte) {

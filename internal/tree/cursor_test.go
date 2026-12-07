@@ -244,3 +244,95 @@ func BenchmarkCursor_Next(b *testing.B) {
 		})
 	}
 }
+
+func Test_Cursor_corruptDescentAndNext(t *testing.T) {
+	t.Run("leaf search error during Seek", func(t *testing.T) {
+		var p disk.Page
+		packTestNode(t, &p, nodeLeaf, []cell{
+			{key: []byte("a"), value: []byte("1")},
+			{key: []byte("b"), value: []byte("2")},
+			{key: []byte("c"), value: []byte("3")},
+		})
+
+		binary.LittleEndian.PutUint16(p[nodeHeaderSize+slotSize+hintSize:], 0)
+		var read Reader = func(uint64) (*disk.Page, error) {
+			return &p, nil
+		}
+
+		if _, err := MakeCursor(read, disk.DataStart, []byte("b")); !errors.Is(err, errInvalidNode) {
+			t.Fatalf("MakeCursor(corrupt leaf slot) = %v, want %v", err, errInvalidNode)
+		}
+	})
+
+	t.Run("branch childIndex error during Seek", func(t *testing.T) {
+		var p disk.Page
+		packTestNode(t, &p, nodeBranch, []cell{
+			{key: []byte("a"), child: disk.DataStart + disk.PageSize},
+			{key: []byte("b"), child: disk.DataStart + 2*disk.PageSize},
+			{key: []byte("c"), child: disk.DataStart + 3*disk.PageSize},
+		})
+
+		binary.LittleEndian.PutUint16(p[nodeHeaderSize+slotSize+hintSize:], 0)
+		var read Reader = func(uint64) (*disk.Page, error) {
+			return &p, nil
+		}
+
+		if _, err := MakeCursor(read, disk.DataStart, []byte("b")); !errors.Is(err, errInvalidNode) {
+			t.Fatalf("MakeCursor(corrupt branch slot) = %v, want %v", err, errInvalidNode)
+		}
+	})
+
+	t.Run("branch self cycle during descend", func(t *testing.T) {
+		var p disk.Page
+		packTestNode(t, &p, nodeBranch, []cell{{child: disk.DataStart}})
+		var read Reader = func(uint64) (*disk.Page, error) {
+			return &p, nil
+		}
+
+		if _, err := MakeCursor(read, disk.DataStart, nil); !errors.Is(err, errInvalidNode) {
+			t.Fatalf("MakeCursor(self cycle) = %v, want %v", err, errInvalidNode)
+		}
+	})
+
+	t.Run("nextLeaf corrupt sibling child reference", func(t *testing.T) {
+		const (
+			leafOff   = disk.DataStart
+			branchOff = disk.DataStart + disk.PageSize
+		)
+
+		var (
+			leafPage   disk.Page
+			branchPage disk.Page
+		)
+
+		packTestNode(t, &leafPage, nodeLeaf, []cell{{key: []byte("a"), value: []byte("1")}})
+		packTestNode(t, &branchPage, nodeBranch, []cell{
+			{child: leafOff},
+			{key: []byte("b"), child: branchOff}, // self-cycle on second child
+		})
+
+		var read Reader = func(offset uint64) (*disk.Page, error) {
+			switch offset {
+			case leafOff:
+				return &leafPage, nil
+			case branchOff:
+				return &branchPage, nil
+			default:
+				return nil, errInvalidNode
+			}
+		}
+
+		var c, err = MakeCursor(read, branchOff, nil)
+		if err != nil {
+			t.Fatalf("MakeCursor() error = %v", err)
+		}
+
+		if entry, found, nextErr := c.Next(); nextErr != nil || !found || !bytes.Equal(entry.Key, []byte("a")) {
+			t.Fatalf("first Next() = (%+v, %t, %v)", entry, found, nextErr)
+		}
+
+		if _, found, nextErr := c.Next(); found || !errors.Is(nextErr, errInvalidNode) {
+			t.Fatalf("Next() into corrupt child = (%t, %v), want (false, %v)", found, nextErr, errInvalidNode)
+		}
+	})
+}

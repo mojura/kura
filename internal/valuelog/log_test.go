@@ -1454,3 +1454,393 @@ func Test_Log_SyncMode(t *testing.T) {
 		})
 	}
 }
+
+func Test_Log_NewLogWithSyncMode_openError(t *testing.T) {
+	var dir = t.TempDir()
+	var missing = filepath.Join(dir, "missing.log")
+	if _, err := NewLogWithSyncMode(missing, false, SyncFull); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "open value log") {
+		t.Fatalf("NewLogWithSyncMode(missing) = %v, want wrapped os.ErrNotExist", err)
+	}
+
+	if _, err := NewLogWithSyncMode(dir, false, SyncFull); err == nil || !strings.Contains(err.Error(), "open value log") {
+		t.Fatalf("NewLogWithSyncMode(dir) = %v, want open value log error", err)
+	}
+
+	var existing = filepath.Join(dir, "existing.log")
+	if err := os.WriteFile(existing, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewLogWithSyncMode(existing, true, SyncNormal); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("NewLogWithSyncMode(existing, create=true) = %v, want os.ErrExist", err)
+	}
+}
+
+func Test_Log_SetFaultHooks(t *testing.T) {
+	var (
+		v          = openTestLog(t)
+		writeCalls int
+		syncCalls  int
+		errWrite   = errors.New("injected write error")
+		errSync    = errors.New("injected sync error")
+		key        = []byte("hook-key")
+		val        = bytes.Repeat([]byte("a"), 128)
+	)
+
+	v.SetFaultHooks(
+		func(offset uint64, records []byte) (int, error) {
+			writeCalls++
+			return v.file.WriteAt(records, int64(offset))
+		},
+		func() error {
+			syncCalls++
+			return v.file.Sync()
+		},
+	)
+
+	ref, err := v.Append(key, val)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = v.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if writeCalls != 1 || syncCalls != 1 {
+		t.Fatalf("hook calls = (write=%d, sync=%d), want (1, 1)", writeCalls, syncCalls)
+	}
+	assertLogRead(t, v, key, ref, val)
+
+	v.SetFaultHooks(
+		func(uint64, []byte) (int, error) { return 0, errWrite },
+		func() error { return errSync },
+	)
+
+	if _, err = v.Append(key, val); !errors.Is(err, errWrite) {
+		t.Fatalf("Append with writeFn error = %v, want %v", err, errWrite)
+	}
+	if err = v.Sync(); !errors.Is(err, errSync) {
+		t.Fatalf("Sync with syncFn error = %v, want %v", err, errSync)
+	}
+}
+
+func Test_Log_ReadEntry_LargeAndErrors(t *testing.T) {
+	t.Run("large uncached records", func(t *testing.T) {
+		type testcase struct {
+			name string
+			key  []byte
+		}
+
+		var tests = []testcase{
+			{name: "with key", key: []byte("large-entry-key")},
+			{name: "empty key", key: nil},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var (
+					v     = openTestLog(t)
+					value = bytes.Repeat([]byte{'L'}, tailBlockSize+1024)
+				)
+
+				ref, err := v.Append(tt.key, value)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				for _, verify := range []bool{false, true} {
+					gotKey, gotVal, readErr := v.ReadEntry(tt.key, ref, verify)
+					if readErr != nil {
+						t.Fatalf("ReadEntry(verify=%t) error = %v", verify, readErr)
+					}
+					if !bytes.Equal(gotKey, tt.key) || !bytes.Equal(gotVal, value) {
+						t.Fatalf("ReadEntry(verify=%t) mismatch", verify)
+					}
+					if cap(gotKey) != len(gotKey) || cap(gotVal) != len(gotVal) {
+						t.Fatalf("ReadEntry(verify=%t) caps = (%d, %d), want (%d, %d)", verify, cap(gotKey), cap(gotVal), len(gotKey), len(gotVal))
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("bounds and corruption errors", func(t *testing.T) {
+		var (
+			v     = openTestLog(t)
+			key   = []byte("large-err-key")
+			value = bytes.Repeat([]byte{'E'}, tailBlockSize+512)
+		)
+
+		ref, err := v.Append(key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// validateReadBounds failures.
+		if _, _, err = v.ReadEntry(make([]byte, math.MaxUint16+1), ref, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("oversized key ReadEntry = %v, want ErrInvalidRecord", err)
+		}
+		if _, _, err = v.ReadEntry(key, Ref{Offset: ref.Offset, Length: InlineLimit}, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("inline length ReadEntry = %v, want ErrInvalidRecord", err)
+		}
+		if _, _, err = v.ReadEntry(key, Ref{Offset: v.Size() + 1, Length: ref.Length}, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("out-of-bounds offset ReadEntry = %v, want ErrInvalidRecord", err)
+		}
+
+		// Key mismatch without and with checksum.
+		if _, _, err = v.ReadEntry([]byte("wrong-key-len"), ref, false); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("wrong key length ReadEntry = %v, want ErrInvalidRecord", err)
+		}
+		if _, _, err = v.ReadEntry([]byte("other-err-key"), ref, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("wrong key content ReadEntry = %v, want ErrInvalidRecord", err)
+		}
+
+		// Corrupt payload CRC.
+		if _, err = v.file.WriteAt([]byte{'X'}, int64(ref.Offset)+HeaderSize+int64(len(key))); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = v.ReadEntry(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("corrupt CRC ReadEntry = %v, want ErrInvalidRecord", err)
+		}
+
+		// Truncated payload while v.Size retains original extent.
+		if err = v.file.Truncate(int64(ref.Offset) + HeaderSize + int64(len(key)) + 16); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = v.ReadEntry(key, ref, false); !errors.Is(err, io.EOF) {
+			t.Fatalf("short payload ReadEntry = %v, want io.EOF", err)
+		}
+
+		// Truncated header while v.Size retains original extent.
+		if err = v.file.Truncate(int64(ref.Offset) + 4); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = v.ReadEntry(key, ref, false); !errors.Is(err, io.EOF) {
+			t.Fatalf("short header ReadEntry = %v, want io.EOF", err)
+		}
+	})
+}
+
+func Test_Log_Views_BoundsAndCorruption(t *testing.T) {
+	var (
+		v     = openTestLog(t)
+		key   = []byte("view-key")
+		value = bytes.Repeat([]byte{'V'}, 256)
+	)
+
+	ref, err := v.Append(key, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// validateReadBounds failures on ReadMappedView and ReadDirectView.
+	if _, _, err = v.ReadMappedView(key, Ref{Offset: ref.Offset, Length: InlineLimit}, true); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("ReadMappedView inline length = %v, want ErrInvalidRecord", err)
+	}
+	if _, _, err = v.ReadDirectView(key, Ref{Offset: v.Size() + 1, Length: ref.Length}, true); !errors.Is(err, ErrInvalidRecord) {
+		t.Fatalf("ReadDirectView out-of-bounds = %v, want ErrInvalidRecord", err)
+	}
+
+	// Populate tail block, then test validateMappedRecord failure on cached tail block.
+	if _, ok, dirErr := v.ReadDirectView(key, ref, true); dirErr != nil || !ok {
+		t.Fatalf("cold ReadDirectView = (%t, %v), want (true, nil)", ok, dirErr)
+	}
+	if _, ok, dirErr := v.ReadDirectView([]byte("view-bad"), ref, false); !errors.Is(dirErr, ErrInvalidRecord) || ok {
+		t.Fatalf("ReadDirectView key mismatch = (%t, %v), want (false, ErrInvalidRecord)", ok, dirErr)
+	}
+
+	// Promote to mapped segment and test ReadMappedView / ReadDirectView validation errors.
+	padLogTo(t, v, segmentSize)
+	if _, ok, mapErr := v.ReadMappedView([]byte("view-bad"), ref, false); !errors.Is(mapErr, ErrInvalidRecord) || ok {
+		t.Fatalf("ReadMappedView key mismatch = (%t, %v), want (false, ErrInvalidRecord)", ok, mapErr)
+	}
+	if _, ok, dirErr := v.ReadDirectView([]byte("view-bad"), ref, false); !errors.Is(dirErr, ErrInvalidRecord) || ok {
+		t.Fatalf("ReadDirectView mapped key mismatch = (%t, %v), want (false, ErrInvalidRecord)", ok, dirErr)
+	}
+
+	// Corrupt value byte in mapped segment and check verified ReadMappedView/ReadDirectView.
+	if _, err = v.file.WriteAt([]byte{'Z'}, int64(ref.Offset)+HeaderSize+int64(len(key))); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, mapErr := v.ReadMappedView(key, ref, true); !errors.Is(mapErr, ErrInvalidRecord) || ok {
+		t.Fatalf("ReadMappedView CRC mismatch = (%t, %v), want (false, ErrInvalidRecord)", ok, mapErr)
+	}
+	if _, ok, dirErr := v.ReadDirectView(key, ref, true); !errors.Is(dirErr, ErrInvalidRecord) || ok {
+		t.Fatalf("ReadDirectView CRC mismatch = (%t, %v), want (false, ErrInvalidRecord)", ok, dirErr)
+	}
+}
+
+func Test_Log_OpenValueSection_EdgeCases(t *testing.T) {
+	t.Run("long key above stack buffer", func(t *testing.T) {
+		var (
+			v     = openTestLog(t)
+			key   = bytes.Repeat([]byte{'K'}, 2500)
+			value = bytes.Repeat([]byte{'S'}, 4096)
+		)
+
+		ref, err := v.Append(key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for _, verify := range []bool{false, true} {
+			mapped, sec, secErr := v.OpenValueSection(key, ref, verify)
+			if secErr != nil || mapped != nil || sec == nil {
+				t.Fatalf("OpenValueSection(verify=%t) = (%v, %v, %v)", verify, mapped != nil, sec != nil, secErr)
+			}
+
+			got, readErr := io.ReadAll(sec)
+			if readErr != nil || !bytes.Equal(got, value) {
+				t.Fatalf("ReadAll(verify=%t) len=%d, err=%v", verify, len(got), readErr)
+			}
+		}
+	})
+
+	t.Run("bounds header key and checksum errors", func(t *testing.T) {
+		var (
+			v     = openTestLog(t)
+			key   = []byte("sec-key")
+			value = bytes.Repeat([]byte{'A'}, 40<<10)
+		)
+
+		ref, err := v.Append(key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Bounds failure.
+		if _, _, err = v.OpenValueSection(key, Ref{Offset: ref.Offset, Length: InlineLimit}, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("OpenValueSection inline length = %v, want ErrInvalidRecord", err)
+		}
+
+		// Header length mismatch.
+		if _, _, err = v.OpenValueSection(key, Ref{Offset: ref.Offset, Length: ref.Length - 1}, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("OpenValueSection length mismatch = %v, want ErrInvalidRecord", err)
+		}
+
+		// Key content mismatch on disk.
+		var altKey = []byte("sec-bad")
+		if _, err = v.file.WriteAt(altKey, int64(ref.Offset)+HeaderSize); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = v.OpenValueSection(key, ref, false); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("OpenValueSection key mismatch = %v, want ErrInvalidRecord", err)
+		}
+		// Restore valid key.
+		if _, err = v.file.WriteAt(key, int64(ref.Offset)+HeaderSize); err != nil {
+			t.Fatal(err)
+		}
+
+		// Multi-chunk checksum mismatch (> 32 KiB buffer in verifySectionChecksum).
+		if _, err = v.file.WriteAt([]byte{'B'}, int64(ref.Offset)+HeaderSize+int64(len(key))+35000); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = v.OpenValueSection(key, ref, true); !errors.Is(err, ErrInvalidRecord) {
+			t.Fatalf("OpenValueSection CRC mismatch = %v, want ErrInvalidRecord", err)
+		}
+
+		// Short value payload during verifySectionChecksum.
+		if err = v.file.Truncate(int64(ref.Offset) + HeaderSize + int64(len(key)) + 100); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = v.OpenValueSection(key, ref, true); !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "read value payload") {
+			t.Fatalf("OpenValueSection short payload = %v, want wrapped io.EOF", err)
+		}
+
+		// Short key read.
+		if err = v.file.Truncate(int64(ref.Offset) + HeaderSize + 2); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = v.OpenValueSection(key, ref, false); !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "read value payload") {
+			t.Fatalf("OpenValueSection short key = %v, want wrapped io.EOF", err)
+		}
+
+		// Short header read.
+		if err = v.file.Truncate(int64(ref.Offset) + 4); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = v.OpenValueSection(key, ref, false); !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "read value header") {
+			t.Fatalf("OpenValueSection short header = %v, want wrapped io.EOF", err)
+		}
+	})
+}
+
+func Test_Log_readPayloadInto_EdgeCases(t *testing.T) {
+	type testcase struct {
+		name      string
+		padTo     uint64
+		valueSize int
+	}
+
+	var tests = []testcase{
+		{
+			name:      "small cross-block record",
+			padTo:     tailBlockSize - 20,
+			valueSize: 128,
+		},
+		{
+			name:      "large uncached record",
+			padTo:     0,
+			valueSize: tailBlockSize + 512,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				v       = openTestLog(t)
+				key     = []byte("rpi-key")
+				value   = bytes.Repeat([]byte{'R'}, tt.valueSize)
+				scratch []byte
+			)
+
+			if tt.padTo > 0 {
+				padLogTo(t, v, tt.padTo)
+			}
+
+			ref, err := v.Append(key, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Valid ReadView unverified and verified.
+			for _, verify := range []bool{false, true} {
+				got, viewErr := v.ReadView(key, ref, &scratch, verify)
+				if viewErr != nil || !bytes.Equal(got, value) {
+					t.Fatalf("ReadView(verify=%t) err=%v, len=%d", verify, viewErr, len(got))
+				}
+			}
+
+			// Header mismatch.
+			if _, err = v.ReadView(key, Ref{Offset: ref.Offset, Length: ref.Length - 1}, &scratch, false); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("header mismatch ReadView = %v, want ErrInvalidRecord", err)
+			}
+
+			// Corrupt key content on disk (CRC fails when verified, key check fails when unverified).
+			var keyOff = int64(ref.Offset) + HeaderSize
+			if _, err = v.file.WriteAt([]byte{'X'}, keyOff); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = v.ReadView(key, ref, &scratch, true); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("corrupt key verified ReadView = %v, want ErrInvalidRecord", err)
+			}
+			if _, err = v.ReadView(key, ref, &scratch, false); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("corrupt key unverified ReadView = %v, want ErrInvalidRecord", err)
+			}
+
+			// Short payload read.
+			if err = v.file.Truncate(int64(ref.Offset) + HeaderSize + int64(len(key)) + 16); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = v.ReadView(key, ref, &scratch, false); !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "read value payload") {
+				t.Fatalf("short payload ReadView = %v, want wrapped io.EOF", err)
+			}
+
+			// Short header read.
+			if err = v.file.Truncate(int64(ref.Offset) + 4); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = v.ReadView(key, ref, &scratch, false); !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "read value header") {
+				t.Fatalf("short header ReadView = %v, want wrapped io.EOF", err)
+			}
+		})
+	}
+}

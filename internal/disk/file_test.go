@@ -1604,3 +1604,458 @@ func Test_File_SingleValidSuperblockReopenAndRecycleWindow(t *testing.T) {
 		})
 	}
 }
+
+func Test_File_Counters(t *testing.T) {
+	var (
+		path = filepath.Join(t.TempDir(), "index")
+		d    = openTestDisk(t, path, true)
+	)
+
+	if d.TxID() != 0 || d.PageCount() != 2 || d.FreePageCount() != 0 {
+		closeTestDisk(t, d)
+		t.Fatalf("initial counters = (%d, %d, %d), want (0, 2, 0)", d.TxID(), d.PageCount(), d.FreePageCount())
+	}
+
+	var pages = makePatternPages(DataStart, 140)
+	if err := d.Commit(DataStart, pages); err != nil {
+		closeTestDisk(t, d)
+		t.Fatal(err)
+	}
+	if d.TxID() != 1 || d.PageCount() != 142 || d.FreePageCount() != 0 {
+		closeTestDisk(t, d)
+		t.Fatalf("after commit counters = (%d, %d, %d), want (1, 142, 0)", d.TxID(), d.PageCount(), d.FreePageCount())
+	}
+
+	var reclaim = make([]uint64, 130)
+	for i := range reclaim {
+		reclaim[i] = DataStart + uint64(i)*PageSize
+	}
+
+	if err := d.Reclaim(reclaim); err != nil {
+		closeTestDisk(t, d)
+		t.Fatal(err)
+	}
+	if d.TxID() != 1 || d.PageCount() != 142 || d.FreePageCount() != 130 {
+		closeTestDisk(t, d)
+		t.Fatalf("after reclaim counters = (%d, %d, %d), want (1, 142, 130)", d.TxID(), d.PageCount(), d.FreePageCount())
+	}
+
+	var (
+		alloc   = d.MakeAllocator()
+		offsets = []uint64{alloc.Next(), alloc.Next()}
+		reused  = makePatternPages(offsets[0], len(offsets))
+	)
+
+	pending, err := d.StageCommitPages(offsets[1], offsets, reused)
+	if err != nil {
+		closeTestDisk(t, d)
+		t.Fatal(err)
+	}
+	if err = d.PublishCommit(pending); err != nil {
+		closeTestDisk(t, d)
+		t.Fatal(err)
+	}
+	if d.TxID() != 2 || d.PageCount() != 142 || d.FreePageCount() != 128 {
+		closeTestDisk(t, d)
+		t.Fatalf("after recycle counters = (%d, %d, %d), want (2, 142, 128)", d.TxID(), d.PageCount(), d.FreePageCount())
+	}
+
+	closeTestDisk(t, d)
+	reopened := openTestDisk(t, path, false)
+	defer closeTestDisk(t, reopened)
+	if reopened.TxID() != 2 || reopened.PageCount() != 142 || reopened.FreePageCount() != 0 {
+		t.Fatalf("reopened counters = (%d, %d, %d), want (2, 142, 0)", reopened.TxID(), reopened.PageCount(), reopened.FreePageCount())
+	}
+}
+
+func Test_File_SetFaultHooks(t *testing.T) {
+	t.Run("hooks called on success", func(t *testing.T) {
+		var (
+			path            = filepath.Join(t.TempDir(), "index")
+			d               = openTestDisk(t, path, true)
+			writeCalls      int
+			syncCalls       int
+			superblockCalls int
+			pages           = makePatternPages(DataStart, 2)
+		)
+
+		defer closeTestDisk(t, d)
+		d.SetFaultHooks(
+			func(offset uint64, data []byte) error {
+				writeCalls++
+				if offset != DataStart || !bytes.Equal(data, pages) {
+					t.Fatalf("writeFn got offset=%d len=%d, want offset=%d len=%d", offset, len(data), DataStart, len(pages))
+				}
+				_, err := d.file.WriteAt(data, int64(offset))
+				return err
+			},
+			func() error {
+				syncCalls++
+				return d.file.Sync()
+			},
+			func(offset uint64, page []byte, write func([]byte) (int, error)) error {
+				superblockCalls++
+				if offset != PageSize || len(page) != PageSize {
+					t.Fatalf("superblockWriteFn got offset=%d len=%d", offset, len(page))
+				}
+				_, err := write(page)
+				return err
+			},
+		)
+
+		if err := d.Commit(DataStart, pages); err != nil {
+			t.Fatal(err)
+		}
+		if writeCalls != 1 || syncCalls != 2 || superblockCalls != 1 {
+			t.Fatalf("hook calls = (write=%d, sync=%d, superblock=%d), want (1, 2, 1)", writeCalls, syncCalls, superblockCalls)
+		}
+	})
+
+	t.Run("hook errors fail closed", func(t *testing.T) {
+		var (
+			errWrite      = errors.New("injected write error")
+			errSuperblock = errors.New("injected superblock error")
+		)
+
+		t.Run("writeFn error", func(t *testing.T) {
+			var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+			defer closeTestDisk(t, d)
+			d.SetFaultHooks(
+				func(uint64, []byte) error { return errWrite },
+				nil,
+				nil,
+			)
+
+			var page [PageSize]byte
+			if err := d.Commit(DataStart, page[:]); !errors.Is(err, errWrite) || !errors.Is(d.WriteError(), errWrite) {
+				t.Fatalf("Commit error=%v, WriteError=%v, want %v", err, d.WriteError(), errWrite)
+			}
+		})
+
+		t.Run("superblockWriteFn error", func(t *testing.T) {
+			var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+			defer closeTestDisk(t, d)
+			d.SetFaultHooks(
+				nil,
+				nil,
+				func(uint64, []byte, func([]byte) (int, error)) error { return errSuperblock },
+			)
+
+			var page [PageSize]byte
+			if err := d.Commit(DataStart, page[:]); !errors.Is(err, errSuperblock) || !errors.Is(d.WriteError(), errSuperblock) {
+				t.Fatalf("Commit error=%v, WriteError=%v, want %v", err, d.WriteError(), errSuperblock)
+			}
+		})
+	})
+}
+
+func Test_File_BlockWrites(t *testing.T) {
+	var (
+		d          = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+		errBlocked = errors.New("uncertain publication")
+		page       [PageSize]byte
+	)
+
+	defer closeTestDisk(t, d)
+	d.BlockWrites(errBlocked)
+	if !errors.Is(d.WriteError(), errBlocked) {
+		t.Fatalf("WriteError = %v, want %v", d.WriteError(), errBlocked)
+	}
+	if err := d.Reclaim([]uint64{DataStart}); !errors.Is(err, errBlocked) {
+		t.Fatalf("Reclaim = %v, want %v", err, errBlocked)
+	}
+	if _, err := d.StageCommit(DataStart, page[:]); !errors.Is(err, errBlocked) {
+		t.Fatalf("StageCommit = %v, want %v", err, errBlocked)
+	}
+	if _, err := d.StageCommitPages(DataStart, []uint64{DataStart}, page[:]); !errors.Is(err, errBlocked) {
+		t.Fatalf("StageCommitPages = %v, want %v", err, errBlocked)
+	}
+	if err := d.PublishCommit(PendingCommit{staged: true}); !errors.Is(err, errBlocked) {
+		t.Fatalf("PublishCommit = %v, want %v", err, errBlocked)
+	}
+	if err := d.Commit(DataStart, page[:]); !errors.Is(err, errBlocked) {
+		t.Fatalf("Commit = %v, want %v", err, errBlocked)
+	}
+	if err := d.CommitBuilt(0, DataStart); !errors.Is(err, errBlocked) {
+		t.Fatalf("CommitBuilt = %v, want %v", err, errBlocked)
+	}
+}
+
+func Test_File_CommitBuilt(t *testing.T) {
+	t.Run("empty index succeeds", func(t *testing.T) {
+		var (
+			path = filepath.Join(t.TempDir(), "index")
+			d    = openTestDisk(t, path, true)
+		)
+
+		if err := d.CommitBuilt(0, DataStart); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+		if d.TxID() != 2 || d.PageCount() != 2 || d.NextOffset() != DataStart {
+			closeTestDisk(t, d)
+			t.Fatalf("after CommitBuilt(0, DataStart): tx=%d, pages=%d, next=%d", d.TxID(), d.PageCount(), d.NextOffset())
+		}
+		closeTestDisk(t, d)
+
+		reopened := openTestDisk(t, path, false)
+		defer closeTestDisk(t, reopened)
+		if reopened.Metadata() != (Metadata{TxID: 2, Root: 0, PageCount: 2}) {
+			t.Fatalf("reopened metadata = %+v", reopened.Metadata())
+		}
+	})
+
+	t.Run("invalid arguments return ErrInvalidCommit", func(t *testing.T) {
+		type testcase struct {
+			name string
+			prep func(t *testing.T, d *File)
+			root uint64
+			end  uint64
+		}
+
+		var tests = []testcase{
+			{
+				name: "unaligned end",
+				root: DataStart,
+				end:  DataStart + 1,
+			},
+			{
+				name: "end below DataStart",
+				root: 0,
+				end:  PageSize,
+			},
+			{
+				name: "end exceeds MaxInt64",
+				root: 0,
+				end:  uint64(math.MaxInt64) + 1,
+			},
+			{
+				name: "root out of range",
+				root: DataStart + PageSize,
+				end:  DataStart + PageSize,
+			},
+			{
+				name: "non-fresh nextOffset",
+				prep: func(t *testing.T, d *File) {
+					var page [PageSize]byte
+					if err := d.Commit(DataStart, page[:]); err != nil {
+						t.Fatal(err)
+					}
+				},
+				root: DataStart,
+				end:  DataStart + 2*PageSize,
+			},
+			{
+				name: "non-fresh TxID with DataStart offset",
+				prep: func(t *testing.T, d *File) {
+					if err := d.Commit(0, nil); err != nil {
+						t.Fatal(err)
+					}
+				},
+				root: 0,
+				end:  DataStart,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+				defer closeTestDisk(t, d)
+				if tt.prep != nil {
+					tt.prep(t, d)
+				}
+				if err := d.CommitBuilt(tt.root, tt.end); !errors.Is(err, ErrInvalidCommit) {
+					t.Fatalf("CommitBuilt(%d, %d) = %v, want ErrInvalidCommit", tt.root, tt.end, err)
+				}
+			})
+		}
+	})
+
+	t.Run("writeErr guard", func(t *testing.T) {
+		var (
+			d          = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+			errBlocked = errors.New("blocked")
+		)
+
+		defer closeTestDisk(t, d)
+		d.BlockWrites(errBlocked)
+		if err := d.CommitBuilt(0, DataStart); !errors.Is(err, errBlocked) {
+			t.Fatalf("CommitBuilt = %v, want %v", err, errBlocked)
+		}
+	})
+
+	t.Run("syncData hook error", func(t *testing.T) {
+		var (
+			d           = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+			errDataSync = errors.New("injected data sync error")
+			pages       = makePatternPages(DataStart, 1)
+		)
+
+		defer closeTestDisk(t, d)
+		if err := d.WritePages(DataStart, pages); err != nil {
+			t.Fatal(err)
+		}
+
+		d.SetFaultHooks(nil, func() error { return errDataSync }, nil)
+		if err := d.CommitBuilt(DataStart, DataStart+PageSize); !errors.Is(err, errDataSync) || !errors.Is(d.WriteError(), errDataSync) {
+			t.Fatalf("CommitBuilt error=%v, WriteError=%v, want %v", err, d.WriteError(), errDataSync)
+		}
+	})
+
+	t.Run("publish superblock error", func(t *testing.T) {
+		var (
+			d          = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+			errPublish = errors.New("injected publish error")
+			pages      = makePatternPages(DataStart, 1)
+		)
+
+		defer closeTestDisk(t, d)
+		if err := d.WritePages(DataStart, pages); err != nil {
+			t.Fatal(err)
+		}
+
+		d.SetFaultHooks(
+			nil,
+			nil,
+			func(uint64, []byte, func([]byte) (int, error)) error { return errPublish },
+		)
+		if err := d.CommitBuilt(DataStart, DataStart+PageSize); !errors.Is(err, errPublish) || !errors.Is(d.WriteError(), errPublish) {
+			t.Fatalf("CommitBuilt error=%v, WriteError=%v, want %v", err, d.WriteError(), errPublish)
+		}
+	})
+}
+
+func Test_File_recover_truncated(t *testing.T) {
+	type testcase struct {
+		name string
+		size int
+	}
+
+	var tests = []testcase{
+		{name: "empty file", size: 0},
+		{name: "single superblock page", size: PageSize},
+		{name: "one byte short of DataStart", size: DataStart - 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var path = filepath.Join(t.TempDir(), "index")
+			if err := os.WriteFile(path, make([]byte, tt.size), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var d, err = NewFile(path, false)
+			if d != nil {
+				closeTestDisk(t, d)
+			}
+			if !errors.Is(err, errInvalidSuperblocks) {
+				t.Fatalf("NewFile error = %v, want %v", err, errInvalidSuperblocks)
+			}
+		})
+	}
+}
+
+func Test_File_EdgeErrors(t *testing.T) {
+	t.Run("Reclaim empty and invalid offsets", func(t *testing.T) {
+		var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+		defer closeTestDisk(t, d)
+		if err := d.Reclaim(nil); err != nil {
+			t.Fatalf("Reclaim(nil) = %v, want nil", err)
+		}
+		for _, off := range []uint64{0, PageSize, DataStart + 1, d.Metadata().PageCount * PageSize} {
+			if err := d.Reclaim([]uint64{off}); !errors.Is(err, errInvalidPageOffset) {
+				t.Fatalf("Reclaim(%d) = %v, want %v", off, err, errInvalidPageOffset)
+			}
+		}
+	})
+
+	t.Run("StageCommit overflow and coalesced write errors", func(t *testing.T) {
+		var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+		defer closeTestDisk(t, d)
+		var origNext = d.nextOffset
+		d.nextOffset = math.MaxInt64 - PageSize + 1
+		var page [PageSize]byte
+		if _, err := d.StageCommit(0, page[:]); !errors.Is(err, ErrInvalidCommit) {
+			t.Fatalf("StageCommit overflow = %v, want ErrInvalidCommit", err)
+		}
+		d.nextOffset = origNext
+
+		var errWrite = errors.New("coalesced write fail")
+		d.SetFaultHooks(func(uint64, []byte) error { return errWrite }, nil, nil)
+		if _, err := d.StageCommitPages(DataStart, []uint64{DataStart}, page[:]); !errors.Is(err, errWrite) {
+			t.Fatalf("StageCommitPages sequential error = %v, want %v", err, errWrite)
+		}
+	})
+
+	t.Run("parallel coalesced write error and closed file errors", func(t *testing.T) {
+		var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+		commitPagesTo(t, d, DataStart+1600*PageSize)
+
+		var reclaim = make([]uint64, 0, 9*128)
+		for runIdx := range 9 {
+			var base = DataStart + uint64(runIdx*150)*PageSize
+			for j := range 128 {
+				reclaim = append(reclaim, base+uint64(j)*PageSize)
+			}
+		}
+
+		if err := d.Reclaim(reclaim); err != nil {
+			closeTestDisk(t, d)
+			t.Fatal(err)
+		}
+
+		var alloc = d.MakeAllocator()
+		var offsets = make([]uint64, 9*128)
+		for i := range offsets {
+			offsets[i] = alloc.Next()
+		}
+
+		var pages = make([]byte, len(offsets)*PageSize)
+		if err := d.file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.StageCommitPages(offsets[0], offsets, pages); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("parallel StageCommitPages on closed file = %v, want os.ErrClosed", err)
+		}
+		if err := d.Close(); !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("Close on closed file = %v, want os.ErrClosed", err)
+		}
+	})
+
+	t.Run("mapSegments guards", func(t *testing.T) {
+		var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+		commitPagesTo(t, d, segmentSize)
+		// targetCount <= curCount updates nextMapSize without error.
+		d.mapSegments(segmentSize)
+		if d.nextMapSize.Load() != 2*segmentSize {
+			closeTestDisk(t, d)
+			t.Fatalf("nextMapSize = %d, want %d", d.nextMapSize.Load(), 2*segmentSize)
+		}
+		// mapFn error disables further mapping.
+		d.mapFn = func(int64, int) ([]byte, error) {
+			return nil, errors.New("stop")
+		}
+		d.mapSegments(2 * segmentSize)
+		if !d.mapDisabled {
+			closeTestDisk(t, d)
+			t.Fatal("expected mapDisabled after mapFn error")
+		}
+		// mapSegments after Close is a no-op.
+		closeTestDisk(t, d)
+		d.mapSegments(2 * segmentSize)
+	})
+
+	t.Run("mapCommitted stat fallback", func(t *testing.T) {
+		var d = openTestDisk(t, filepath.Join(t.TempDir(), "index"), true)
+		defer closeTestDisk(t, d)
+		var pages = makePatternPages(DataStart, int((segmentSize-DataStart)/PageSize))
+		if _, err := d.file.WriteAt(pages, DataStart); err != nil {
+			t.Fatal(err)
+		}
+		d.written = DataStart
+		d.mapCommitted(segmentSize)
+		if segmentCount(d) != 1 {
+			t.Fatalf("mapped segments = %d, want 1", segmentCount(d))
+		}
+	})
+}

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"math/rand"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -730,5 +732,691 @@ func Test_Editor_PreWrittenRef(t *testing.T) {
 	}
 	if _, _, _, err = edit.Encode(nextOffset+disk.PageSize, appendValue); !errors.Is(err, errInvalidNode) {
 		t.Fatalf("Encode with invalid Ref returned %v, want errInvalidNode", err)
+	}
+}
+
+func Test_Editor_editBranchSorted(t *testing.T) {
+	var (
+		pages      = make(map[uint64]*disk.Page)
+		nextOffset = uint64(disk.DataStart)
+		root       uint64
+		read       Reader = func(offset uint64) (*disk.Page, error) {
+			var p, ok = pages[offset]
+			if !ok {
+				return nil, errInvalidNode
+			}
+
+			return p, nil
+		}
+		appendValue = func(_, value []byte) (valuelog.Ref, error) {
+			return valuelog.Ref{Offset: 1024, Length: uint32(len(value))}, nil
+		}
+		makeKey = func(id uint32) []byte {
+			var key = make([]byte, 300)
+			binary.BigEndian.PutUint32(key, id)
+			return key
+		}
+		expected = make(map[uint32]byte)
+	)
+
+	var applyAndVerify = func(muts []Mutation) {
+		t.Helper()
+		var edit = MakeEditor(read, root)
+		if err := edit.ApplySorted(muts); err != nil {
+			t.Fatalf("ApplySorted() error = %v", err)
+		}
+
+		for _, m := range muts {
+			var id = binary.BigEndian.Uint32(m.Key)
+			switch m.Remove {
+			case true:
+				delete(expected, id)
+			default:
+				expected[id] = m.Value[0]
+			}
+		}
+
+		var alloc = disk.MakePageAllocator(nil, nextOffset)
+		var newRoot, offsets, packed, _, err = edit.EncodePages(&alloc, appendValue)
+		if err != nil {
+			t.Fatalf("EncodePages() error = %v", err)
+		}
+
+		for i, off := range offsets {
+			var p disk.Page
+			copy(p[:], packed[i*disk.PageSize:(i+1)*disk.PageSize])
+			pages[off] = &p
+		}
+
+		if len(offsets) > 0 {
+			nextOffset = offsets[len(offsets)-1] + disk.PageSize
+		}
+
+		root = newRoot
+
+		var c Cursor
+		if c, err = MakeCursor(read, root, nil); err != nil {
+			t.Fatalf("MakeCursor() error = %v", err)
+		}
+
+		var gotCount int
+		for {
+			var entry, found, nextErr = c.Next()
+			if nextErr != nil {
+				t.Fatalf("Next() error = %v", nextErr)
+			}
+			if !found {
+				break
+			}
+
+			var id = binary.BigEndian.Uint32(entry.Key)
+			var wantVal, ok = expected[id]
+			if !ok || len(entry.Value) == 0 || entry.Value[0] != wantVal {
+				t.Fatalf("unexpected entry id=%d val=%v want=%d ok=%t", id, entry.Value, wantVal, ok)
+			}
+
+			gotCount++
+		}
+
+		if gotCount != len(expected) {
+			t.Fatalf("cursor count = %d, want %d", gotCount, len(expected))
+		}
+	}
+
+	// Build a 3-level tree whose root has 2 children (< maxEditWorkers*2) so all
+	// subsequent ApplySorted calls execute sequentially via editBranchSorted.
+	var initial = make([]Mutation, 150)
+	for i := range initial {
+		var id = uint32((i + 1) * 100)
+		initial[i] = Mutation{Key: makeKey(id), Value: bytes.Repeat([]byte{byte(i + 1)}, 50)}
+	}
+
+	applyAndVerify(initial)
+
+	var rootNode, err = read.ReadNode(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rootNode.IsBranch() || rootNode.Count() != 2 {
+		t.Fatalf("initial root branch=%t count=%d, want branch with 2 children", rootNode.IsBranch(), rootNode.Count())
+	}
+
+	// Inspect the first child branch fence so we can target exact fence matches and
+	// delete entire leaves cleanly.
+	var child0Off uint64
+	if child0Off, err = rootNode.Child(0, root); err != nil {
+		t.Fatal(err)
+	}
+
+	var child0 Node
+	if child0, err = read.ReadNode(child0Off); err != nil {
+		t.Fatal(err)
+	}
+
+	var fence1, fence2 uint32
+	if c1, cErr := child0.cell(1); cErr != nil {
+		t.Fatal(cErr)
+	} else {
+		fence1 = binary.BigEndian.Uint32(c1.key)
+	}
+
+	if c2, cErr := child0.cell(2); cErr != nil {
+		t.Fatal(cErr)
+	} else {
+		fence2 = binary.BigEndian.Uint32(c2.key)
+	}
+
+	var rootFenceCell cell
+	if rootFenceCell, err = rootNode.cell(1); err != nil {
+		t.Fatal(err)
+	}
+
+	var rootFence = binary.BigEndian.Uint32(rootFenceCell.key)
+
+	// Step 1: single splits (cExtra == 0) in middle (insertCell) and tail (appendCell),
+	// exact fence overwrite, and no-op delete (!childChanged).
+	var step1 []Mutation
+	for id := uint32(1); id <= 15; id++ {
+		step1 = append(step1, Mutation{Key: makeKey(id), Value: bytes.Repeat([]byte{0x11}, 50)})
+	}
+
+	step1 = append(step1, Mutation{Key: makeKey(fence1 + 55), Remove: true})
+	step1 = append(step1, Mutation{Key: makeKey(rootFence), Value: bytes.Repeat([]byte{0x22}, 50)})
+	for id := uint32(20000); id <= 20014; id++ {
+		step1 = append(step1, Mutation{Key: makeKey(id), Value: bytes.Repeat([]byte{0x33}, 50)})
+	}
+
+	applyAndVerify(step1)
+
+	// Step 2: multi-split (cExtra > 0) forcing slice growth (needed > cap(n.cells))
+	// on the rightmost branch, plus child deletion at slot 0 (fence shift).
+	var step2 []Mutation
+	for id := uint32(1); id < fence1; id++ {
+		if _, ok := expected[id]; ok {
+			step2 = append(step2, Mutation{Key: makeKey(id), Remove: true})
+		}
+	}
+
+	for id := uint32(50000); id <= 50044; id++ {
+		step2 = append(step2, Mutation{Key: makeKey(id), Value: bytes.Repeat([]byte{0x44}, 50)})
+	}
+
+	applyAndVerify(step2)
+
+	// Step 3: delete two consecutive leaves in child 0 (including new slot 0) while
+	// multi-splitting a later leaf in child 0 so needed <= cap(n.cells).
+	var step3 []Mutation
+	for id := fence1; id < fence2+500; id++ {
+		if _, ok := expected[id]; ok {
+			step3 = append(step3, Mutation{Key: makeKey(id), Remove: true})
+		}
+	}
+
+	for id := fence2 + 601; id <= fence2+625; id++ {
+		step3 = append(step3, Mutation{Key: makeKey(id), Value: bytes.Repeat([]byte{0x55}, 50)})
+	}
+
+	applyAndVerify(step3)
+
+	// Step 4: delete all remaining keys under root's slot 0 branch -> root collapses
+	// via finishRootSorted to its single remaining child.
+	var step4 []Mutation
+	var ids = make([]uint32, 0, len(expected))
+	for id := range expected {
+		if id < rootFence {
+			ids = append(ids, id)
+		}
+	}
+
+	slices.Sort(ids)
+	for _, id := range ids {
+		step4 = append(step4, Mutation{Key: makeKey(id), Remove: true})
+	}
+
+	applyAndVerify(step4)
+}
+
+func Test_Editor_buildRootBranches(t *testing.T) {
+	var (
+		pages       = make(map[uint64]*disk.Page)
+		appendValue = func(_, value []byte) (valuelog.Ref, error) {
+			return valuelog.Ref{Offset: 1024, Length: uint32(len(value))}, nil
+		}
+		read Reader = func(offset uint64) (*disk.Page, error) {
+			var p, ok = pages[offset]
+			if !ok {
+				return nil, errInvalidNode
+			}
+
+			return p, nil
+		}
+	)
+
+	// 100 entries with 1000B keys create ~34 leaves -> ~9 level-1 branches ->
+	// ~3 level-2 branches -> 1 level-3 root branch in a single ApplySorted batch.
+	var muts = make([]Mutation, 100)
+	for i := range muts {
+		var key = make([]byte, 1000)
+		binary.BigEndian.PutUint32(key, uint32(i+1))
+		muts[i] = Mutation{Key: key, Value: bytes.Repeat([]byte{byte(i)}, valuelog.InlineLimit)}
+	}
+
+	var edit = MakeEditor(read, 0)
+	if err := edit.ApplySorted(muts); err != nil {
+		t.Fatalf("ApplySorted() error = %v", err)
+	}
+
+	var root, encoded, _, err = edit.Encode(disk.DataStart, appendValue)
+	if err != nil {
+		t.Fatalf("Encode() error = %v", err)
+	}
+
+	for off := 0; off < len(encoded); off += disk.PageSize {
+		var p disk.Page
+		copy(p[:], encoded[off:off+disk.PageSize])
+		pages[disk.DataStart+uint64(off)] = &p
+	}
+
+	var (
+		depth = 1
+		cur   = root
+	)
+
+	for {
+		var n Node
+		if n, err = read.ReadNode(cur); err != nil {
+			t.Fatal(err)
+		}
+		if !n.IsBranch() {
+			break
+		}
+
+		depth++
+		if cur, err = n.Child(0, cur); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if depth < 3 {
+		t.Fatalf("tree depth = %d, want >= 3", depth)
+	}
+
+	var c Cursor
+	if c, err = MakeCursor(read, root, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, m := range muts {
+		var entry, found, nextErr = c.Next()
+		if nextErr != nil || !found || !bytes.Equal(entry.Key, m.Key) || !bytes.Equal(entry.Value, m.Value) {
+			t.Fatalf("entry %d = (%x, %t, %v)", i, entry.Key, found, nextErr)
+		}
+	}
+}
+
+func Test_Editor_packPlannedParallel(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		var prev = runtime.GOMAXPROCS(2)
+		defer runtime.GOMAXPROCS(prev)
+	}
+
+	var (
+		pages       = make(map[uint64]*disk.Page)
+		appendValue = func(_, value []byte) (valuelog.Ref, error) {
+			return valuelog.Ref{Offset: 1024, Length: uint32(len(value))}, nil
+		}
+		read Reader = func(offset uint64) (*disk.Page, error) {
+			var p, ok = pages[offset]
+			if !ok {
+				return nil, errInvalidNode
+			}
+
+			return p, nil
+		}
+	)
+
+	// 240 entries with 1000B keys yield ~80 leaves + branches (>= parallelPackMin=64).
+	var muts = make([]Mutation, 240)
+	for i := range muts {
+		var key = make([]byte, 1000)
+		binary.BigEndian.PutUint32(key, uint32(i+1))
+		muts[i] = Mutation{Key: key, Value: bytes.Repeat([]byte{byte(i)}, valuelog.InlineLimit)}
+	}
+
+	var edit = MakeEditor(read, 0)
+	if err := edit.ApplySorted(muts); err != nil {
+		t.Fatalf("ApplySorted() error = %v", err)
+	}
+
+	var alloc = disk.MakePageAllocator(nil, disk.DataStart)
+	var root, offsets, _, err = edit.PlanPages(&alloc, appendValue)
+	if err != nil {
+		t.Fatalf("PlanPages() error = %v", err)
+	}
+
+	if len(edit.tasks) < parallelPackMin {
+		t.Fatalf("planned task count = %d, want >= %d", len(edit.tasks), parallelPackMin)
+	}
+
+	var packed []byte
+	if packed, err = edit.PackPages(); err != nil {
+		t.Fatalf("PackPages() error = %v", err)
+	}
+
+	for i, off := range offsets {
+		var p disk.Page
+		copy(p[:], packed[i*disk.PageSize:(i+1)*disk.PageSize])
+		pages[off] = &p
+	}
+
+	var got, found, getErr = read.Get(root, muts[len(muts)-1].Key)
+	if getErr != nil || !found || !bytes.Equal(got.Value, muts[len(muts)-1].Value) {
+		t.Fatalf("Get(last) = (%+v, %t, %v)", got, found, getErr)
+	}
+
+	// Parallel worker error path: corrupt a planned dirty node after PlanPages.
+	var task = edit.tasks[len(edit.tasks)-1]
+	var owner = edit.ownerFor(dirtyOffset | uint64(task.subID)<<dirtySubShift)
+	owner.dirty[task.dirtyIdx].size = disk.PageSize + 1
+	if _, err = edit.PackPages(); !errors.Is(err, errNodeTooLarge) {
+		t.Fatalf("parallel PackPages() with corrupt node error = %v, want %v", err, errNodeTooLarge)
+	}
+
+	// Sequential packPlanned error path (< parallelPackMin).
+	edit.Reset(read, 0)
+	if err = edit.Apply(Mutation{Key: []byte("a"), Value: []byte("1")}); err != nil {
+		t.Fatal(err)
+	}
+
+	var seqAlloc = disk.MakePageAllocator(nil, disk.DataStart)
+	if _, _, _, err = edit.PlanPages(&seqAlloc, appendValue); err != nil {
+		t.Fatal(err)
+	}
+
+	edit.dirty[0].size = disk.PageSize + 1
+	if _, err = edit.PackPages(); !errors.Is(err, errNodeTooLarge) {
+		t.Fatalf("sequential PackPages() with corrupt node error = %v, want %v", err, errNodeTooLarge)
+	}
+}
+
+func Test_Editor_applySortedParallelEdgeCases(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		var prev = runtime.GOMAXPROCS(2)
+		defer runtime.GOMAXPROCS(prev)
+	}
+
+	var (
+		pages      = make(map[uint64]*disk.Page)
+		nextOffset = uint64(disk.DataStart)
+		root       uint64
+		read       Reader = func(offset uint64) (*disk.Page, error) {
+			var p, ok = pages[offset]
+			if !ok {
+				return nil, errInvalidNode
+			}
+
+			return p, nil
+		}
+		appendValue = func(_, value []byte) (valuelog.Ref, error) {
+			return valuelog.Ref{Offset: 1024, Length: uint32(len(value))}, nil
+		}
+		makeKey = func(id uint32) []byte {
+			var key = make([]byte, 120)
+			binary.BigEndian.PutUint32(key, id)
+			return key
+		}
+		commit = func(edit *Editor) {
+			t.Helper()
+			var alloc = disk.MakePageAllocator(nil, nextOffset)
+			var newRoot, offsets, packed, _, err = edit.EncodePages(&alloc, appendValue)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for i, off := range offsets {
+				var p disk.Page
+				copy(p[:], packed[i*disk.PageSize:(i+1)*disk.PageSize])
+				pages[off] = &p
+			}
+
+			if len(offsets) > 0 {
+				nextOffset = offsets[len(offsets)-1] + disk.PageSize
+			}
+
+			root = newRoot
+		}
+	)
+
+	// Empty ApplySorted is a no-op.
+	var edit = MakeEditor(read, 0)
+	if err := edit.ApplySorted(nil); err != nil {
+		t.Fatalf("ApplySorted(nil) error = %v", err)
+	}
+
+	// Build a single leaf with 1 key and pass >= 256 muts (hits n.kind != nodeBranch fallback).
+	var singleLeafMuts = make([]Mutation, 360)
+	for i := range singleLeafMuts {
+		singleLeafMuts[i] = Mutation{Key: makeKey(uint32(i + 1)), Value: bytes.Repeat([]byte{byte(i)}, 40)}
+	}
+
+	// Start with 1 leaf so root is a leaf, then ApplySorted(>=256) hits fallback.
+	if err := edit.Apply(Mutation{Key: makeKey(1), Value: []byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+
+	commit(&edit)
+
+	edit.Reset(read, root)
+	if err := edit.ApplySorted(singleLeafMuts); err != nil {
+		t.Fatal(err)
+	}
+
+	commit(&edit)
+
+	// Confirm root is a branch with >= 8 children.
+	var rootNode, err = read.ReadNode(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rootNode.IsBranch() || rootNode.Count() < maxEditWorkers*2 {
+		t.Fatalf("expected >= %d children, got branch=%t count=%d", maxEditWorkers*2, rootNode.IsBranch(), rootNode.Count())
+	}
+
+	// 1. All no-op deletes >= 256 across >= 8 children (!changed in applySortedParallel).
+	var noopMuts = make([]Mutation, 260)
+	for i := range noopMuts {
+		noopMuts[i] = Mutation{Key: makeKey(uint32(i*1000 + 500000)), Remove: true}
+	}
+
+	edit.Reset(read, root)
+	if err = edit.ApplySorted(noopMuts); err != nil {
+		t.Fatal(err)
+	}
+	if len(edit.Retired()) != 0 {
+		t.Fatalf("no-op parallel batch retired %d pages, want 0", len(edit.Retired()))
+	}
+
+	// 2. >= 256 muts all targeting child 0 (< maxEditWorkers*2 branchTasks fallback).
+	var singleChildMuts = make([]Mutation, 260)
+	for i := range singleChildMuts {
+		singleChildMuts[i] = Mutation{Key: append([]byte{0, 0, 0, 0}, makeKey(uint32(i + 1))[:10]...), Remove: true}
+	}
+
+	edit.Reset(read, root)
+	if err = edit.ApplySorted(singleChildMuts); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. >= 256 muts when a root child is already dirty (c.child&dirtyOffset != 0 fallback).
+	edit.Reset(read, root)
+	if err = edit.Apply(Mutation{Key: makeKey(1), Value: []byte{99}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = edit.ApplySorted(noopMuts); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Parallel batch with HasRef (preLogged), mixed no-op tasks, single-mut tasks,
+	// untouched children during structural rebuild, and sub-editor reuse across Reset.
+	var mixedMuts = make([]Mutation, 0, 380)
+	for i := 1; i <= 360; i++ {
+		switch {
+		case i%40 == 0:
+			mixedMuts = append(mixedMuts, Mutation{
+				Key:    makeKey(uint32(i)),
+				Ref:    valuelog.Ref{Offset: uint64(i) * 128, Length: valuelog.InlineLimit + 10},
+				HasRef: true,
+			})
+		case i%15 == 0:
+			mixedMuts = append(mixedMuts, Mutation{Key: makeKey(uint32(i + 100000)), Remove: true})
+		default:
+			mixedMuts = append(mixedMuts, Mutation{Key: makeKey(uint32(i)), Value: bytes.Repeat([]byte{byte(i)}, 40)})
+		}
+	}
+
+	slices.SortStableFunc(mixedMuts, func(a, b Mutation) int {
+		return bytes.Compare(a.Key, b.Key)
+	})
+
+	edit.Reset(read, root)
+	if err = edit.ApplySorted(mixedMuts); err != nil {
+		t.Fatal(err)
+	}
+	if !edit.preLogged {
+		t.Fatal("expected preLogged=true from parallel HasRef mutation")
+	}
+
+	commit(&edit)
+
+	// Re-run a second parallel batch on the same Editor (exercises Reset subs & ensureSubs reuse).
+	var deleteAll = make([]Mutation, 360)
+	for i := range deleteAll {
+		deleteAll[i] = Mutation{Key: makeKey(uint32(i + 1)), Remove: true}
+	}
+
+	// Worker error propagation in applySortedParallel: corrupt child 0 on read.
+	var child0Off, childErr = func() (uint64, error) {
+		var rn, rErr = read.ReadNode(root)
+		if rErr != nil {
+			return 0, rErr
+		}
+
+		return rn.Child(0, root)
+	}()
+	if childErr != nil {
+		t.Fatal(childErr)
+	}
+
+	var corruptErr = errors.New("corrupt child")
+	var badRead Reader = func(offset uint64) (*disk.Page, error) {
+		if offset == child0Off {
+			return nil, corruptErr
+		}
+
+		return read(offset)
+	}
+
+	edit.Reset(badRead, root)
+	if err = edit.ApplySorted(deleteAll); !errors.Is(err, corruptErr) {
+		t.Fatalf("parallel worker error = %v, want %v", err, corruptErr)
+	}
+
+	// Delete all remaining keys in parallel -> root collapses to 0.
+	edit.Reset(read, root)
+	if err = edit.ApplySorted(deleteAll); err != nil {
+		t.Fatal(err)
+	}
+	if edit.root != 0 {
+		t.Fatalf("expected root=0 after parallel full delete, got %d", edit.root)
+	}
+}
+
+func Test_Editor_errorPaths(t *testing.T) {
+	// 1. Cyclic branch tree hits maxTreeDepth in Apply and ApplySorted,
+	// and read error on root hits applySortedParallel/load error.
+	const (
+		pageA = disk.DataStart
+		pageB = disk.DataStart + disk.PageSize
+	)
+
+	var pA, pB disk.Page
+	packTestNode(t, &pA, nodeBranch, []cell{{child: pageB}})
+	packTestNode(t, &pB, nodeBranch, []cell{{child: pageA}})
+
+	var cycleRead Reader = func(offset uint64) (*disk.Page, error) {
+		switch offset {
+		case pageA:
+			return &pA, nil
+		case pageB:
+			return &pB, nil
+		default:
+			return nil, errInvalidNode
+		}
+	}
+
+	var edit = MakeEditor(cycleRead, pageA)
+	if err := edit.Apply(Mutation{Key: []byte("k"), Value: []byte("v")}); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("Apply on cycle = %v, want %v", err, errInvalidNode)
+	}
+
+	edit.Reset(cycleRead, pageA)
+	if err := edit.ApplySorted([]Mutation{{Key: []byte("k"), Value: []byte("v")}}); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("ApplySorted on cycle = %v, want %v", err, errInvalidNode)
+	}
+
+	var missingErr = errors.New("missing page")
+	var missingRead Reader = func(uint64) (*disk.Page, error) {
+		return nil, missingErr
+	}
+
+	var many = make([]Mutation, parallelEditMin)
+	for i := range many {
+		many[i] = Mutation{Key: []byte{byte(i)}, Value: []byte("v")}
+	}
+
+	edit.Reset(missingRead, pageA)
+	if err := edit.ApplySorted(many); !errors.Is(err, missingErr) {
+		t.Fatalf("ApplySorted parallel on read error = %v, want %v", err, missingErr)
+	}
+
+	// 2. load decodeCells error (valid header, corrupt cell offset).
+	var badCellPage disk.Page
+	packTestNode(t, &badCellPage, nodeLeaf, []cell{{key: []byte("a"), value: []byte("1")}})
+	binary.LittleEndian.PutUint16(badCellPage[nodeHeaderSize+hintSize:], nodeHeaderSize)
+
+	edit.Reset(func(uint64) (*disk.Page, error) { return &badCellPage, nil }, pageA)
+	if err := edit.Apply(Mutation{Key: []byte("b"), Value: []byte("2")}); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("Apply on corrupt cell = %v, want %v", err, errInvalidNode)
+	}
+
+	// 3. Multi-way branch split in finishEdited (chunk.kind == nodeBranch & tail.kind == nodeBranch).
+	edit.Reset(nil, 0)
+	var branchCells = make([]cell, 12)
+	var branchSize = nodeHeaderSize
+	for i := range branchCells {
+		var k []byte
+		if i > 0 {
+			k = make([]byte, 1000)
+			binary.BigEndian.PutUint32(k, uint32(i))
+		}
+
+		branchCells[i] = cell{key: k, child: disk.DataStart + uint64(i)*disk.PageSize}
+		branchSize += branchCells[i].size(nodeBranch)
+	}
+
+	var left, right, extraCount, finishErr = edit.finishEdited(0, editedNode{
+		kind:  nodeBranch,
+		cells: branchCells,
+		size:  branchSize,
+	})
+	if finishErr != nil {
+		t.Fatalf("finishEdited(oversized branch) error = %v", finishErr)
+	}
+	if left.child == 0 || right.child == 0 || extraCount < 1 {
+		t.Fatalf("expected multi-way branch split, got left=%+v right=%+v extraCount=%d", left, right, extraCount)
+	}
+
+	// 4. finishEdited single cell larger than PageSize -> errNodeTooLarge.
+	if _, _, _, err := edit.finishEdited(0, editedNode{
+		kind:  nodeLeaf,
+		cells: []cell{{key: make([]byte, disk.PageSize)}},
+		size:  disk.PageSize + 100,
+	}); !errors.Is(err, errNodeTooLarge) {
+		t.Fatalf("finishEdited(single oversized cell) = %v, want %v", err, errNodeTooLarge)
+	}
+
+	// 5. flatten errors: appendValue error, invalid alloc offset, invalid child offset.
+	var failAppend = errors.New("append failed")
+	edit.Reset(nil, 0)
+	if err := edit.Apply(Mutation{Key: []byte("big"), Value: make([]byte, valuelog.InlineLimit+1)}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, _, _, err := edit.EncodePages(&disk.PageAllocator{}, func([]byte, []byte) (valuelog.Ref, error) {
+		return valuelog.Ref{}, failAppend
+	}); !errors.Is(err, failAppend) {
+		t.Fatalf("EncodePages appendValue error = %v, want %v", err, failAppend)
+	}
+
+	edit.Reset(nil, 0)
+	if err := edit.Apply(Mutation{Key: []byte("ok"), Value: []byte("v")}); err != nil {
+		t.Fatal(err)
+	}
+
+	var badAlloc = disk.MakePageAllocator(nil, math.MaxInt64)
+	if _, _, _, _, err := edit.EncodePages(&badAlloc, nil); !errors.Is(err, disk.ErrInvalidCommit) {
+		t.Fatalf("EncodePages invalid offset = %v, want %v", err, disk.ErrInvalidCommit)
+	}
+
+	edit.Reset(nil, 0)
+	var badBranchOff = edit.stage(0, editedNode{
+		kind:  nodeBranch,
+		cells: []cell{{child: disk.PageSize}},
+		size:  nodeHeaderSize + slotSize + keyLengthSize + childSize,
+	})
+	edit.root = badBranchOff
+	var goodAlloc = disk.MakePageAllocator(nil, disk.DataStart)
+	if _, _, _, _, err := edit.EncodePages(&goodAlloc, nil); !errors.Is(err, errInvalidNode) {
+		t.Fatalf("EncodePages invalid branch child = %v, want %v", err, errInvalidNode)
 	}
 }
