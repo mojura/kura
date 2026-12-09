@@ -270,6 +270,42 @@ for _, v := range in {
 return ttl
 ```
 
+### Blank Lines After `if` Statements
+
+Always include a blank line after an `if` statement when another statement follows it in the same scope. The only exception is a single-line `defer` statement immediately following the `if` block.
+
+**Preferred:**
+
+```go
+if err = validate(in); err != nil {
+    return err
+}
+
+if in == nil {
+    return ErrEmpty
+}
+
+f, err := os.Open(path)
+if err != nil {
+    return err
+}
+defer f.Close()
+
+return process(f)
+```
+
+**Avoid:**
+
+```go
+if err = validate(in); err != nil {
+    return err
+}
+if in == nil {
+    return ErrEmpty
+}
+return process(in)
+```
+
 ## Naming
 
 - Use descriptive, intention-revealing names.

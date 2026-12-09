@@ -374,9 +374,11 @@ func (tx *Tx) deleteBucketPrefixed(prefix []byte) (err error) {
 	if tx == nil || tx.closed {
 		return ErrTxClosed
 	}
+
 	if !tx.writable {
 		return ErrTxNotWritable
 	}
+
 	if len(prefix) <= 1 {
 		return nil
 	}
@@ -407,6 +409,7 @@ func (tx *Tx) deleteBucketPrefixed(prefix []byte) (err error) {
 		if entry, found, err = it.Next(); err != nil {
 			return err
 		}
+
 		if !found || (subtreeEnd != nil && bytes.Compare(entry.Key, subtreeEnd) >= 0) {
 			break
 		}
@@ -425,6 +428,7 @@ func (tx *Tx) forEachPrefixed(prefix []byte, fn func(key, value []byte) error) (
 	if tx == nil || tx.closed {
 		return ErrTxClosed
 	}
+
 	if fn == nil {
 		return nil
 	}
@@ -433,9 +437,7 @@ func (tx *Tx) forEachPrefixed(prefix []byte, fn func(key, value []byte) error) (
 	if c, err = tx.scanPrefixed(prefix, nil, nil); err != nil {
 		return err
 	}
-	defer func() {
-		_ = c.Close()
-	}()
+	defer func() { _ = c.Close() }()
 
 	for c.Next() {
 		if err = fn(c.KeyView(), c.ValueView()); err != nil {

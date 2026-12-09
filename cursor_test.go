@@ -1791,6 +1791,7 @@ func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
 		if err := s.Put([]byte(k), []byte("root-"+k)); err != nil {
 			t.Fatal(err)
 		}
+
 		if err := s.Bucket("items").Put([]byte(k), []byte("bkt-"+k)); err != nil {
 			t.Fatal(err)
 		}
@@ -1806,6 +1807,7 @@ func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
 		if !c.Last() || string(c.KeyView()) != "c" {
 			t.Fatalf("Last() = (%q, %v), want c", c.KeyView(), c.Err())
 		}
+
 		if !c.First() || string(c.KeyView()) != "b" {
 			t.Fatalf("First() = (%q, %v), want b", c.KeyView(), c.Err())
 		}
@@ -1814,6 +1816,7 @@ func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
 		if c.Seek([]byte("z")) {
 			t.Fatalf("Seek(z) = true, want false")
 		}
+
 		if c.First() {
 			t.Fatalf("standalone First() after EOF = true, want false")
 		}
@@ -1837,6 +1840,7 @@ func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
 		if total == 0 {
 			t.Fatal("expected non-zero bytes read")
 		}
+
 		if allocs != 0 {
 			t.Fatalf("Cursor.First allocated %.2f allocs/op, want 0", allocs)
 		}
@@ -1856,9 +1860,11 @@ func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
 			if c.Seek([]byte("zzz")) || c.Err() != nil {
 				return fmt.Errorf("Seek(zzz) = true or err=%v", c.Err())
 			}
+
 			if c.Next() || c.Prev() {
 				return fmt.Errorf("Next/Prev after EOF should stay false")
 			}
+
 			if !c.Last() || string(c.KeyView()) != "d" {
 				return fmt.Errorf("Last() after EOF = (%q, %v), want d", c.KeyView(), c.Err())
 			}
@@ -1872,9 +1878,11 @@ func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
 			if c.Err() != nil {
 				return fmt.Errorf("Prev err = %v", c.Err())
 			}
+
 			if !slices.Equal(back, []string{"d", "c", "b", "a"}) {
 				return fmt.Errorf("back = %q, want [d c b a]", back)
 			}
+
 			if c.Prev() || c.Next() {
 				return fmt.Errorf("Prev/Next after BOF should stay false")
 			}
@@ -1893,6 +1901,7 @@ func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
 			if c.Err() != nil {
 				return fmt.Errorf("Next err = %v", c.Err())
 			}
+
 			if !slices.Equal(fwd, []string{"a", "b", "c", "d"}) {
 				return fmt.Errorf("fwd = %q, want [a b c d]", fwd)
 			}
@@ -1920,6 +1929,7 @@ func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
 			if err := b.Delete([]byte("a")); err != nil {
 				return err
 			}
+
 			if err := b.Put([]byte("e"), []byte("bkt-e")); err != nil {
 				return err
 			}
@@ -1932,9 +1942,11 @@ func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
 			if c.Seek([]byte("zzz")) || c.Err() != nil {
 				return fmt.Errorf("Seek(zzz) = true or err=%v", c.Err())
 			}
+
 			if !c.Last() || string(c.KeyView()) != "e" {
 				return fmt.Errorf("Last() after EOF = (%q, %v), want e", c.KeyView(), c.Err())
 			}
+
 			if !c.First() || string(c.KeyView()) != "b" {
 				return fmt.Errorf("First() after Last = (%q, %v), want b", c.KeyView(), c.Err())
 			}
@@ -1943,6 +1955,7 @@ func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
 			if err = c.Close(); err != nil {
 				return err
 			}
+
 			if c.First() || c.Last() || c.Seek([]byte("b")) {
 				return fmt.Errorf("closed Tx cursor should not reposition")
 			}

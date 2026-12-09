@@ -481,6 +481,7 @@ func (s *Store) deleteBucketPrefixed(prefix []byte) (err error) {
 	if s == nil || s.closing.Load() {
 		return ErrClosed
 	}
+
 	if len(prefix) <= 1 {
 		return nil
 	}
@@ -503,6 +504,7 @@ func (s *Store) forEachPrefixed(prefix []byte, fn func(key, value []byte) error)
 	if s == nil || s.live.Load() == nil {
 		return ErrClosed
 	}
+
 	if fn == nil {
 		return nil
 	}
@@ -511,9 +513,7 @@ func (s *Store) forEachPrefixed(prefix []byte, fn func(key, value []byte) error)
 	if c, err = s.scanPrefixed(prefix, nil, nil); err != nil {
 		return err
 	}
-	defer func() {
-		_ = c.Close()
-	}()
+	defer func() { _ = c.Close() }()
 
 	for c.Next() {
 		if err = fn(c.KeyView(), c.ValueView()); err != nil {

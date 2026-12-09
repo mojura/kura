@@ -177,6 +177,7 @@ func (c *Cursor) Next() (ok bool) {
 		c.resetEntry()
 		return c.stop(ErrTxClosed)
 	}
+
 	if c.generation == nil || c.err != nil || c.exhausted {
 		c.resetEntry()
 		return false
@@ -205,6 +206,7 @@ func (c *Cursor) Prev() (ok bool) {
 		c.resetEntry()
 		return c.stop(ErrTxClosed)
 	}
+
 	if c.generation == nil || c.err != nil || c.exhausted {
 		c.resetEntry()
 		return false
