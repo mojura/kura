@@ -853,18 +853,19 @@ func Test_Editor_editBranchSorted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var fence1, fence2 uint32
-	if c1, cErr := child0.cell(1); cErr != nil {
-		t.Fatal(cErr)
-	} else {
-		fence1 = binary.BigEndian.Uint32(c1.key)
+	var c1, c2 cell
+	if c1, err = child0.cell(1); err != nil {
+		t.Fatal(err)
 	}
 
-	if c2, cErr := child0.cell(2); cErr != nil {
-		t.Fatal(cErr)
-	} else {
-		fence2 = binary.BigEndian.Uint32(c2.key)
+	if c2, err = child0.cell(2); err != nil {
+		t.Fatal(err)
 	}
+
+	var (
+		fence1 = binary.BigEndian.Uint32(c1.key)
+		fence2 = binary.BigEndian.Uint32(c2.key)
+	)
 
 	var rootFenceCell cell
 	if rootFenceCell, err = rootNode.cell(1); err != nil {

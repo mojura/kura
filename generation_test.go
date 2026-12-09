@@ -2251,6 +2251,7 @@ func Test_generation_rebuildErrorsAndClosing(t *testing.T) {
 				Value: bytes.Repeat([]byte{byte(i + 1)}, valSize),
 			}
 		}
+
 		if err := s.write(muts); err != nil {
 			t.Fatal(err)
 		}

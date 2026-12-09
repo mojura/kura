@@ -1699,6 +1699,7 @@ func Test_Store_Compact_FaultAndRacePaths(t *testing.T) {
 				Value: bytes.Repeat([]byte{byte(i + 1)}, 32),
 			}
 		}
+
 		if err := s.write(muts); err != nil {
 			t.Fatal(err)
 		}

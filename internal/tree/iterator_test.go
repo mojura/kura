@@ -531,15 +531,18 @@ func Test_Iterator_DirectionSwitch(t *testing.T) {
 			t.Fatalf("tail Next(%d) = (%x, %t, %v)", idx, got.Key, found, nextErr)
 		}
 	}
+
 	if _, found, nextErr := it.Next(); nextErr != nil || found {
 		t.Fatalf("tail Next exhaustion = (%t, %v), want (false, nil)", found, nextErr)
 	}
+
 	for i := len(cells) - 1; i >= 0; i-- {
 		var got, found, prevErr = it.Prev()
 		if prevErr != nil || !found || !bytes.Equal(got.Key, cells[i].key) {
 			t.Fatalf("Prev after Next exhaustion at %d = (%x, %t, %v)", i, got.Key, found, prevErr)
 		}
 	}
+
 	if _, found, prevErr := it.Prev(); prevErr != nil || found {
 		t.Fatalf("start Prev exhaustion = (%t, %v), want (false, nil)", found, prevErr)
 	}
