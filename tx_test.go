@@ -1844,3 +1844,294 @@ func Test_Tx_Update_GetValueAfterDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func Test_Tx_Iterator_LastAndPrev(t *testing.T) {
+	t.Run("view tx reverse scan and direction switching", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		for _, k := range []string{"a", "b", "c", "d"} {
+			if err := s.Put([]byte(k), []byte("v-"+k)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := s.View(func(tx *Tx) error {
+			var it, err = tx.Scan([]byte("b"), []byte("d"))
+			if err != nil {
+				return err
+			}
+			defer func() { _ = it.Close() }()
+
+			if !it.Last() || string(it.KeyView()) != "c" || string(it.ValueView()) != "v-c" {
+				return fmt.Errorf("View Last() = (%q, %q, %v)", it.KeyView(), it.ValueView(), it.Err())
+			}
+			if !it.Prev() || string(it.KeyView()) != "b" {
+				return fmt.Errorf("View Prev() = (%q, %v)", it.KeyView(), it.Err())
+			}
+			if !it.Next() || string(it.KeyView()) != "c" {
+				return fmt.Errorf("View Next() = (%q, %v)", it.KeyView(), it.Err())
+			}
+			if it.Next() || it.Err() != nil {
+				return fmt.Errorf("View Next() past end = true or err=%v", it.Err())
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("ryow overlay reverse scan bounds and direction switching", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		for _, kv := range []struct{ k, v string }{
+			{"a", "base-a"},
+			{"b", "base-b"},
+			{"c", "base-c"},
+			{"e", "base-e"},
+			{"g", "base-g"},
+			{"h", "base-h"},
+			{"z", "base-z"},
+		} {
+			if err := s.Put([]byte(kv.k), []byte(kv.v)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var bigVal = bytes.Repeat([]byte("x"), 512)
+		if err := s.Put([]byte("f"), bigVal); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.Update(func(tx *Tx) error {
+			// Delete at start ("a"), middle ("c", absent "d", "g"), and tail ("z").
+			// Overwrite "b" and "f", insert "0" (empty value) and "bb" (overlay-only) and "y" (overlay-only).
+			for _, del := range []string{"a", "c", "d", "g", "z"} {
+				if err := tx.Delete([]byte(del)); err != nil {
+					return err
+				}
+			}
+
+			if err := tx.Put([]byte(""), []byte{}); err != nil {
+				return err
+			}
+			if err := tx.Put([]byte("b"), []byte("tx-b")); err != nil {
+				return err
+			}
+			if err := tx.Put([]byte("bb"), []byte("tx-bb")); err != nil {
+				return err
+			}
+			if err := tx.Put([]byte("f"), []byte("tx-f")); err != nil {
+				return err
+			}
+			if err := tx.Put([]byte("y"), []byte("tx-y")); err != nil {
+				return err
+			}
+
+			// Full reverse scan over merged base + overlay.
+			var it, err = tx.Scan(nil, nil)
+			if err != nil {
+				return err
+			}
+
+			var got []string
+			for ok := it.Last(); ok; ok = it.Prev() {
+				got = append(got, string(it.Key())+"="+string(it.Value()))
+			}
+
+			if err = errors.Join(it.Err(), it.Close()); err != nil {
+				return err
+			}
+
+			var want = []string{"y=tx-y", "h=base-h", "f=tx-f", "e=base-e", "bb=tx-bb", "b=tx-b", "="}
+			if !slices.Equal(got, want) {
+				return fmt.Errorf("RYOW reverse Scan = %q, want %q", got, want)
+			}
+
+			// Bounded scan [b, h): excludes "", "h", "y", "z".
+			if it, err = tx.Scan([]byte("b"), []byte("h")); err != nil {
+				return err
+			}
+			defer func() { _ = it.Close() }()
+
+			var boundedGot []string
+			for ok := it.Last(); ok; ok = it.Prev() {
+				boundedGot = append(boundedGot, string(it.KeyView())+"="+string(it.ValueView()))
+			}
+
+			if err = it.Err(); err != nil {
+				return err
+			}
+
+			var boundedWant = []string{"f=tx-f", "e=base-e", "bb=tx-bb", "b=tx-b"}
+			if !slices.Equal(boundedGot, boundedWant) {
+				return fmt.Errorf("RYOW bounded reverse Scan = %q, want %q", boundedGot, boundedWant)
+			}
+
+			// Direction switching across base-only, overlay-only, overwritten, and tombstone boundaries.
+			if it, err = tx.Scan([]byte("b"), []byte("h")); err != nil {
+				return err
+			}
+			defer func() { _ = it.Close() }()
+
+			var assertAt = func(step string, ok bool, wantK, wantV string) error {
+				if !ok {
+					return fmt.Errorf("%s: got false, err=%v", step, it.Err())
+				}
+				if string(it.KeyView()) != wantK || string(it.ValueView()) != wantV {
+					return fmt.Errorf("%s: got (%q, %q), want (%q, %q)", step, it.KeyView(), it.ValueView(), wantK, wantV)
+				}
+				return nil
+			}
+
+			if err = assertAt("Next 1", it.Next(), "b", "tx-b"); err != nil {
+				return err
+			}
+			if err = assertAt("Next 2", it.Next(), "bb", "tx-bb"); err != nil {
+				return err
+			}
+			if err = assertAt("Prev from overlay-only", it.Prev(), "b", "tx-b"); err != nil {
+				return err
+			}
+			if err = assertAt("Next from overwritten", it.Next(), "bb", "tx-bb"); err != nil {
+				return err
+			}
+			if err = assertAt("Next across tombstones c,d to base-only e", it.Next(), "e", "base-e"); err != nil {
+				return err
+			}
+			if err = assertAt("Prev from base-only across tombstones to bb", it.Prev(), "bb", "tx-bb"); err != nil {
+				return err
+			}
+			if err = assertAt("Seek(d) skips tombstone to e", it.Seek([]byte("d")), "e", "base-e"); err != nil {
+				return err
+			}
+			if err = assertAt("Prev after Seek(d)", it.Prev(), "bb", "tx-bb"); err != nil {
+				return err
+			}
+			if err = assertAt("Last() in [b, h)", it.Last(), "f", "tx-f"); err != nil {
+				return err
+			}
+			if err = assertAt("Prev from Last", it.Prev(), "e", "base-e"); err != nil {
+				return err
+			}
+			if err = assertAt("Next back to f", it.Next(), "f", "tx-f"); err != nil {
+				return err
+			}
+			if it.Next() || it.Err() != nil {
+				return fmt.Errorf("Next past end = true or err=%v", it.Err())
+			}
+
+			// Seek(< start) clamps to start and cannot Prev past start.
+			if it, err = tx.Scan([]byte("e"), []byte("h")); err != nil {
+				return err
+			}
+			defer func() { _ = it.Close() }()
+
+			if err = assertAt("Seek(< start)", it.Seek([]byte("a")), "e", "base-e"); err != nil {
+				return err
+			}
+			if it.Prev() || it.Err() != nil {
+				return fmt.Errorf("Prev past start = true or err=%v", it.Err())
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("all deleted range and TxBucket ScanPrefix", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		var b = s.Bucket("items")
+		for _, k := range []string{"k1", "k2", "p-1", "p-2", "p-3"} {
+			if err := b.Put([]byte(k), []byte("base-"+k)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if err := s.Update(func(tx *Tx) error {
+			var tb = tx.Bucket("items")
+			if err := tb.Delete([]byte("k1")); err != nil {
+				return err
+			}
+			if err := tb.Delete([]byte("k2")); err != nil {
+				return err
+			}
+			if err := tb.Delete([]byte("p-2")); err != nil {
+				return err
+			}
+			if err := tb.Put([]byte("p-4"), []byte("tx-p4")); err != nil {
+				return err
+			}
+
+			var emptyIt, err = tb.Scan([]byte("k1"), []byte("k3"))
+			if err != nil {
+				return err
+			}
+			if emptyIt.Last() || emptyIt.Err() != nil {
+				return fmt.Errorf("all-deleted Last() = true or err=%v", emptyIt.Err())
+			}
+
+			var prefIt *Iterator
+			if prefIt, err = tb.ScanPrefix([]byte("p-")); err != nil {
+				return err
+			}
+			defer func() { _ = prefIt.Close() }()
+
+			var got []string
+			for ok := prefIt.Last(); ok; ok = prefIt.Prev() {
+				got = append(got, string(prefIt.KeyView())+"="+string(prefIt.ValueView()))
+			}
+
+			if err = prefIt.Err(); err != nil {
+				return err
+			}
+
+			var want = []string{"p-4=tx-p4", "p-3=base-p-3", "p-1=base-p-1"}
+			if !slices.Equal(got, want) {
+				return fmt.Errorf("TxBucket ScanPrefix reverse = %q, want %q", got, want)
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("escaped iterators report ErrTxClosed on Last and Prev", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		if err := s.Put([]byte("k1"), []byte("v1")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put([]byte("k2"), []byte("v2")); err != nil {
+			t.Fatal(err)
+		}
+
+		var (
+			escapedLast *Iterator
+			escapedPrev *Iterator
+		)
+
+		if err := s.View(func(tx *Tx) error {
+			var err error
+			if escapedLast, err = tx.Scan(nil, nil); err != nil {
+				return err
+			}
+			if escapedPrev, err = tx.Scan(nil, nil); err != nil {
+				return err
+			}
+			if !escapedPrev.Next() {
+				return fmt.Errorf("escapedPrev initial Next failed: %v", escapedPrev.Err())
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if escapedLast.Last() || !errors.Is(escapedLast.Err(), ErrTxClosed) {
+			t.Fatalf("escaped Last() err = %v, want ErrTxClosed", escapedLast.Err())
+		}
+		if escapedPrev.Prev() || !errors.Is(escapedPrev.Err(), ErrTxClosed) {
+			t.Fatalf("escaped Prev() err = %v, want ErrTxClosed", escapedPrev.Err())
+		}
+	})
+}

@@ -1700,3 +1700,124 @@ func collectIteratorKeys(t *testing.T, it *Iterator) (keys []string) {
 
 	return keys
 }
+
+func Test_Bucket_LastAndPrev(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	for _, kv := range []struct{ k, v string }{
+		{"root-a", "ra"},
+		{"root-z", "rz"},
+	} {
+		if err := s.Put([]byte(kv.k), []byte(kv.v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var b = s.Bucket("users")
+	for _, kv := range []struct{ k, v string }{
+		{"", "empty"},
+		{"a", "va"},
+		{"p-1", "vp1"},
+		{"p-2", "vp2"},
+		{"z", "vz"},
+	} {
+		if err := b.Put([]byte(kv.k), []byte(kv.v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Sibling and nested child buckets must not leak into b's reverse scans.
+	if err := b.Bucket("roles").Put([]byte("admin"), []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Bucket("zzzz").Put([]byte("k"), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+
+	var collectReverse = func(t *testing.T, it *Iterator) (pairs []string) {
+		t.Helper()
+		for ok := it.Last(); ok; ok = it.Prev() {
+			pairs = append(pairs, string(it.KeyView())+"="+string(it.ValueView()))
+		}
+
+		if err := errors.Join(it.Err(), it.Close()); err != nil {
+			t.Fatal(err)
+		}
+
+		return pairs
+	}
+
+	t.Run("full bucket reverse scan", func(t *testing.T) {
+		var it, err = b.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var got = collectReverse(t, it)
+		var want = []string{"z=vz", "p-2=vp2", "p-1=vp1", "a=va", "=empty"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("bucket reverse Scan = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("bounded bucket reverse scan", func(t *testing.T) {
+		var it, err = b.Scan([]byte("a"), []byte("p-2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var got = collectReverse(t, it)
+		var want = []string{"p-1=vp1", "a=va"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("bounded bucket reverse Scan = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("bucket ScanPrefix reverse", func(t *testing.T) {
+		var it, err = b.ScanPrefix([]byte("p-"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var got = collectReverse(t, it)
+		var want = []string{"p-2=vp2", "p-1=vp1"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("bucket reverse ScanPrefix = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("bucket direction switch", func(t *testing.T) {
+		var it, err = b.Scan([]byte("a"), []byte("z"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = it.Close() })
+
+		if !it.Seek([]byte("p-1")) || string(it.KeyView()) != "p-1" {
+			t.Fatalf("Seek(p-1) = (%q, %v)", it.KeyView(), it.Err())
+		}
+		if !it.Prev() || string(it.KeyView()) != "a" {
+			t.Fatalf("Prev() = (%q, %v)", it.KeyView(), it.Err())
+		}
+		if it.Prev() || it.Err() != nil {
+			t.Fatalf("Prev before start = true or err=%v", it.Err())
+		}
+
+		if it, err = b.Scan([]byte("a"), []byte("z")); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = it.Close() })
+
+		if !it.Last() || string(it.KeyView()) != "p-2" {
+			t.Fatalf("Last() = (%q, %v)", it.KeyView(), it.Err())
+		}
+		if !it.Prev() || string(it.KeyView()) != "p-1" {
+			t.Fatalf("Prev() = (%q, %v)", it.KeyView(), it.Err())
+		}
+		if !it.Next() || string(it.KeyView()) != "p-2" {
+			t.Fatalf("Next() = (%q, %v)", it.KeyView(), it.Err())
+		}
+		if it.Next() || it.Err() != nil {
+			t.Fatalf("Next past end = true or err=%v", it.Err())
+		}
+	})
+}
