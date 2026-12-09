@@ -105,17 +105,17 @@ func (tx *Tx) Delete(key []byte) (err error) {
 	return tx.deletePrefixed(rootBucketPrefix, key)
 }
 
-// Scan returns an ordered iterator over [start, end) in the root keyspace,
+// Scan returns an ordered cursor over [start, end) in the root keyspace,
 // reflecting both the pinned snapshot and any buffered writes in the
 // transaction. A nil bound is unbounded within the root keyspace.
-func (tx *Tx) Scan(start, end []byte) (it *Iterator, err error) {
+func (tx *Tx) Scan(start, end []byte) (c *Cursor, err error) {
 	return tx.scanPrefixed(rootBucketPrefix, start, end)
 }
 
-// ScanPrefix returns an ordered iterator over all entries in the root keyspace
+// ScanPrefix returns an ordered cursor over all entries in the root keyspace
 // whose key begins with prefix, reflecting both the pinned snapshot and any
 // buffered writes in the transaction.
-func (tx *Tx) ScanPrefix(prefix []byte) (it *Iterator, err error) {
+func (tx *Tx) ScanPrefix(prefix []byte) (c *Cursor, err error) {
 	return tx.scanKeyPrefix(rootBucketPrefix, prefix)
 }
 
@@ -248,7 +248,7 @@ func (tx *Tx) deletePrefixed(prefix, key []byte) (err error) {
 	return nil
 }
 
-func (tx *Tx) scanPrefixed(prefix, start, end []byte) (it *Iterator, err error) {
+func (tx *Tx) scanPrefixed(prefix, start, end []byte) (c *Cursor, err error) {
 	if tx == nil || tx.closed {
 		return nil, ErrTxClosed
 	}
@@ -268,7 +268,7 @@ func (tx *Tx) scanPrefixed(prefix, start, end []byte) (it *Iterator, err error) 
 	return tx.scanRaw(rawStart, rawEnd, prefix, tx.store.verifyValueChecksum)
 }
 
-func (tx *Tx) scanKeyPrefix(prefix, keyPrefix []byte) (it *Iterator, err error) {
+func (tx *Tx) scanKeyPrefix(prefix, keyPrefix []byte) (c *Cursor, err error) {
 	if tx == nil || tx.closed {
 		return nil, ErrTxClosed
 	}
@@ -277,7 +277,7 @@ func (tx *Tx) scanKeyPrefix(prefix, keyPrefix []byte) (it *Iterator, err error) 
 	return tx.scanRaw(rawStart, prefixEnd(rawStart), prefix, tx.store.verifyValueChecksum)
 }
 
-func (tx *Tx) scanRaw(start, end, prefix []byte, verifyChecksum bool) (it *Iterator, err error) {
+func (tx *Tx) scanRaw(start, end, prefix []byte, verifyChecksum bool) (c *Cursor, err error) {
 	if tx == nil || tx.closed {
 		return nil, ErrTxClosed
 	}
@@ -287,7 +287,7 @@ func (tx *Tx) scanRaw(start, end, prefix []byte, verifyChecksum bool) (it *Itera
 		overlay = tx.buildOverlay(start, end)
 	}
 
-	return newTxIterator(tx, start, end, prefix, overlay, verifyChecksum)
+	return newTxCursor(tx, start, end, prefix, overlay, verifyChecksum)
 }
 
 func (tx *Tx) scanBuckets(parentPrefix []byte, fn func(name string, b *TxBucket) error) (err error) {
@@ -308,24 +308,24 @@ func (tx *Tx) scanBuckets(parentPrefix []byte, fn func(name string, b *TxBucket)
 
 	var (
 		childEnd = prefixEnd(childStart)
-		it       *Iterator
+		c        *Cursor
 	)
 
-	if it, err = tx.scanRaw(childStart, childEnd, nil, false); err != nil {
+	if c, err = tx.scanRaw(childStart, childEnd, nil, false); err != nil {
 		return err
 	}
 	defer func() {
-		_ = it.Close()
+		_ = c.Close()
 	}()
 
 	var (
 		nextSeek []byte
-		hasEntry = it.Next()
+		hasEntry = c.Next()
 	)
 
 	for hasEntry {
 		var (
-			raw        = it.KeyView()
+			raw        = c.KeyView()
 			rest       = raw[len(childStart):]
 			nameLen, n = binary.Uvarint(rest)
 		)
@@ -345,10 +345,10 @@ func (tx *Tx) scanBuckets(parentPrefix []byte, fn func(name string, b *TxBucket)
 			return err
 		}
 
-		hasEntry = it.Seek(nextSeek)
+		hasEntry = c.Seek(nextSeek)
 	}
 
-	return it.Err()
+	return c.Err()
 }
 
 func (tx *Tx) buildOverlay(minKey, end []byte) (overlay []txOverlayEntry) {

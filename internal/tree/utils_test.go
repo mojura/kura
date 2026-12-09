@@ -228,7 +228,7 @@ func packTestNode(t *testing.T, p *disk.Page, kind nodeType, cells []cell) (n No
 	return n
 }
 
-func makeCursorFixture(t testing.TB) (read Reader, root uint64, cells []cell) {
+func makeIteratorFixture(t testing.TB) (read Reader, root uint64, cells []cell) {
 	t.Helper()
 	const leafKeys = 16
 	var (

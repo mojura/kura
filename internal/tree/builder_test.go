@@ -144,14 +144,14 @@ func Test_Builder_BuildLevels(t *testing.T) {
 				t.Fatalf("tree depth = %d, want %d", depth, tt.wantDepth)
 			}
 
-			// Verify full cursor scan and point lookups.
-			var c Cursor
-			if c, err = MakeCursor(read, root, nil); err != nil {
-				t.Fatalf("MakeCursor() error = %v", err)
+			// Verify full iterator scan and point lookups.
+			var it Iterator
+			if it, err = MakeIterator(read, root, nil); err != nil {
+				t.Fatalf("MakeIterator() error = %v", err)
 			}
 
 			for i, want := range entries {
-				var got, found, nextErr = c.Next()
+				var got, found, nextErr = it.Next()
 				if nextErr != nil || !found {
 					t.Fatalf("Next(%d) = (%v, %t, %v)", i, got, found, nextErr)
 				}
@@ -160,8 +160,8 @@ func Test_Builder_BuildLevels(t *testing.T) {
 				}
 			}
 
-			if _, found, nextErr := c.Next(); nextErr != nil || found {
-				t.Fatalf("exhausted cursor = (%t, %v), want (false, nil)", found, nextErr)
+			if _, found, nextErr := it.Next(); nextErr != nil || found {
+				t.Fatalf("exhausted iterator = (%t, %v), want (false, nil)", found, nextErr)
 			}
 
 			for _, idx := range []int{0, tt.count / 2, tt.count - 1} {

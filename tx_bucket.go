@@ -104,10 +104,10 @@ func (b *TxBucket) Delete(key []byte) (err error) {
 	return b.tx.deletePrefixed(b.prefix, key)
 }
 
-// Scan returns an ordered iterator over [start, end) within the bucket,
+// Scan returns an ordered cursor over [start, end) within the bucket,
 // reflecting both the pinned snapshot and any buffered writes in the
 // transaction. A nil bound is unbounded within the bucket.
-func (b *TxBucket) Scan(start, end []byte) (it *Iterator, err error) {
+func (b *TxBucket) Scan(start, end []byte) (c *Cursor, err error) {
 	if b == nil || b.tx == nil || b.tx.closed {
 		return nil, ErrTxClosed
 	}
@@ -115,10 +115,10 @@ func (b *TxBucket) Scan(start, end []byte) (it *Iterator, err error) {
 	return b.tx.scanPrefixed(b.prefix, start, end)
 }
 
-// ScanPrefix returns an ordered iterator over all entries in the bucket whose
+// ScanPrefix returns an ordered cursor over all entries in the bucket whose
 // key begins with prefix, reflecting both the pinned snapshot and any buffered
 // writes in the transaction.
-func (b *TxBucket) ScanPrefix(prefix []byte) (it *Iterator, err error) {
+func (b *TxBucket) ScanPrefix(prefix []byte) (c *Cursor, err error) {
 	if b == nil || b.tx == nil || b.tx.closed {
 		return nil, ErrTxClosed
 	}

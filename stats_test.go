@@ -88,9 +88,9 @@ func Test_Store_Stats(t *testing.T) {
 		t.Fatalf("after churn FreeIndexBytes = %d, want > 0", afterChurn.FreeIndexBytes)
 	}
 
-	// Pin the current generation with an iterator across Compact().
+	// Pin the current generation with a cursor across Compact().
 	var (
-		it  *Iterator
+		it  *Cursor
 		err error
 	)
 
@@ -106,7 +106,7 @@ func Test_Store_Stats(t *testing.T) {
 		t.Fatalf("after Compact Compactions = %d, want 1", duringPin.Compactions)
 	}
 	if duringPin.PinnedGenerations != 2 {
-		t.Fatalf("with iterator pinning old generation PinnedGenerations = %d, want 2", duringPin.PinnedGenerations)
+		t.Fatalf("with cursor pinning old generation PinnedGenerations = %d, want 2", duringPin.PinnedGenerations)
 	}
 	if duringPin.ValueLogBytes != 0 {
 		t.Fatalf("after compacting deleted external values ValueLogBytes = %d, want 0", duringPin.ValueLogBytes)
@@ -118,11 +118,11 @@ func Test_Store_Stats(t *testing.T) {
 
 	var afterUnpin = s.Stats()
 	if afterUnpin.PinnedGenerations != 1 {
-		t.Fatalf("after closing iterator PinnedGenerations = %d, want 1", afterUnpin.PinnedGenerations)
+		t.Fatalf("after closing cursor PinnedGenerations = %d, want 1", afterUnpin.PinnedGenerations)
 	}
 
-	// Keep an iterator open across Store.Close to verify closed-store stats accuracy.
-	var closedIt *Iterator
+	// Keep a cursor open across Store.Close to verify closed-store stats accuracy.
+	var closedIt *Cursor
 	if closedIt, err = s.Scan(nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func Test_Store_Stats(t *testing.T) {
 		t.Fatalf("closed store Compactions = %d, want 1", closedPinned.Compactions)
 	}
 	if closedPinned.PinnedGenerations != 1 {
-		t.Fatalf("closed store with open iterator PinnedGenerations = %d, want 1", closedPinned.PinnedGenerations)
+		t.Fatalf("closed store with open cursor PinnedGenerations = %d, want 1", closedPinned.PinnedGenerations)
 	}
 
 	if err = closedIt.Close(); err != nil {
@@ -147,7 +147,7 @@ func Test_Store_Stats(t *testing.T) {
 
 	var closedDrained = s.Stats()
 	if closedDrained.PinnedGenerations != 0 {
-		t.Fatalf("closed store after iterator close PinnedGenerations = %d, want 0", closedDrained.PinnedGenerations)
+		t.Fatalf("closed store after cursor close PinnedGenerations = %d, want 0", closedDrained.PinnedGenerations)
 	}
 	if closedDrained.Compactions != 1 {
 		t.Fatalf("closed store Compactions = %d, want 1", closedDrained.Compactions)

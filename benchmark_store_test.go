@@ -31,7 +31,7 @@ type kuraBenchmarkStore struct {
 }
 
 func (s *kuraBenchmarkStore) scan(start, end []byte, visit func(key, value []byte) error) (err error) {
-	var it *Iterator
+	var it *Cursor
 	if it, err = s.Scan(start, end); err != nil {
 		return err
 	}

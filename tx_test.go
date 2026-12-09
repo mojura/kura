@@ -115,21 +115,21 @@ func Test_Store_View(t *testing.T) {
 			if scanErr != nil {
 				return scanErr
 			}
-			if keys := collectIteratorKeys(t, it); !slices.Equal(keys, []string{"k1", "k2", "rec"}) {
+			if keys := collectCursorKeys(t, it); !slices.Equal(keys, []string{"k1", "k2", "rec"}) {
 				return fmt.Errorf("tx.Scan = %q, want [k1 k2 rec]", keys)
 			}
 
 			if it, scanErr = tx.ScanPrefix([]byte("k")); scanErr != nil {
 				return scanErr
 			}
-			if keys := collectIteratorKeys(t, it); !slices.Equal(keys, []string{"k1", "k2"}) {
+			if keys := collectCursorKeys(t, it); !slices.Equal(keys, []string{"k1", "k2"}) {
 				return fmt.Errorf("tx.ScanPrefix = %q, want [k1 k2]", keys)
 			}
 
 			if it, scanErr = tb.Scan(nil, nil); scanErr != nil {
 				return scanErr
 			}
-			if keys := collectIteratorKeys(t, it); !slices.Equal(keys, []string{"u1", "u2"}) {
+			if keys := collectCursorKeys(t, it); !slices.Equal(keys, []string{"u1", "u2"}) {
 				return fmt.Errorf("tb.Scan = %q, want [u1 u2]", keys)
 			}
 
@@ -282,7 +282,7 @@ func Test_Store_View(t *testing.T) {
 		var (
 			escapedTx *Tx
 			escapedB  *TxBucket
-			escapedIt *Iterator
+			escapedIt *Cursor
 		)
 
 		if err := s.View(func(tx *Tx) error {
@@ -658,7 +658,7 @@ func Test_Store_Update(t *testing.T) {
 			s         = openTestStore(t, t.TempDir())
 			escapedTx *Tx
 			escapedB  *TxBucket
-			escapedIt *Iterator
+			escapedIt *Cursor
 		)
 
 		if err := s.Update(func(tx *Tx) error {
@@ -923,7 +923,7 @@ func Test_Store_ConcurrentTransactions(t *testing.T) {
 	}
 }
 
-func assertTxClosed(t *testing.T, tx *Tx, b *TxBucket, it *Iterator) {
+func assertTxClosed(t *testing.T, tx *Tx, b *TxBucket, it *Cursor) {
 	t.Helper()
 
 	if tx.Writable() {
@@ -962,10 +962,10 @@ func assertTxClosed(t *testing.T, tx *Tx, b *TxBucket, it *Iterator) {
 	}
 
 	if it.Next() {
-		t.Error("escaped Iterator.Next() returned true after tx close")
+		t.Error("escaped Cursor.Next() returned true after tx close")
 	}
 	if !errors.Is(it.Err(), ErrTxClosed) {
-		t.Errorf("escaped Iterator.Err() = %v, want ErrTxClosed", it.Err())
+		t.Errorf("escaped Cursor.Err() = %v, want ErrTxClosed", it.Err())
 	}
 }
 
@@ -989,8 +989,8 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 			get func([]byte) ([]byte, error),
 			getVal func([]byte, *testRecord) error,
 			read func([]byte, func(io.ReadSeeker) error) error,
-			scan func([]byte, []byte) (*Iterator, error),
-			scanPrefix func([]byte) (*Iterator, error),
+			scan func([]byte, []byte) (*Cursor, error),
+			scanPrefix func([]byte) (*Cursor, error),
 		) error {
 			if err := putVal(key, &rec1); err != nil {
 				return fmt.Errorf("%s initial PutValue: %w", label, err)
@@ -1126,12 +1126,12 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 			}
 			if it, err := fresh.Scan(nil, nil); err != nil {
 				return err
-			} else if keys := collectIteratorKeys(t, it); len(keys) != 0 {
+			} else if keys := collectCursorKeys(t, it); len(keys) != 0 {
 				return fmt.Errorf("fresh.Scan = %q, want empty", keys)
 			}
 			if it, err := fresh.ScanPrefix([]byte("s")); err != nil {
 				return err
-			} else if keys := collectIteratorKeys(t, it); len(keys) != 0 {
+			} else if keys := collectCursorKeys(t, it); len(keys) != 0 {
 				return fmt.Errorf("fresh.ScanPrefix = %q, want empty", keys)
 			}
 
@@ -1153,13 +1153,13 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 
 		if it, err := s.Bucket("fresh").Scan(nil, nil); err != nil {
 			t.Fatal(err)
-		} else if keys := collectIteratorKeys(t, it); len(keys) != 0 {
+		} else if keys := collectCursorKeys(t, it); len(keys) != 0 {
 			t.Fatalf("post-commit fresh.Scan = %q, want empty", keys)
 		}
 
 		if it, err := s.Bucket("fresh").ScanPrefix([]byte("s")); err != nil {
 			t.Fatal(err)
-		} else if keys := collectIteratorKeys(t, it); len(keys) != 0 {
+		} else if keys := collectCursorKeys(t, it); len(keys) != 0 {
 			t.Fatalf("post-commit fresh.ScanPrefix = %q, want empty", keys)
 		}
 
@@ -1279,7 +1279,7 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 		}
 	})
 
-	t.Run("tx_iterator_seek_edges", func(t *testing.T) {
+	t.Run("tx_cursor_seek_edges", func(t *testing.T) {
 		t.Run("consecutive_tombstones_at_tail", func(t *testing.T) {
 			var s = openTestStore(t, t.TempDir())
 			for _, k := range []string{"a", "b", "c", "d", "e"} {
@@ -1299,7 +1299,7 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if keys := collectIteratorKeys(t, it); !slices.Equal(keys, []string{"a", "b"}) {
+				if keys := collectCursorKeys(t, it); !slices.Equal(keys, []string{"a", "b"}) {
 					return fmt.Errorf("Scan = %q, want [a b]", keys)
 				}
 
@@ -1694,7 +1694,7 @@ func Test_Tx_NilAndClosedGuards(t *testing.T) {
 		}
 	})
 
-	t.Run("closed_tx_internal_guards_and_iterator_seek", func(t *testing.T) {
+	t.Run("closed_tx_internal_guards_and_cursor_seek", func(t *testing.T) {
 		var s = openTestStore(t, t.TempDir())
 		if err := s.Put([]byte("k1"), []byte("v1")); err != nil {
 			t.Fatal(err)
@@ -1702,7 +1702,7 @@ func Test_Tx_NilAndClosedGuards(t *testing.T) {
 
 		var (
 			escapedTx *Tx
-			escapedIt *Iterator
+			escapedIt *Cursor
 		)
 
 		if err := s.View(func(tx *Tx) error {
@@ -1712,7 +1712,7 @@ func Test_Tx_NilAndClosedGuards(t *testing.T) {
 				return err
 			}
 
-			// Reversed bounds inside Tx return an immediately exhausted iterator.
+			// Reversed bounds inside Tx return an immediately exhausted cursor.
 			revIt, revErr := tx.Scan([]byte("z"), []byte("a"))
 			if revErr != nil {
 				return revErr
@@ -1737,7 +1737,7 @@ func Test_Tx_NilAndClosedGuards(t *testing.T) {
 			t.Fatalf("second Tx.close = %v, want nil", err)
 		}
 		if escapedIt.Seek([]byte("k1")) || !errors.Is(escapedIt.Err(), ErrTxClosed) {
-			t.Fatalf("escaped Iterator.Seek = err %v, want ErrTxClosed", escapedIt.Err())
+			t.Fatalf("escaped Cursor.Seek = err %v, want ErrTxClosed", escapedIt.Err())
 		}
 	})
 }
@@ -1845,7 +1845,7 @@ func Test_Tx_Update_GetValueAfterDelete(t *testing.T) {
 	}
 }
 
-func Test_Tx_Iterator_LastAndPrev(t *testing.T) {
+func Test_Tx_Cursor_LastAndPrev(t *testing.T) {
 	t.Run("view tx reverse scan and direction switching", func(t *testing.T) {
 		var s = openTestStore(t, t.TempDir())
 		for _, k := range []string{"a", "b", "c", "d"} {
@@ -2070,7 +2070,7 @@ func Test_Tx_Iterator_LastAndPrev(t *testing.T) {
 				return fmt.Errorf("all-deleted Last() = true or err=%v", emptyIt.Err())
 			}
 
-			var prefIt *Iterator
+			var prefIt *Cursor
 			if prefIt, err = tb.ScanPrefix([]byte("p-")); err != nil {
 				return err
 			}
@@ -2096,7 +2096,7 @@ func Test_Tx_Iterator_LastAndPrev(t *testing.T) {
 		}
 	})
 
-	t.Run("escaped iterators report ErrTxClosed on Last and Prev", func(t *testing.T) {
+	t.Run("escaped cursors report ErrTxClosed on Last and Prev", func(t *testing.T) {
 		var s = openTestStore(t, t.TempDir())
 		if err := s.Put([]byte("k1"), []byte("v1")); err != nil {
 			t.Fatal(err)
@@ -2106,8 +2106,8 @@ func Test_Tx_Iterator_LastAndPrev(t *testing.T) {
 		}
 
 		var (
-			escapedLast *Iterator
-			escapedPrev *Iterator
+			escapedLast *Cursor
+			escapedPrev *Cursor
 		)
 
 		if err := s.View(func(tx *Tx) error {

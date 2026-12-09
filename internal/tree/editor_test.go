@@ -490,13 +490,13 @@ func Test_Editor_ApplySorted(t *testing.T) {
 
 	var scanAll = func(read Reader, root uint64) (out []string) {
 		t.Helper()
-		var c, err = MakeCursor(read, root, nil)
+		var it, err = MakeIterator(read, root, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 
 		for {
-			var entry, found, nextErr = c.Next()
+			var entry, found, nextErr = it.Next()
 			if nextErr != nil {
 				t.Fatal(nextErr)
 			}
@@ -794,14 +794,14 @@ func Test_Editor_editBranchSorted(t *testing.T) {
 
 		root = newRoot
 
-		var c Cursor
-		if c, err = MakeCursor(read, root, nil); err != nil {
-			t.Fatalf("MakeCursor() error = %v", err)
+		var it Iterator
+		if it, err = MakeIterator(read, root, nil); err != nil {
+			t.Fatalf("MakeIterator() error = %v", err)
 		}
 
 		var gotCount int
 		for {
-			var entry, found, nextErr = c.Next()
+			var entry, found, nextErr = it.Next()
 			if nextErr != nil {
 				t.Fatalf("Next() error = %v", nextErr)
 			}
@@ -819,7 +819,7 @@ func Test_Editor_editBranchSorted(t *testing.T) {
 		}
 
 		if gotCount != len(expected) {
-			t.Fatalf("cursor count = %d, want %d", gotCount, len(expected))
+			t.Fatalf("iterator count = %d, want %d", gotCount, len(expected))
 		}
 	}
 
@@ -1001,13 +1001,13 @@ func Test_Editor_buildRootBranches(t *testing.T) {
 		t.Fatalf("tree depth = %d, want >= 3", depth)
 	}
 
-	var c Cursor
-	if c, err = MakeCursor(read, root, nil); err != nil {
+	var it Iterator
+	if it, err = MakeIterator(read, root, nil); err != nil {
 		t.Fatal(err)
 	}
 
 	for i, m := range muts {
-		var entry, found, nextErr = c.Next()
+		var entry, found, nextErr = it.Next()
 		if nextErr != nil || !found || !bytes.Equal(entry.Key, m.Key) || !bytes.Equal(entry.Value, m.Value) {
 			t.Fatalf("entry %d = (%x, %t, %v)", i, entry.Key, found, nextErr)
 		}

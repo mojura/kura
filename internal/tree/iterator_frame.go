@@ -1,6 +1,6 @@
 package tree
 
-type cursorFrame struct {
+type iteratorFrame struct {
 	node   Node
 	offset uint64
 	next   int

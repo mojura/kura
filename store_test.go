@@ -398,7 +398,7 @@ func Test_Store_GetDuringGenerationChanges(t *testing.T) {
 	if err = s.Put(key, before); err != nil {
 		t.Fatal(err)
 	}
-	var it *Iterator
+	var it *Cursor
 	if it, err = s.Scan(nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +459,7 @@ func Test_Store_GetDuringGenerationChanges(t *testing.T) {
 		t.Fatalf("Get on closed store returned %v", err)
 	}
 	if refs := old.refCount(); refs != 2 || old.closed.Load() {
-		t.Fatalf("retired generation has %d references (closed=%t), want Get and iterator", refs, old.closed.Load())
+		t.Fatalf("retired generation has %d references (closed=%t), want Get and cursor", refs, old.closed.Load())
 	}
 
 	resume <- struct{}{}
@@ -468,13 +468,13 @@ func Test_Store_GetDuringGenerationChanges(t *testing.T) {
 		t.Fatalf("pinned Get returned %q, %v", value, readErr)
 	}
 	if refs := old.refCount(); refs != 1 || old.closed.Load() {
-		t.Fatalf("retired generation has %d references (closed=%t), want iterator only", refs, old.closed.Load())
+		t.Fatalf("retired generation has %d references (closed=%t), want cursor only", refs, old.closed.Load())
 	}
 	if !it.Next() || !bytes.Equal(it.Key(), key) || !bytes.Equal(it.Value(), before) {
-		t.Fatalf("pinned iterator lost the original value: %v", it.Err())
+		t.Fatalf("pinned cursor lost the original value: %v", it.Err())
 	}
 	if it.Next() || it.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
-		t.Fatalf("iterator did not exhaust and release the generation: %v", it.Err())
+		t.Fatalf("cursor did not exhaust and release the generation: %v", it.Err())
 	}
 }
 

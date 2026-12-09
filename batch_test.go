@@ -126,7 +126,7 @@ func Test_Store_Apply_Atomicity(t *testing.T) {
 		defer wg.Done()
 		for !stop.Load() {
 			var (
-				it  *Iterator
+				it  *Cursor
 				err error
 			)
 

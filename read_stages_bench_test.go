@@ -17,7 +17,7 @@ func BenchmarkReadStages(b *testing.B) {
 	var view = s.live.Load()
 	const width = 1_000
 	b.Run("VerifiedScan", func(b *testing.B) { benchmarkScanPath(b, d, s, width) })
-	b.Run("Iterator", func(b *testing.B) { benchmarkIterator(b, d, s.Store, width) })
+	b.Run("Cursor", func(b *testing.B) { benchmarkCursor(b, d, s.Store, width) })
 	b.Run("Tree", func(b *testing.B) { benchmarkTree(b, d, view, width) })
 	b.Run("Seek", func(b *testing.B) { benchmarkTree(b, d, view, 0) })
 	b.Run("Snapshot", func(b *testing.B) { benchmarkSnapshot(b, s.Store) })
@@ -27,7 +27,7 @@ func BenchmarkReadStages(b *testing.B) {
 	b.Run("CacheMiss", func(b *testing.B) { benchmarkReadPage(b, view.generation.index, true) })
 }
 
-func benchmarkIterator(b *testing.B, d benchmarkDataset, s *Store, width int) {
+func benchmarkCursor(b *testing.B, d benchmarkDataset, s *Store, width int) {
 	b.StopTimer()
 	var starts = benchmarkScanStarts(len(d.mutations), width)
 	var ends [benchmarkScanCount][benchmarkKeySize]byte
@@ -38,20 +38,20 @@ func benchmarkIterator(b *testing.B, d benchmarkDataset, s *Store, width int) {
 	b.StartTimer()
 	for i := 0; i < b.N; i++ {
 		var q = i % len(starts)
-		it, err := s.Scan(d.mutations[starts[q]].Key, ends[q][:])
+		c, err := s.Scan(d.mutations[starts[q]].Key, ends[q][:])
 		if err != nil {
 			b.Fatal(err)
 		}
 		var count int
-		for it.Next() {
+		for c.Next() {
 			count++
 		}
 
-		if closeErr := it.Close(); closeErr != nil {
+		if closeErr := c.Close(); closeErr != nil {
 			b.Fatal(closeErr)
 		}
-		if err = it.Err(); err != nil || count != width {
-			b.Fatalf("iterator yielded %d keys, want %d: %v", count, width, err)
+		if err = c.Err(); err != nil || count != width {
+			b.Fatalf("cursor yielded %d keys, want %d: %v", count, width, err)
 		}
 	}
 }
@@ -64,13 +64,13 @@ func benchmarkTree(b *testing.B, d benchmarkDataset, view *snapshot, width int) 
 	for i := 0; i < b.N; i++ {
 		var start = starts[i%len(starts)]
 		var key = joinPrefix(&stackBuf, rootBucketPrefix, d.mutations[start].Key)
-		cursor, err := tree.MakeCursor(view.generation.read, view.root, key)
+		it, err := tree.MakeIterator(view.generation.read, view.root, key)
 		if err != nil {
 			b.Fatal(err)
 		}
 		for range width {
-			if _, found, nextErr := cursor.Next(); !found || nextErr != nil {
-				b.Fatalf("advance cursor from %d: found %t, error %v", start, found, nextErr)
+			if _, found, nextErr := it.Next(); !found || nextErr != nil {
+				b.Fatalf("advance tree iterator from %d: found %t, error %v", start, found, nextErr)
 			}
 		}
 	}

@@ -549,7 +549,7 @@ func verifyFuzzScan(t *testing.T, s *Store, keys [][]byte, oracle map[string][]b
 	}
 	defer func() {
 		if closeErr := it.Close(); closeErr != nil {
-			t.Errorf("step %d close iterator: %v", step, closeErr)
+			t.Errorf("step %d close cursor: %v", step, closeErr)
 		}
 	}()
 
@@ -681,7 +681,7 @@ func verifyFuzzOracle(t *testing.T, s *Store, oracle map[string][]byte, keys [][
 	}
 	defer func() {
 		if closeErr := it.Close(); closeErr != nil {
-			t.Errorf("step %d verifyOracle close iterator: %v", step, closeErr)
+			t.Errorf("step %d verifyOracle close cursor: %v", step, closeErr)
 		}
 	}()
 
@@ -1133,14 +1133,14 @@ func v1GetValue(s *Store, space int, key []byte, dst *testRecord) (err error) {
 	return v1Bucket(s, space).GetValue(key, dst)
 }
 
-func v1Scan(s *Store, space int, start, end []byte) (it *Iterator, err error) {
+func v1Scan(s *Store, space int, start, end []byte) (c *Cursor, err error) {
 	if space == 0 {
 		return s.Scan(start, end)
 	}
 	return v1Bucket(s, space).Scan(start, end)
 }
 
-func v1ScanPrefix(s *Store, space int, prefix []byte) (it *Iterator, err error) {
+func v1ScanPrefix(s *Store, space int, prefix []byte) (c *Cursor, err error) {
 	if space == 0 {
 		return s.ScanPrefix(prefix)
 	}
@@ -1361,7 +1361,7 @@ func verifyTxPointAndScan(tx *Tx, staged v1Oracle, space int, key []byte, stream
 		pref     = key[:min(len(key), int(stream.nextByte()%3))]
 		prefEnd  = prefixEnd(pref)
 		expected = expectedScanEntries(staged.raw[space], pref, prefEnd)
-		it       *Iterator
+		it       *Cursor
 	)
 
 	switch space {
@@ -1425,7 +1425,7 @@ func verifyTxSeek(tx *Tx, staged v1Oracle, space int, stream *fuzzStream) (err e
 	var (
 		start, end = pickScanBounds(stream, fuzzV1Keys)
 		want       = expectedScanEntries(staged.raw[space], start, end)
-		it         *Iterator
+		it         *Cursor
 	)
 
 	switch space {
@@ -1445,7 +1445,7 @@ func verifyTxSeek(tx *Tx, staged v1Oracle, space int, stream *fuzzStream) (err e
 	for range 3 {
 		var target = pickV1Key(stream)
 		if end != nil && bytes.Compare(target, end) >= 0 {
-			// Seeking >= end exhausts and closes the iterator; stop further seeks on this instance.
+			// Seeking >= end exhausts and closes the cursor; stop further seeks on this instance.
 			if it.Seek(target) || it.Err() != nil {
 				return fmt.Errorf("tx Seek(>=end) unexpected hit or err=%v", it.Err())
 			}
@@ -1465,7 +1465,7 @@ func verifyTxSeek(tx *Tx, staged v1Oracle, space int, stream *fuzzStream) (err e
 			if ok || it.Err() != nil {
 				return fmt.Errorf("tx Seek(%x) expected false, got ok=%v err=%v", target, ok, it.Err())
 			}
-			// Iterator stops on exhaustion; return cleanly.
+			// Cursor stops on exhaustion; return cleanly.
 			return nil
 		}
 		if !ok {
@@ -1514,7 +1514,7 @@ func verifyV1ScanAndSeek(t *testing.T, s *Store, oracle v1Oracle, space int, str
 	var (
 		start, end = pickScanBounds(stream, fuzzV1Keys)
 		want       = expectedScanEntries(oracle.raw[space], start, end)
-		it         *Iterator
+		it         *Cursor
 		err        error
 	)
 
@@ -1523,7 +1523,7 @@ func verifyV1ScanAndSeek(t *testing.T, s *Store, oracle v1Oracle, space int, str
 	}
 	defer func() {
 		if closeErr := it.Close(); closeErr != nil {
-			t.Errorf("step %d close iterator: %v", step, closeErr)
+			t.Errorf("step %d close cursor: %v", step, closeErr)
 		}
 	}()
 
@@ -1546,18 +1546,18 @@ func verifyV1ScanAndSeek(t *testing.T, s *Store, oracle v1Oracle, space int, str
 		t.Fatalf("step %d Scan(space=%d) extra entry or err=%v", step, space, it.Err())
 	}
 
-	// Test Seek (including backward seek) on a fresh iterator when non-empty.
+	// Test Seek (including backward seek) on a fresh cursor when non-empty.
 	if len(want) == 0 {
 		return
 	}
 
-	var seekIt *Iterator
+	var seekIt *Cursor
 	if seekIt, err = v1Scan(s, space, start, end); err != nil {
 		t.Fatalf("step %d Seek Scan(space=%d): %v", step, space, err)
 	}
 	defer func() {
 		if closeErr := seekIt.Close(); closeErr != nil {
-			t.Errorf("step %d close seek iterator: %v", step, closeErr)
+			t.Errorf("step %d close seek cursor: %v", step, closeErr)
 		}
 	}()
 

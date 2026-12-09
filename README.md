@@ -16,7 +16,7 @@ Kura is an embedded, crash-safe key-value store for Go backed by a copy-on-write
 - **Pure Go, zero `unsafe`:** Pure Go implementation across `kura` and all `internal/*` packages with zero `unsafe` and a single dependency (`github.com/mojura/enkodo`).
 - **Crash-safe CoW B+ tree + external value log:** Keys and values up to 64 bytes live inline in B+ tree leaf pages; larger values live in an append-only value log (`internal/valuelog`). Commits sync external values and index pages before atomically alternating a checksummed superblock.
 - **Epoch-gated page recycling:** Readers pin snapshots lock-free across sharded read epochs, allowing superseded pages to be reclaimed safely once active readers finish.
-- **Streaming I/O, zero-copy views, and typed values:** Stream large blobs directly to and from disk via `Write` (`io.Writer`) and `Read` (`io.ReadSeeker`), use zero-copy `Iterator.KeyView` / `ValueView`, decode zero-reflection `enkodo` types via `PutValue` / `GetValue` / `UnmarshalValue`, or copy caller-owned slices via `Get` / `Key` / `Value`.
+- **Streaming I/O, zero-copy views, and typed values:** Stream large blobs directly to and from disk via `Write` (`io.Writer`) and `Read` (`io.ReadSeeker`), use zero-copy `Cursor.KeyView` / `ValueView`, decode zero-reflection `enkodo` types via `PutValue` / `GetValue` / `UnmarshalValue`, or copy caller-owned slices via `Get` / `Key` / `Value`.
 - **Transactions and collision-safe buckets:** Lock-free snapshot `View` and serializable read-write `Update` transactions, alongside hierarchical `Bucket`, `BatchBucket`, and `TxBucket` keyspaces isolated from the root keyspace.
 - **Automatic group commit & configurable durability:** A single background writer coalesces concurrent `Put` and `Delete` calls into atomic commits. `SyncMode` supports `SyncFull` (default), `SyncNormal`, and `SyncNone`.
 - **Non-blocking online compaction & hot backups:** `Compact()` rebuilds live entries into a new generation without pausing concurrent writes, applies deltas committed during the rebuild, and atomically swaps the manifest while keeping existing reader snapshots alive. `BackupToDir()` writes consistent `SyncFull` backups online.
@@ -145,7 +145,7 @@ if err != nil {
 
 ### Typed Values with `enkodo` (`PutValue`, `GetValue`, `UnmarshalValue`)
 
-For structured data without reflection overhead, `PutValue` and `GetValue` encode and decode values implementing `enkodo.Encodee` and `enkodo.Decodee` using pooled `enkodo` encoders (`Store`, `Bucket`, `Tx`, `TxBucket`, plus `Batch.PutValue` and `BatchBucket.PutValue`). `GetValue` and `Iterator.UnmarshalValue` decode directly from the raw value view without copying it; passing a `nil` value or destination returns `kura.ErrNilValue`.
+For structured data without reflection overhead, `PutValue` and `GetValue` encode and decode values implementing `enkodo.Encodee` and `enkodo.Decodee` using pooled `enkodo` encoders (`Store`, `Bucket`, `Tx`, `TxBucket`, plus `Batch.PutValue` and `BatchBucket.PutValue`). `GetValue` and `Cursor.UnmarshalValue` decode directly from the raw value view without copying it; passing a `nil` value or destination returns `kura.ErrNilValue`.
 
 ```go
 type User struct {
@@ -208,7 +208,7 @@ batch.Reset()
 
 `View` executes a lock-free read-only transaction pinned to a single committed snapshot (writes return `kura.ErrTxNotWritable`). `Update` executes a serializable read-write transaction with read-your-own-writes visibility; buffered writes commit atomically when the callback returns `nil` and roll back on any non-nil error or panic.
 
-Both expose `Tx` and `TxBucket` with `Writable`, `Bucket`, `Get`, `GetValue`, `Read`, `Put`, `PutValue`, `Delete`, `Scan`, `ScanPrefix`, and `ScanBuckets`. Using a `Tx`, `TxBucket`, or transaction `Iterator` after its callback returns fails with `kura.ErrTxClosed`.
+Both expose `Tx` and `TxBucket` with `Writable`, `Bucket`, `Get`, `GetValue`, `Read`, `Put`, `PutValue`, `Delete`, `Scan`, `ScanPrefix`, and `ScanBuckets`. Using a `Tx`, `TxBucket`, or transaction `Cursor` after its callback returns fails with `kura.ErrTxClosed`.
 
 ```go
 var err error
@@ -251,38 +251,38 @@ if err != nil {
 }
 ```
 
-### Range Scans (`Scan`, `ScanPrefix`, and `Iterator.Seek`)
+### Range Scans (`Scan`, `ScanPrefix`, and `Cursor.Seek`)
 
-`Scan(start, end)` captures a point-in-time snapshot and iterates in ascending byte order over `[start, end)` (a `nil` bound is unbounded within that keyspace), while `ScanPrefix(prefix)` scans all keys starting with `prefix`. Call `it.Seek(key)` to jump directly to the first entry with `key >= target` within the iterator's bounds.
+`Scan(start, end)` captures a point-in-time snapshot and scans in ascending or descending byte order over `[start, end)` (a `nil` bound is unbounded within that keyspace), while `ScanPrefix(prefix)` scans all keys starting with `prefix`. Call `c.Seek(key)` to jump directly to the first entry with `key >= target` within the cursor's bounds, or `c.Last()` and `c.Prev()` to scan in reverse.
 
-An `Iterator` releases its snapshot on exhaustion, error, or `Close()`—always `defer it.Close()` when stopping early, and use an iterator from a single goroutine.
+A `Cursor` releases its snapshot on exhaustion, error, or `Close()`—always `defer c.Close()` when stopping early, and use a cursor from a single goroutine.
 
 ```go
 var (
-	it  *kura.Iterator
+	c   *kura.Cursor
 	err error
 )
 
-if it, err = store.Bucket("users").ScanPrefix([]byte("user:")); err != nil {
+if c, err = store.Bucket("users").ScanPrefix([]byte("user:")); err != nil {
 	log.Fatal(err)
 }
-defer it.Close()
+defer c.Close()
 
-for ok := it.Seek([]byte("user:2")); ok; ok = it.Next() {
-	// Zero-copy views (valid until the next Next(), Seek(), or Close()):
-	kView, vView := it.KeyView(), it.ValueView()
+for ok := c.Seek([]byte("user:2")); ok; ok = c.Next() {
+	// Zero-copy views (valid until the next Next(), Prev(), Seek(), Last(), or Close()):
+	kView, vView := c.KeyView(), c.ValueView()
 	_ = kView
 	_ = vView
 
 	// Decode enkodo values directly from ValueView():
 	// var u User
-	// err = it.UnmarshalValue(&u)
+	// err = c.UnmarshalValue(&u)
 
 	// Or caller-owned copies safe to retain:
-	fmt.Printf("%s = %s\n", it.Key(), it.Value())
+	fmt.Printf("%s = %s\n", c.Key(), c.Value())
 }
 
-if err = it.Err(); err != nil {
+if err = c.Err(); err != nil {
 	log.Fatal(err)
 }
 ```
@@ -305,7 +305,7 @@ if err := store.Compact(); err != nil {
 }
 ```
 
-Existing readers and open `Iterator`s continue using their original snapshot until they finish and release it.
+Existing readers and open `Cursor`s continue using their original snapshot until they finish and release it.
 
 ### Metrics and Hot Backups (`Stats` and `BackupToDir`)
 
@@ -324,10 +324,10 @@ if err := store.BackupToDir("./backup"); err != nil {
 
 ## Architecture
 
-- Root package (`kura`): `Store`, `Bucket`, `Batch`, `BatchBucket`, `Tx`, `TxBucket`, `Iterator`, snapshots, sharded read epochs, writer queue, and generation lifecycle.
+- Root package (`kura`): `Store`, `Bucket`, `Batch`, `BatchBucket`, `Tx`, `TxBucket`, `Cursor`, snapshots, sharded read epochs, writer queue, and generation lifecycle.
 - `internal/disk`: Index file I/O, alternating superblock recovery, and platform sync barriers.
 - `internal/cache`: Page cache.
-- `internal/tree`: Slotted page encoding, B+ tree cursor, and copy-on-write editor.
+- `internal/tree`: Slotted page encoding, B+ tree iterator, and copy-on-write editor.
 - `internal/valuelog`: External record framing, CRC32C verification, and append-only log reads/writes (including streaming writes).
 
 ---
@@ -345,6 +345,6 @@ Measured on `Apple M3` (`darwin/arm64`, `go1.27.3`) against [bbolt v1.5.0](https
 | **Single-Key Write (durable)** | 8.11 ms/op (`123 ops/s`) | 49.9 µs/op (`20.0K ops/s`)\* | 8.08 ms/op (`124 ops/s`) | 4.11 ms/op (`244 ops/s`) | **24.8 µs/op** (`40.4K ops/s`)\* |
 | **Batched Write (1,000 keys/tx)** | 12.22 ms/op (`81.8K keys/s`) | **0.24 ms/op** (`4.18M keys/s`)\* | 10.24 ms/op (`97.7K keys/s`) | 5.21 ms/op (`192K keys/s`) | 0.81 ms/op (`1.23M keys/s`)\* |
 
-- **Reads & scans:** Warm 1,000,000-key dataset (4 B keys; 50% 32 B inline, 50% 512 B external) using caller-owned copies (`Get` / `Clone` / `ValueCopy`). Read paths are unaffected by `SyncMode`. Kura also offers zero-copy `Iterator.KeyView` / `Iterator.ValueView` reads (`0 allocs/op`) and zero-copy-raw decoding via `GetValue` / `UnmarshalValue`.
+- **Reads & scans:** Warm 1,000,000-key dataset (4 B keys; 50% 32 B inline, 50% 512 B external) using caller-owned copies (`Get` / `Clone` / `ValueCopy`). Read paths are unaffected by `SyncMode`. Kura also offers zero-copy `Cursor.KeyView` / `Cursor.ValueView` reads (`0 allocs/op`) and zero-copy-raw decoding via `GetValue` / `UnmarshalValue`.
 - **Durability parity (macOS):** Kura `SyncFull` (default) and `bbolt` (`NoSync: false`) each issue 2× `F_FULLFSYNC` barriers per commit; `LMDB` issues 1× `F_FULLFSYNC` + an `O_DSYNC` metapage; \*Kura `SyncNormal` (`syscall.Fsync`) and `BadgerDB` (`SyncWrites: true`, `msync(MS_SYNC)`) both omit `F_FULLFSYNC` volatile drive-cache flushes (OS-crash-safe durability).
 - **Reproduce:** Third-party harnesses live in isolated modules under [`benchmarks/`](benchmarks/) (`bbolt.mod`, `lmdb.mod`, `badger.mod`) so benchmark engine dependencies stay separate from root `go.mod`. Run Kura writes with `go test -run '^$' -bench '^BenchmarkKuraDurableWrites$' -benchmem -count=3 .`, reads with `go test -run '^$' -bench '^BenchmarkKuraReadPaths$/^Million$/^Mixed$/^(GetInline|GetExternal|Scan1000)$' -benchmem -count=3 .` and `go test -run '^$' -bench '^BenchmarkKuraConcurrentPointRead$/^8$' -benchmem -count=3 .`, and comparison engines with `-mod=readonly -modfile=benchmarks/<engine>.mod -tags=<engine>`.
