@@ -16,6 +16,7 @@ func newIterator(s *snapshot, shard uint32, start, end, prefix []byte, verifyChe
 	it.shard = shard
 	it.root = s.root
 	it.prefix = prefix
+	it.start = bytes.Clone(start)
 	it.end = bytes.Clone(end)
 	it.verifyChecksum = verifyChecksum
 	if end != nil && bytes.Compare(start, end) >= 0 {
@@ -29,15 +30,15 @@ func newIterator(s *snapshot, shard uint32, start, end, prefix []byte, verifyChe
 	return &it, nil
 }
 
-func newTxIterator(tx *Tx, start, end, prefix []byte, overlay []txOverlayEntry, overlayIdx int, verifyChecksum bool) (out *Iterator, err error) {
+func newTxIterator(tx *Tx, start, end, prefix []byte, overlay []txOverlayEntry, verifyChecksum bool) (out *Iterator, err error) {
 	var it Iterator
 	it.generation = tx.view.generation
 	it.root = tx.view.root
 	it.tx = tx
 	it.prefix = prefix
+	it.start = bytes.Clone(start)
 	it.end = bytes.Clone(end)
 	it.overlay = overlay
-	it.overlayIdx = overlayIdx
 	it.verifyChecksum = verifyChecksum
 	if end != nil && bytes.Compare(start, end) >= 0 {
 		return &it, it.Close()
@@ -50,9 +51,9 @@ func newTxIterator(tx *Tx, start, end, prefix []byte, overlay []txOverlayEntry, 
 	return &it, nil
 }
 
-// Iterator scans an immutable snapshot in ascending byte order. It releases
-// its snapshot on exhaustion, on an error, or when closed. Use it in one
-// goroutine.
+// Iterator scans an immutable snapshot in ascending or descending byte order.
+// It releases its snapshot on exhaustion, on an error, or when closed. Use it
+// in one goroutine.
 type Iterator struct {
 	generation     *generation
 	epoch          *readEpoch
@@ -62,12 +63,14 @@ type Iterator struct {
 	tx             *Tx
 	cursor         tree.Cursor
 	prefix         []byte
+	start          []byte
 	end            []byte
 	overlay        []txOverlayEntry
 	overlayIdx     int
 	baseEntry      tree.Entry
 	baseValid      bool
 	baseDone       bool
+	dir            iterDir
 	keyView        []byte
 	valueView      []byte
 	key            []byte
@@ -78,12 +81,11 @@ type Iterator struct {
 	copied         bool
 }
 
-// Seek positions the iterator at the first entry with key >= target and
-// returns whether an entry is available. Check Err after it returns false.
+// Seek positions the iterator at the first entry with key >= target within the
+// iterator's bounds and returns whether an entry is available. Check Err after
+// it returns false.
 func (it *Iterator) Seek(key []byte) (ok bool) {
-	it.keyView, it.valueView = nil, nil
-	it.key, it.value = nil, nil
-	it.copied = false
+	it.resetEntry()
 	if it.tx != nil && it.tx.closed {
 		return it.stop(ErrTxClosed)
 	}
@@ -99,6 +101,9 @@ func (it *Iterator) Seek(key []byte) (ok bool) {
 	if len(it.prefix) > 0 {
 		target = joinPrefix(&stackBuf, it.prefix, key)
 	}
+	if bytes.Compare(target, it.start) < 0 {
+		target = it.start
+	}
 	if it.end != nil && bytes.Compare(target, it.end) >= 0 {
 		return it.stop(nil)
 	}
@@ -113,24 +118,105 @@ func (it *Iterator) Seek(key []byte) (ok bool) {
 		it.overlayIdx = findOverlayIndex(it.overlay, target)
 	}
 
+	it.dir = iterDirNone
 	return it.Next()
+}
+
+// Last positions the iterator at the last entry within the iterator's bounds
+// and returns whether an entry is available. Check Err after it returns false.
+func (it *Iterator) Last() (ok bool) {
+	it.resetEntry()
+	if it.tx != nil && it.tx.closed {
+		return it.stop(ErrTxClosed)
+	}
+	if it.generation == nil || it.err != nil {
+		return false
+	}
+
+	var err error
+	switch it.end != nil {
+	case true:
+		err = it.cursor.Seek(it.root, it.end)
+	default:
+		err = it.cursor.SeekLast(it.root)
+	}
+	if err != nil {
+		return it.stop(err)
+	}
+
+	if len(it.overlay) > 0 {
+		it.baseValid = false
+		it.baseDone = false
+		it.overlayIdx = len(it.overlay)
+	}
+
+	it.dir = iterDirBackward
+	if len(it.overlay) > 0 {
+		return it.prevMerged()
+	}
+
+	return it.prevDirect()
 }
 
 // Next advances to the next entry. Check Err after it returns false.
 func (it *Iterator) Next() (ok bool) {
-	it.keyView, it.valueView = nil, nil
-	it.key, it.value = nil, nil
-	it.copied = false
 	if it.tx != nil && it.tx.closed {
+		it.resetEntry()
 		return it.stop(ErrTxClosed)
 	}
-	if it.generation == nil {
+	if it.generation == nil || it.err != nil {
+		it.resetEntry()
 		return false
 	}
+
+	var prevKey = it.keyView
+	it.resetEntry()
+	if it.dir == iterDirBackward {
+		if err := it.reverseToForward(prevKey); err != nil {
+			return it.stop(err)
+		}
+	}
+
+	it.dir = iterDirForward
 	if len(it.overlay) > 0 {
 		return it.nextMerged()
 	}
 
+	return it.nextDirect()
+}
+
+// Prev moves to the previous entry within the iterator's bounds. Check Err
+// after it returns false.
+func (it *Iterator) Prev() (ok bool) {
+	if it.tx != nil && it.tx.closed {
+		it.resetEntry()
+		return it.stop(ErrTxClosed)
+	}
+	if it.generation == nil || it.err != nil {
+		it.resetEntry()
+		return false
+	}
+
+	var prevKey = it.keyView
+	it.resetEntry()
+	switch it.dir {
+	case iterDirNone:
+		return it.stop(nil)
+	case iterDirForward:
+		if err := it.reverseToBackward(prevKey); err != nil {
+			return it.stop(err)
+		}
+	}
+
+	it.dir = iterDirBackward
+	if len(it.overlay) > 0 {
+		return it.prevMerged()
+	}
+
+	return it.prevDirect()
+}
+
+func (it *Iterator) nextDirect() (ok bool) {
 	var entry, found, err = it.cursor.Next()
 	if err != nil || !found {
 		return it.stop(err)
@@ -139,14 +225,19 @@ func (it *Iterator) Next() (ok bool) {
 		return it.stop(nil)
 	}
 
-	if it.keyView, it.valueView, err = it.generation.readEntryView(entry, &it.scratch, it.verifyChecksum); err != nil {
+	return it.setBaseEntry(entry)
+}
+
+func (it *Iterator) prevDirect() (ok bool) {
+	var entry, found, err = it.cursor.Prev()
+	if err != nil || !found {
 		return it.stop(err)
 	}
-	if len(it.prefix) > 0 {
-		it.keyView = it.keyView[len(it.prefix):]
+	if bytes.Compare(entry.Key, it.start) < 0 {
+		return it.stop(nil)
 	}
 
-	return true
+	return it.setBaseEntry(entry)
 }
 
 func (it *Iterator) nextMerged() (ok bool) {
@@ -168,14 +259,7 @@ func (it *Iterator) nextMerged() (ok bool) {
 		case hasBase && (!hasOverlay || bytes.Compare(it.baseEntry.Key, it.overlay[it.overlayIdx].key) < 0):
 			var entry = it.baseEntry
 			it.baseValid = false
-			if it.keyView, it.valueView, err = it.generation.readEntryView(entry, &it.scratch, it.verifyChecksum); err != nil {
-				return it.stop(err)
-			}
-			if len(it.prefix) > 0 {
-				it.keyView = it.keyView[len(it.prefix):]
-			}
-
-			return true
+			return it.setBaseEntry(entry)
 
 		default:
 			var ov = it.overlay[it.overlayIdx]
@@ -187,15 +271,133 @@ func (it *Iterator) nextMerged() (ok bool) {
 				continue
 			}
 
-			it.keyView = ov.key
-			if len(it.prefix) > 0 {
-				it.keyView = it.keyView[len(it.prefix):]
-			}
-
-			it.valueView = ov.value
-			return true
+			return it.setOverlayEntry(ov)
 		}
 	}
+}
+
+func (it *Iterator) prevMerged() (ok bool) {
+	for {
+		var err error
+		if err = it.loadBasePrev(); err != nil {
+			return it.stop(err)
+		}
+
+		var (
+			hasOverlay = it.overlayIdx > 0
+			hasBase    = it.baseValid
+		)
+
+		switch {
+		case !hasBase && !hasOverlay:
+			return it.stop(nil)
+
+		case hasBase && (!hasOverlay || bytes.Compare(it.baseEntry.Key, it.overlay[it.overlayIdx-1].key) > 0):
+			var entry = it.baseEntry
+			it.baseValid = false
+			return it.setBaseEntry(entry)
+
+		default:
+			it.overlayIdx--
+			var ov = it.overlay[it.overlayIdx]
+			if hasBase && bytes.Equal(it.baseEntry.Key, ov.key) {
+				it.baseValid = false
+			}
+			if ov.remove {
+				continue
+			}
+
+			return it.setOverlayEntry(ov)
+		}
+	}
+}
+
+func (it *Iterator) reverseToForward(prevKey []byte) (err error) {
+	if len(it.overlay) == 0 {
+		_, _, err = it.cursor.Next()
+		return err
+	}
+
+	it.baseValid = false
+	it.baseDone = false
+	for it.overlayIdx < len(it.overlay) && comparePrefixed(it.overlay[it.overlayIdx].key, it.prefix, prevKey) <= 0 {
+		it.overlayIdx++
+	}
+
+	for {
+		var (
+			entry tree.Entry
+			found bool
+		)
+
+		if entry, found, err = it.cursor.Next(); err != nil {
+			return err
+		}
+		if !found || (it.end != nil && bytes.Compare(entry.Key, it.end) >= 0) {
+			it.baseDone = true
+			return nil
+		}
+		if comparePrefixed(entry.Key, it.prefix, prevKey) > 0 {
+			it.baseEntry = entry
+			it.baseValid = true
+			return nil
+		}
+	}
+}
+
+func (it *Iterator) reverseToBackward(prevKey []byte) (err error) {
+	if len(it.overlay) == 0 {
+		_, _, err = it.cursor.Prev()
+		return err
+	}
+
+	it.baseValid = false
+	it.baseDone = false
+	for it.overlayIdx > 0 && comparePrefixed(it.overlay[it.overlayIdx-1].key, it.prefix, prevKey) >= 0 {
+		it.overlayIdx--
+	}
+
+	for {
+		var (
+			entry tree.Entry
+			found bool
+		)
+
+		if entry, found, err = it.cursor.Prev(); err != nil {
+			return err
+		}
+		if !found || bytes.Compare(entry.Key, it.start) < 0 {
+			it.baseDone = true
+			return nil
+		}
+		if comparePrefixed(entry.Key, it.prefix, prevKey) < 0 {
+			it.baseEntry = entry
+			it.baseValid = true
+			return nil
+		}
+	}
+}
+
+func (it *Iterator) setBaseEntry(entry tree.Entry) (ok bool) {
+	var err error
+	if it.keyView, it.valueView, err = it.generation.readEntryView(entry, &it.scratch, it.verifyChecksum); err != nil {
+		return it.stop(err)
+	}
+	if len(it.prefix) > 0 {
+		it.keyView = it.keyView[len(it.prefix):]
+	}
+
+	return true
+}
+
+func (it *Iterator) setOverlayEntry(ov txOverlayEntry) (ok bool) {
+	it.keyView = ov.key
+	if len(it.prefix) > 0 {
+		it.keyView = it.keyView[len(it.prefix):]
+	}
+
+	it.valueView = ov.value
+	return true
 }
 
 func (it *Iterator) loadBase() (err error) {
@@ -221,20 +423,45 @@ func (it *Iterator) loadBase() (err error) {
 	return nil
 }
 
+func (it *Iterator) loadBasePrev() (err error) {
+	if it.baseValid || it.baseDone {
+		return nil
+	}
+
+	var (
+		entry tree.Entry
+		found bool
+	)
+
+	if entry, found, err = it.cursor.Prev(); err != nil {
+		return err
+	}
+	if !found || bytes.Compare(entry.Key, it.start) < 0 {
+		it.baseDone = true
+		return nil
+	}
+
+	it.baseEntry = entry
+	it.baseValid = true
+	return nil
+}
+
 // KeyView returns a read-only view of the key at the current entry. The slice
-// is valid until the next call to Next, Seek, or Close and must not be modified.
+// is valid until the next call to Next, Prev, Seek, Last, or Close and must not
+// be modified.
 func (it *Iterator) KeyView() (key []byte) {
 	return it.keyView
 }
 
 // ValueView returns a read-only view of the value at the current entry. The
-// slice is valid until the next call to Next, Seek, or Close and must not be modified.
+// slice is valid until the next call to Next, Prev, Seek, Last, or Close and
+// must not be modified.
 func (it *Iterator) ValueView() (value []byte) {
 	return it.valueView
 }
 
 // Key returns a caller-owned copy of the key at the current entry, or nil
-// before Next or Seek succeeds or after iteration ends.
+// before Next, Seek, or Last succeeds or after iteration ends.
 func (it *Iterator) Key() (key []byte) {
 	if it.keyView == nil && it.valueView == nil {
 		return nil
@@ -247,7 +474,7 @@ func (it *Iterator) Key() (key []byte) {
 }
 
 // Value returns a caller-owned copy of the value at the current entry, or nil
-// before Next or Seek succeeds or after iteration ends.
+// before Next, Seek, or Last succeeds or after iteration ends.
 func (it *Iterator) Value() (value []byte) {
 	if it.keyView == nil && it.valueView == nil {
 		return nil
@@ -298,13 +525,20 @@ func (it *Iterator) Close() (err error) {
 	it.root = 0
 	it.tx = nil
 	it.cursor = tree.Cursor{}
-	it.prefix, it.end, it.keyView, it.valueView = nil, nil, nil, nil
+	it.prefix, it.start, it.end = nil, nil, nil
 	it.overlay, it.overlayIdx = nil, 0
 	it.baseEntry = tree.Entry{}
 	it.baseValid, it.baseDone = false, false
+	it.dir = iterDirNone
 	it.key, it.value, it.scratch = nil, nil, nil
-	it.copied = false
+	it.resetEntry()
 	return err
+}
+
+func (it *Iterator) resetEntry() {
+	it.keyView, it.valueView = nil, nil
+	it.key, it.value = nil, nil
+	it.copied = false
 }
 
 func (it *Iterator) materialize() {

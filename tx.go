@@ -282,24 +282,12 @@ func (tx *Tx) scanRaw(start, end, prefix []byte, verifyChecksum bool) (it *Itera
 		return nil, ErrTxClosed
 	}
 
-	var (
-		overlay    []txOverlayEntry
-		overlayIdx int
-	)
-
+	var overlay []txOverlayEntry
 	if len(tx.pending) > 0 {
-		var minKey = start
-		if len(prefix) > 0 {
-			minKey = prefix
-		}
-
-		overlay = tx.buildOverlay(minKey, end)
-		if len(overlay) > 0 {
-			overlayIdx = findOverlayIndex(overlay, start)
-		}
+		overlay = tx.buildOverlay(start, end)
 	}
 
-	return newTxIterator(tx, start, end, prefix, overlay, overlayIdx, verifyChecksum)
+	return newTxIterator(tx, start, end, prefix, overlay, verifyChecksum)
 }
 
 func (tx *Tx) scanBuckets(parentPrefix []byte, fn func(name string, b *TxBucket) error) (err error) {
