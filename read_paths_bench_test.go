@@ -23,7 +23,7 @@ func BenchmarkKuraReadPaths(b *testing.B) {
 	benchmarkReadPaths(b, openKuraBenchmark)
 }
 
-// BenchmarkKuraViewReadPaths measures zero-copy Store.View and Iterator KeyView/ValueView paths.
+// BenchmarkKuraViewReadPaths measures zero-copy Store.View and Cursor KeyView/ValueView paths.
 func BenchmarkKuraViewReadPaths(b *testing.B) {
 	for _, size := range []struct {
 		name string
@@ -306,7 +306,7 @@ func verifyKuraViewScan(s *Store, d benchmarkDataset, start, end int) (err error
 	var upper [benchmarkKeySize]byte
 	binary.BigEndian.PutUint32(upper[:], uint32(end))
 
-	var it *Iterator
+	var it *Cursor
 	if it, err = s.Scan(d.mutations[start].Key, upper[:]); err != nil {
 		return err
 	}

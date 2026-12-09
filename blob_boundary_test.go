@@ -467,7 +467,7 @@ func verifyBlobScan(t *testing.T, s *Store, spec []blobSpec, blobs [][]byte, has
 	}
 	defer func() {
 		if closeErr := it.Close(); closeErr != nil {
-			t.Errorf("close Scan iterator: %v", closeErr)
+			t.Errorf("close Scan cursor: %v", closeErr)
 		}
 	}()
 

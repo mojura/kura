@@ -251,7 +251,7 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Pin two iterators on the initial multi-segment generation (> 8 MiB).
+	// Pin two cursors on the initial multi-segment generation (> 8 MiB).
 	itCompact, err := s.Scan(nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -350,7 +350,7 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 		t.Fatalf("grown multi-segment log size = %d, want > 12 MiB", old.values.Size())
 	}
 
-	// Compact while concurrent Gets run and old iterators keep old generation pinned.
+	// Compact while concurrent Gets run and old cursors keep old generation pinned.
 	stop = make(chan struct{})
 	for r := range 4 {
 		wg.Add(1)
@@ -383,12 +383,12 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 		t.Fatalf("obsolete generation remains after Compact: %v", statErr)
 	}
 	if old.refCount() != 2 || old.closed.Load() {
-		t.Fatalf("old generation refs = %d, want 2 pinned iterators", old.refCount())
+		t.Fatalf("old generation refs = %d, want 2 pinned cursors", old.refCount())
 	}
 
 	for i, entry := range seed {
 		if !itCompact.Next() || !bytes.Equal(itCompact.Key(), entry.Key) || !bytes.Equal(itCompact.Value(), entry.Value) {
-			t.Fatalf("pinned iterator across compaction entry %d: %v", i, itCompact.Err())
+			t.Fatalf("pinned cursor across compaction entry %d: %v", i, itCompact.Err())
 		}
 	}
 
@@ -422,10 +422,10 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 	assertStoreValue(t, reopened, []byte("grow-0159"), want["grow-0159"])
 	assertStoreValue(t, reopened, []byte("after-reopen"), want["after-reopen"])
 
-	// Exhaust the remaining iterator on the unlinked generation after reopen.
+	// Exhaust the remaining cursor on the unlinked generation after reopen.
 	for i, entry := range seed {
 		if !itClose.Next() || !bytes.Equal(itClose.Key(), entry.Key) || !bytes.Equal(itClose.Value(), entry.Value) {
-			t.Fatalf("pinned iterator after Close/reopen entry %d: %v", i, itClose.Err())
+			t.Fatalf("pinned cursor after Close/reopen entry %d: %v", i, itClose.Err())
 		}
 	}
 
@@ -484,7 +484,7 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 	gotInline[0] ^= 0xff
 	assertStoreValue(t, s, seed[0].Key, seed[0].Value)
 
-	// Pin two iterators across multi-segment index growth, compaction, and Close.
+	// Pin two cursors across multi-segment index growth, compaction, and Close.
 	itCompact, err := s.Scan(nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -571,7 +571,7 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 		t.Fatalf("grown multi-segment index size = %d, want > 12 MiB", bytesCount)
 	}
 
-	// Compact while concurrent Gets run and old iterators keep old generation pinned.
+	// Compact while concurrent Gets run and old cursors keep old generation pinned.
 	var updates = make([]tree.Mutation, 0, 1200)
 	for i := 0; i < 1200; i++ {
 		updates = append(updates, tree.Mutation{Key: seed[i].Key, Remove: true})
@@ -613,7 +613,7 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 		t.Fatalf("obsolete generation remains after Compact: %v", statErr)
 	}
 	if old.refCount() != 2 || old.closed.Load() {
-		t.Fatalf("old generation refs = %d, want 2 pinned iterators", old.refCount())
+		t.Fatalf("old generation refs = %d, want 2 pinned cursors", old.refCount())
 	}
 
 	var compactedGen = s.live.Load().generation
@@ -626,10 +626,10 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 
 	for i, entry := range seed {
 		if !itCompact.Next() || !bytes.Equal(itCompact.Key(), entry.Key) || !bytes.Equal(itCompact.Value(), entry.Value) {
-			t.Fatalf("pinned iterator across index compaction entry %d: %v", i, itCompact.Err())
+			t.Fatalf("pinned cursor across index compaction entry %d: %v", i, itCompact.Err())
 		}
 		if i == 0 {
-			// Verify caller-owned slices from mapped index iterator.
+			// Verify caller-owned slices from mapped index cursor.
 			var k, v = itCompact.Key(), itCompact.Value()
 			k[0] ^= 0xff
 			v[0] ^= 0xff
@@ -658,7 +658,7 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 
 	for i, entry := range seed {
 		if !itClose.Next() || !bytes.Equal(itClose.Key(), entry.Key) || !bytes.Equal(itClose.Value(), entry.Value) {
-			t.Fatalf("pinned iterator after Close/reopen entry %d: %v", i, itClose.Err())
+			t.Fatalf("pinned cursor after Close/reopen entry %d: %v", i, itClose.Err())
 		}
 	}
 
@@ -1059,7 +1059,7 @@ func Test_Store_MixedConcurrentStress(t *testing.T) {
 		}(r)
 	}
 
-	// 2 concurrent Scan iterators.
+	// 2 concurrent Scan cursors.
 	for r := range 2 {
 		wg.Add(1)
 		go func(id int) {
@@ -1222,7 +1222,7 @@ func Test_Store_CompactPhase2ErrorDisablesAndFreesDeltaLog(t *testing.T) {
 			deltaErr   error
 		)
 
-		// Depth is 2 (1 root branch + 3 leaves): calls 1-2 occur in MakeCursor inside
+		// Depth is 2 (1 root branch + 3 leaves): calls 1-2 occur in MakeIterator inside
 		// startCompaction; call 3 occurs in dst.rebuild during Phase 2. Spawn concurrent
 		// writes on call 1 without blocking the writer, then wait for them on call 3.
 		oldGen.read = func(offset uint64) (*disk.Page, error) {

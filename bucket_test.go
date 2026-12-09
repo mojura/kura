@@ -300,7 +300,7 @@ func Test_Bucket_SubBucketIsolation(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			var got = collectIteratorKeys(t, it)
+			var got = collectCursorKeys(t, it)
 			if !slices.Equal(got, tt.want) {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
@@ -326,7 +326,7 @@ func Test_Bucket_SubBucketIsolation(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			var got = collectIteratorKeys(t, it)
+			var got = collectCursorKeys(t, it)
 			if !slices.Equal(got, tt.want) {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
@@ -397,7 +397,7 @@ func Test_Bucket_ScanOrderAndSeek(t *testing.T) {
 	}
 
 	// Verify Seek forward, backward, between keys, and past bucket end.
-	var seekIt *Iterator
+	var seekIt *Cursor
 	if seekIt, err = b.Scan(nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -628,14 +628,14 @@ func Test_Store_RootBucketIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := collectIteratorKeys(t, it); len(got) != 0 {
+		if got := collectCursorKeys(t, it); len(got) != 0 {
 			t.Fatalf("root Scan(nil, nil) = %q, want empty", got)
 		}
 
 		if it, err = s.ScanPrefix(nil); err != nil {
 			t.Fatal(err)
 		}
-		if got := collectIteratorKeys(t, it); len(got) != 0 {
+		if got := collectCursorKeys(t, it); len(got) != 0 {
 			t.Fatalf("root ScanPrefix(nil) = %q, want empty", got)
 		}
 	})
@@ -673,7 +673,7 @@ func Test_Store_RootBucketIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := collectIteratorKeys(t, it); !slices.Equal(got, rootKeys) {
+		if got := collectCursorKeys(t, it); !slices.Equal(got, rootKeys) {
 			t.Fatalf("root Scan(nil, nil) = %q, want %q", got, rootKeys)
 		}
 
@@ -707,8 +707,8 @@ func Test_Store_RootBucketIsolation(t *testing.T) {
 		assertStoreValue(t, s, []byte("from-bucket"), []byte("v2"))
 
 		var (
-			storeIt  *Iterator
-			bucketIt *Iterator
+			storeIt  *Cursor
+			bucketIt *Cursor
 			err      error
 		)
 
@@ -720,8 +720,8 @@ func Test_Store_RootBucketIsolation(t *testing.T) {
 		}
 
 		var (
-			storeKeys  = collectIteratorKeys(t, storeIt)
-			bucketKeys = collectIteratorKeys(t, bucketIt)
+			storeKeys  = collectCursorKeys(t, storeIt)
+			bucketKeys = collectCursorKeys(t, bucketIt)
 			want       = []string{"from-bucket", "from-store"}
 		)
 
@@ -766,7 +766,7 @@ func Test_Store_RootBucketIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		var wantRoot = []string{"root-only", "root-via-empty-bucket", "shared"}
-		if got := collectIteratorKeys(t, it); !slices.Equal(got, wantRoot) {
+		if got := collectCursorKeys(t, it); !slices.Equal(got, wantRoot) {
 			t.Fatalf("root Scan = %q, want %q", got, wantRoot)
 		}
 
@@ -879,11 +879,11 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 	}
 
 	// Warm page cache for both root and bucket scans.
-	for _, scan := range []func() (*Iterator, error){
-		func() (*Iterator, error) { return s.Scan(nil, nil) },
-		func() (*Iterator, error) { return b.Scan(nil, nil) },
+	for _, scan := range []func() (*Cursor, error){
+		func() (*Cursor, error) { return s.Scan(nil, nil) },
+		func() (*Cursor, error) { return b.Scan(nil, nil) },
 	} {
-		var warm *Iterator
+		var warm *Cursor
 		if warm, err = scan(); err != nil {
 			t.Fatal(err)
 		}
@@ -928,8 +928,8 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		}
 	})
 
-	t.Run("Store Iterator.Seek + KeyView + ValueView", func(t *testing.T) {
-		var it *Iterator
+	t.Run("Store Cursor.Seek + KeyView + ValueView", func(t *testing.T) {
+		var it *Cursor
 		if it, err = s.Scan(nil, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -959,7 +959,7 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 			t.Fatal("expected non-zero bytes read")
 		}
 		if allocs != 0 {
-			t.Fatalf("Store Iterator.Seek allocated %.2f allocs/op, want 0", allocs)
+			t.Fatalf("Store Cursor.Seek allocated %.2f allocs/op, want 0", allocs)
 		}
 	})
 
@@ -995,8 +995,8 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		}
 	})
 
-	t.Run("Bucket Iterator.Seek + KeyView + ValueView", func(t *testing.T) {
-		var it *Iterator
+	t.Run("Bucket Cursor.Seek + KeyView + ValueView", func(t *testing.T) {
+		var it *Cursor
 		if it, err = b.Scan(nil, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -1006,7 +1006,7 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 			}
 		})
 
-		// Warmup cursor stack and it.scratch.
+		// Warmup tree iterator stack and it.scratch.
 		if !it.Seek(keys[10]) || !it.Seek(keys[111]) {
 			t.Fatalf("warmup Seek failed: %v", it.Err())
 		}
@@ -1027,7 +1027,7 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 			t.Fatal("expected non-zero bytes read")
 		}
 		if allocs != 0 {
-			t.Fatalf("Bucket Iterator.Seek allocated %.2f allocs/op, want 0", allocs)
+			t.Fatalf("Bucket Cursor.Seek allocated %.2f allocs/op, want 0", allocs)
 		}
 	})
 }
@@ -1154,7 +1154,7 @@ func Test_Store_ScanBuckets(t *testing.T) {
 				if err != nil {
 					t.Fatalf("root Scan: %v", err)
 				}
-				if rootKeys := collectIteratorKeys(t, it); len(rootKeys) != 0 {
+				if rootKeys := collectCursorKeys(t, it); len(rootKeys) != 0 {
 					t.Fatalf("root Scan = %q, want empty", rootKeys)
 				}
 			}
@@ -1397,7 +1397,7 @@ func Test_Bucket_ScanBuckets(t *testing.T) {
 				return err
 			}
 
-			for _, k := range collectIteratorKeys(t, it) {
+			for _, k := range collectCursorKeys(t, it) {
 				paths = append(paths, prefix+":"+k)
 			}
 
@@ -1560,7 +1560,7 @@ func BenchmarkBucket_View(b *testing.B) {
 	}
 }
 
-func BenchmarkIterator_Seek(b *testing.B) {
+func BenchmarkCursor_Seek(b *testing.B) {
 	var s, err = NewStoreWithOptions(b.TempDir(), Options{SyncMode: SyncNone})
 	if err != nil {
 		b.Fatal(err)
@@ -1583,7 +1583,7 @@ func BenchmarkIterator_Seek(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	var it *Iterator
+	var it *Cursor
 	if it, err = s.Scan(nil, nil); err != nil {
 		b.Fatal(err)
 	}
@@ -1610,7 +1610,7 @@ func BenchmarkIterator_Seek(b *testing.B) {
 	}
 }
 
-func BenchmarkBucket_Iterator_Seek(b *testing.B) {
+func BenchmarkBucket_Cursor_Seek(b *testing.B) {
 	var s, err = NewStoreWithOptions(b.TempDir(), Options{SyncMode: SyncNone})
 	if err != nil {
 		b.Fatal(err)
@@ -1635,7 +1635,7 @@ func BenchmarkBucket_Iterator_Seek(b *testing.B) {
 		b.Fatal(err)
 	}
 
-	var it *Iterator
+	var it *Cursor
 	if it, err = bucket.Scan(nil, nil); err != nil {
 		b.Fatal(err)
 	}
@@ -1687,7 +1687,7 @@ func assertBucketValue(t *testing.T, b *Bucket, key, want []byte) {
 	}
 }
 
-func collectIteratorKeys(t *testing.T, it *Iterator) (keys []string) {
+func collectCursorKeys(t *testing.T, it *Cursor) (keys []string) {
 	t.Helper()
 
 	for it.Next() {
@@ -1695,7 +1695,7 @@ func collectIteratorKeys(t *testing.T, it *Iterator) (keys []string) {
 	}
 
 	if err := errors.Join(it.Err(), it.Close()); err != nil {
-		t.Fatalf("iterator error: %v", err)
+		t.Fatalf("cursor error: %v", err)
 	}
 
 	return keys
@@ -1733,7 +1733,7 @@ func Test_Bucket_LastAndPrev(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var collectReverse = func(t *testing.T, it *Iterator) (pairs []string) {
+	var collectReverse = func(t *testing.T, it *Cursor) (pairs []string) {
 		t.Helper()
 		for ok := it.Last(); ok; ok = it.Prev() {
 			pairs = append(pairs, string(it.KeyView())+"="+string(it.ValueView()))

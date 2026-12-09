@@ -135,7 +135,7 @@ func Test_Store_SnapshotIsolation(t *testing.T) {
 	}
 }
 
-func Test_Store_CloseWithPinnedIterator(t *testing.T) {
+func Test_Store_CloseWithPinnedCursor(t *testing.T) {
 	dir := t.TempDir()
 	s := openTestStore(t, dir)
 	if _, err := NewStore(dir); !errors.Is(err, ErrStoreLocked) {
@@ -166,14 +166,14 @@ func Test_Store_CloseWithPinnedIterator(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !it.Next() || string(it.Key()) != "old" || !bytes.Equal(it.Value(), value) {
-		t.Fatalf("pinned iterator lost its entry: %v", it.Err())
+		t.Fatalf("pinned cursor lost its entry: %v", it.Err())
 	}
 	if it.Next() || it.Err() != nil || g.refCount() != 0 || !g.closed.Load() {
-		t.Fatalf("iterator did not release its generation: %v", it.Err())
+		t.Fatalf("cursor did not release its generation: %v", it.Err())
 	}
 }
 
-func Test_Iterator_CloseEarly(t *testing.T) {
+func Test_Cursor_CloseEarly(t *testing.T) {
 	s := openTestStore(t, t.TempDir())
 	if err := s.write([]tree.Mutation{
 		{Key: []byte{0, 0xff}, Value: []byte("first")},
@@ -201,7 +201,7 @@ func Test_Iterator_CloseEarly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if it.Next() || it.Err() != nil || it.Key() != nil || it.Value() != nil {
-		t.Fatalf("closed iterator retained a result or returned an error: %v", it.Err())
+		t.Fatalf("closed cursor retained a result or returned an error: %v", it.Err())
 	}
 	if refs := generation.refCount(); refs != 1 {
 		t.Fatalf("generation has %d references after early close, want only the store reference", refs)
@@ -211,7 +211,7 @@ func Test_Iterator_CloseEarly(t *testing.T) {
 	}
 }
 
-func Test_Iterator_OwnedResults(t *testing.T) {
+func Test_Cursor_OwnedResults(t *testing.T) {
 	var tests = []struct {
 		name  string
 		key   []byte
@@ -236,7 +236,7 @@ func Test_Iterator_OwnedResults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var it *Iterator
+			var it *Cursor
 			if it, err = s.Scan(nil, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -278,13 +278,13 @@ func Test_Iterator_OwnedResults(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !it.Next() || string(it.Key()) != "z" || string(it.Value()) != "next" {
-				t.Fatalf("pinned iterator lost its next entry: %v", it.Err())
+				t.Fatalf("pinned cursor lost its next entry: %v", it.Err())
 			}
 			if it.Next() || it.Err() != nil {
 				t.Fatalf("expected clean exhaustion: %v", it.Err())
 			}
 			if !bytes.Equal(previous, tt.value) || !bytes.Equal(key, wantKey) || !bytes.Equal(value, wantValue) {
-				t.Fatal("retained read results changed after commit, close, or iterator advancement")
+				t.Fatal("retained read results changed after commit, close, or cursor advancement")
 			}
 		})
 	}
@@ -444,7 +444,7 @@ func Test_Store_ScanPrefix(t *testing.T) {
 	})
 }
 
-func Test_Iterator_Seek(t *testing.T) {
+func Test_Cursor_Seek(t *testing.T) {
 	var s = openTestStore(t, t.TempDir())
 	var batch = NewBatch()
 	const count = 200
@@ -570,7 +570,7 @@ func Test_Iterator_Seek(t *testing.T) {
 		}
 	})
 
-	t.Run("closed iterator", func(t *testing.T) {
+	t.Run("closed cursor", func(t *testing.T) {
 		var it, err = s.Scan(nil, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -579,7 +579,7 @@ func Test_Iterator_Seek(t *testing.T) {
 			t.Fatal(err)
 		}
 		if it.Seek(keys[0]) || it.Err() != nil {
-			t.Fatalf("Seek on closed iterator returned true or err=%v", it.Err())
+			t.Fatalf("Seek on closed cursor returned true or err=%v", it.Err())
 		}
 	})
 
@@ -597,7 +597,7 @@ func Test_Iterator_Seek(t *testing.T) {
 	})
 }
 
-func Test_Iterator_SeekZeroAlloc(t *testing.T) {
+func Test_Cursor_SeekZeroAlloc(t *testing.T) {
 	var s, err = NewStoreWithOptions(t.TempDir(), Options{VerifyValueChecksum: true})
 	if err != nil {
 		t.Fatal(err)
@@ -631,7 +631,7 @@ func Test_Iterator_SeekZeroAlloc(t *testing.T) {
 	}
 
 	// Warm page cache before measuring Seek allocations.
-	var warm *Iterator
+	var warm *Cursor
 	if warm, err = s.Scan(nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -644,7 +644,7 @@ func Test_Iterator_SeekZeroAlloc(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var it *Iterator
+	var it *Cursor
 	if it, err = s.Scan(nil, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -654,7 +654,7 @@ func Test_Iterator_SeekZeroAlloc(t *testing.T) {
 		}
 	})
 
-	// Warm cursor stack and it.scratch on both inline and external entries.
+	// Warm tree iterator stack and it.scratch on both inline and external entries.
 	if !it.Seek(keys[10]) || !it.Seek(keys[201]) {
 		t.Fatalf("warmup Seek failed: %v", it.Err())
 	}
@@ -685,11 +685,11 @@ func Test_Iterator_SeekZeroAlloc(t *testing.T) {
 		t.Fatal("expected non-zero bytes read")
 	}
 	if allocs != 0 {
-		t.Fatalf("Iterator.Seek + KeyView + ValueView allocated %.2f allocs/op, want 0", allocs)
+		t.Fatalf("Cursor.Seek + KeyView + ValueView allocated %.2f allocs/op, want 0", allocs)
 	}
 }
 
-func Test_Iterator_LastAndPrev(t *testing.T) {
+func Test_Cursor_LastAndPrev(t *testing.T) {
 	t.Run("scan bounds", func(t *testing.T) {
 		var s = openTestStore(t, t.TempDir())
 		for _, key := range []string{"", "a", "aa", "ab", "az", "b", "c", "\xff"} {
@@ -871,7 +871,7 @@ func Test_Iterator_LastAndPrev(t *testing.T) {
 		}
 	})
 
-	t.Run("closed iterator and unmarshal checksum", func(t *testing.T) {
+	t.Run("closed cursor and unmarshal checksum", func(t *testing.T) {
 		var s, err = NewStoreWithOptions(t.TempDir(), Options{VerifyValueChecksum: true})
 		if err != nil {
 			t.Fatal(err)
@@ -901,7 +901,7 @@ func Test_Iterator_LastAndPrev(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		var it *Iterator
+		var it *Cursor
 		if it, err = s.Scan(nil, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -923,7 +923,7 @@ func Test_Iterator_LastAndPrev(t *testing.T) {
 			t.Fatalf("reverse scan ended at idx=%d, err=%v", idx, it.Err())
 		}
 		if it.Last() || it.Prev() || it.Err() != nil {
-			t.Fatalf("exhausted iterator returned true or err=%v", it.Err())
+			t.Fatalf("exhausted cursor returned true or err=%v", it.Err())
 		}
 
 		if it, err = s.Scan(nil, nil); err != nil {
@@ -933,12 +933,12 @@ func Test_Iterator_LastAndPrev(t *testing.T) {
 			t.Fatal(err)
 		}
 		if it.Last() || it.Prev() || it.Err() != nil {
-			t.Fatalf("closed iterator returned true or err=%v", it.Err())
+			t.Fatalf("closed cursor returned true or err=%v", it.Err())
 		}
 	})
 }
 
-func Test_Iterator_DirectionSwitching(t *testing.T) {
+func Test_Cursor_DirectionSwitching(t *testing.T) {
 	var s, err = NewStoreWithOptions(t.TempDir(), Options{VerifyValueChecksum: true})
 	if err != nil {
 		t.Fatal(err)
@@ -968,7 +968,7 @@ func Test_Iterator_DirectionSwitching(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var assertEntry = func(t *testing.T, it *Iterator, idx int) {
+	var assertEntry = func(t *testing.T, it *Cursor, idx int) {
 		t.Helper()
 		if !bytes.Equal(it.KeyView(), keys[idx]) || !bytes.Equal(it.ValueView(), vals[idx]) {
 			t.Fatalf("entry view = (%q, len=%d), want (%q, len=%d)", it.KeyView(), len(it.ValueView()), keys[idx], len(vals[idx]))
@@ -1066,7 +1066,7 @@ func Test_Iterator_DirectionSwitching(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = it.Close() })
 
-		// Warm cursor stack and scratch for inline and external entries.
+		// Warm tree iterator stack and scratch for inline and external entries.
 		if !it.Last() || !it.Prev() || !it.Prev() {
 			t.Fatalf("warmup Last/Prev failed: %v", it.Err())
 		}
@@ -1097,7 +1097,7 @@ func Test_Iterator_DirectionSwitching(t *testing.T) {
 			t.Fatal("expected non-zero bytes read")
 		}
 		if allocs != 0 {
-			t.Fatalf("Iterator.Last/Prev/Next allocated %.2f allocs/op, want 0", allocs)
+			t.Fatalf("Cursor.Last/Prev/Next allocated %.2f allocs/op, want 0", allocs)
 		}
 	})
 }

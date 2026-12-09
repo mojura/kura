@@ -282,7 +282,7 @@ func Test_Enkodo_BatchAndBatchBucketRoundTrip(t *testing.T) {
 	}
 }
 
-func Test_Enkodo_IteratorUnmarshalValue(t *testing.T) {
+func Test_Enkodo_CursorUnmarshalValue(t *testing.T) {
 	var (
 		s      = openTestStore(t, t.TempDir())
 		bucket = s.Bucket("items")
@@ -305,7 +305,7 @@ func Test_Enkodo_IteratorUnmarshalValue(t *testing.T) {
 
 	// Store.Scan
 	var (
-		it  *Iterator
+		it  *Cursor
 		err error
 	)
 
@@ -336,7 +336,7 @@ func Test_Enkodo_IteratorUnmarshalValue(t *testing.T) {
 	}
 
 	// Bucket.Scan
-	var bit *Iterator
+	var bit *Cursor
 	if bit, err = bucket.Scan(nil, nil); err != nil {
 		t.Fatalf("Bucket.Scan = %v", err)
 	}
@@ -364,7 +364,7 @@ func Test_Enkodo_IteratorUnmarshalValue(t *testing.T) {
 	}
 
 	// Bucket.Scan + Seek
-	var sit *Iterator
+	var sit *Cursor
 	if sit, err = bucket.Scan(nil, nil); err != nil {
 		t.Fatalf("Bucket.Scan(seek) = %v", err)
 	}
@@ -486,18 +486,18 @@ func Test_Enkodo_Errors(t *testing.T) {
 		t.Fatalf("Bucket.GetValue(corrupt) = nil, want decode error")
 	}
 
-	// Iterator.UnmarshalValue edge cases.
+	// Cursor.UnmarshalValue edge cases.
 	var (
-		nilIt *Iterator
-		it    *Iterator
+		nilIt *Cursor
+		it    *Cursor
 		err   error
 	)
 
 	if err = nilIt.UnmarshalValue(&rec); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("nil Iterator.UnmarshalValue = %v, want ErrNotFound", err)
+		t.Fatalf("nil Cursor.UnmarshalValue = %v, want ErrNotFound", err)
 	}
 	if err = nilIt.UnmarshalValue(nil); !errors.Is(err, ErrNilValue) {
-		t.Fatalf("nil Iterator.UnmarshalValue(nil) = %v, want ErrNilValue", err)
+		t.Fatalf("nil Cursor.UnmarshalValue(nil) = %v, want ErrNilValue", err)
 	}
 
 	if it, err = s.Scan([]byte("corrupt"), []byte("corrupt\x00")); err != nil {
@@ -517,12 +517,12 @@ func Test_Enkodo_Errors(t *testing.T) {
 		t.Fatalf("Scan(corrupt).Next() = false, err = %v", it.Err())
 	}
 	if err = it.UnmarshalValue(&rec); err == nil {
-		t.Fatalf("corrupt Iterator.UnmarshalValue = nil, want decode error")
+		t.Fatalf("corrupt Cursor.UnmarshalValue = nil, want decode error")
 	}
 
 	// Exhausted after Next returns false.
 	if it.Next() {
-		t.Fatalf("expected exhausted iterator")
+		t.Fatalf("expected exhausted cursor")
 	}
 	if err = it.UnmarshalValue(&rec); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("exhausted UnmarshalValue = %v, want ErrNotFound", err)
@@ -531,8 +531,8 @@ func Test_Enkodo_Errors(t *testing.T) {
 		t.Fatalf("Close = %v", err)
 	}
 
-	// Closed iterator.
-	var cit *Iterator
+	// Closed cursor.
+	var cit *Cursor
 	if cit, err = s.Scan([]byte("good"), []byte("good\x00")); err != nil {
 		t.Fatalf("Scan(good) = %v", err)
 	}
@@ -546,10 +546,10 @@ func Test_Enkodo_Errors(t *testing.T) {
 		t.Fatalf("closed UnmarshalValue = %v, want ErrNotFound", err)
 	}
 
-	// Errored iterator propagates its error.
-	var errIt = &Iterator{err: customErr}
+	// Errored cursor propagates its error.
+	var errIt = &Cursor{err: customErr}
 	if err = errIt.UnmarshalValue(&rec); !errors.Is(err, customErr) {
-		t.Fatalf("errored Iterator.UnmarshalValue = %v, want %v", err, customErr)
+		t.Fatalf("errored Cursor.UnmarshalValue = %v, want %v", err, customErr)
 	}
 
 	// Nil/unbacked Bucket returns ErrClosed.
@@ -878,8 +878,8 @@ func Test_Enkodo_SentinelErrors(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				// Iterator.UnmarshalValue on committed store scan.
-				var it *Iterator
+				// Cursor.UnmarshalValue on committed store scan.
+				var it *Cursor
 				if it, err = s.Scan(key, append(bytes.Clone(key), 0x00)); err != nil {
 					t.Fatalf("Store.Scan = %v", err)
 				}
@@ -888,10 +888,10 @@ func Test_Enkodo_SentinelErrors(t *testing.T) {
 				}()
 
 				if !it.Next() {
-					t.Fatalf("Iterator.Next() = false, err = %v", it.Err())
+					t.Fatalf("Cursor.Next() = false, err = %v", it.Err())
 				}
 				if err = it.UnmarshalValue(tt.dst); !errors.Is(err, tt.want) {
-					t.Fatalf("Iterator.UnmarshalValue = %v, want %v", err, tt.want)
+					t.Fatalf("Cursor.UnmarshalValue = %v, want %v", err, tt.want)
 				}
 			})
 		}
@@ -1047,13 +1047,13 @@ func Benchmark_Enkodo_BucketGetValue(b *testing.B) {
 	}
 }
 
-func Benchmark_Enkodo_IteratorUnmarshalValue(b *testing.B) {
+func Benchmark_Enkodo_CursorUnmarshalValue(b *testing.B) {
 	var (
 		s   = openEnkodoBenchStore(b)
 		key = []byte("bench:iter")
 		src = testFixedRecord{ID: 7, Score: 99, Flags: 3}
 		dst testFixedRecord
-		it  *Iterator
+		it  *Cursor
 		err error
 	)
 

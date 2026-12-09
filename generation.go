@@ -372,7 +372,7 @@ func (g *generation) publishIndexCommit(pending disk.PendingCommit) (err error) 
 	return g.index.PublishCommit(pending)
 }
 
-func (g *generation) rebuild(it *Iterator, closing *atomic.Bool) (root uint64, err error) {
+func (g *generation) rebuild(c *Cursor, closing *atomic.Bool) (root uint64, err error) {
 	var (
 		builder = tree.MakeBuilder(g.index.WritePages)
 		batch   = valuelog.MakeBatch(g.values)
@@ -392,17 +392,17 @@ func (g *generation) rebuild(it *Iterator, closing *atomic.Bool) (root uint64, e
 		return slab[start : start+len(src) : start+len(src)]
 	}
 
-	for it.Next() {
+	for c.Next() {
 		count++
 		if closing != nil && count&255 == 0 && closing.Load() {
 			return 0, ErrClosed
 		}
-		if err = g.addRecord(&builder, &batch, it, cloneBytes); err != nil {
+		if err = g.addRecord(&builder, &batch, c, cloneBytes); err != nil {
 			return 0, err
 		}
 	}
 
-	if err = it.Err(); err != nil {
+	if err = c.Err(); err != nil {
 		return 0, err
 	}
 	if closing != nil && closing.Load() {
@@ -426,10 +426,10 @@ func (g *generation) rebuild(it *Iterator, closing *atomic.Bool) (root uint64, e
 	return root, nil
 }
 
-func (g *generation) addRecord(builder *tree.Builder, batch *valuelog.Batch, it *Iterator, cloneBytes func([]byte) []byte) (err error) {
+func (g *generation) addRecord(builder *tree.Builder, batch *valuelog.Batch, c *Cursor, cloneBytes func([]byte) []byte) (err error) {
 	var (
-		key   = cloneBytes(it.KeyView())
-		value = it.ValueView()
+		key   = cloneBytes(c.KeyView())
+		value = c.ValueView()
 	)
 
 	if len(value) <= valuelog.InlineLimit {

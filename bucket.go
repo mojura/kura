@@ -121,10 +121,10 @@ func (b *Bucket) Read(key []byte, fn func(io.ReadSeeker) error) (err error) {
 	return b.store.readRaw(joinPrefix(&stackBuf, b.prefix, key), fn)
 }
 
-// Scan captures the current snapshot and returns an ordered iterator over
+// Scan captures the current snapshot and returns an ordered cursor over
 // [start, end) within the bucket. A nil bound is unbounded within the bucket.
-// Close the iterator if stopping early.
-func (b *Bucket) Scan(start, end []byte) (it *Iterator, err error) {
+// Close the cursor if stopping early.
+func (b *Bucket) Scan(start, end []byte) (c *Cursor, err error) {
 	if b == nil || b.store == nil {
 		return nil, ErrClosed
 	}
@@ -132,10 +132,10 @@ func (b *Bucket) Scan(start, end []byte) (it *Iterator, err error) {
 	return b.store.scanPrefixed(b.prefix, start, end)
 }
 
-// ScanPrefix captures the current snapshot and returns an ordered iterator over
-// all entries in the bucket whose key begins with prefix. Close the iterator
+// ScanPrefix captures the current snapshot and returns an ordered cursor over
+// all entries in the bucket whose key begins with prefix. Close the cursor
 // if stopping early.
-func (b *Bucket) ScanPrefix(prefix []byte) (it *Iterator, err error) {
+func (b *Bucket) ScanPrefix(prefix []byte) (c *Cursor, err error) {
 	if b == nil || b.store == nil {
 		return nil, ErrClosed
 	}

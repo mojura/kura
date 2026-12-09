@@ -469,17 +469,17 @@ func (s *Store) Bucket(name ...string) (b *Bucket) {
 	return newBucket(s, nil, name...)
 }
 
-// Scan captures the current snapshot and returns an ordered iterator over
+// Scan captures the current snapshot and returns an ordered cursor over
 // [start, end) in the root keyspace. A nil bound is unbounded within the root
-// keyspace. Close the iterator if stopping early.
-func (s *Store) Scan(start, end []byte) (it *Iterator, err error) {
+// keyspace. Close the cursor if stopping early.
+func (s *Store) Scan(start, end []byte) (c *Cursor, err error) {
 	return s.scanPrefixed(rootBucketPrefix, start, end)
 }
 
-// ScanPrefix captures the current snapshot and returns an ordered iterator over
+// ScanPrefix captures the current snapshot and returns an ordered cursor over
 // all entries in the root keyspace whose key begins with prefix. Close the
-// iterator if stopping early.
-func (s *Store) ScanPrefix(prefix []byte) (it *Iterator, err error) {
+// cursor if stopping early.
+func (s *Store) ScanPrefix(prefix []byte) (c *Cursor, err error) {
 	return s.scanKeyPrefix(rootBucketPrefix, prefix)
 }
 
@@ -510,24 +510,24 @@ func (s *Store) scanBuckets(parentPrefix []byte, fn func(name string, b *Bucket)
 
 	var (
 		childEnd = prefixEnd(childStart)
-		it       *Iterator
+		c        *Cursor
 	)
 
-	if it, err = s.scanRaw(childStart, childEnd, nil, false); err != nil {
+	if c, err = s.scanRaw(childStart, childEnd, nil, false); err != nil {
 		return err
 	}
 	defer func() {
-		err = errors.Join(err, it.Close())
+		err = errors.Join(err, c.Close())
 	}()
 
 	var (
 		nextSeek []byte
-		hasEntry = it.Next()
+		hasEntry = c.Next()
 	)
 
 	for hasEntry {
 		var (
-			raw        = it.KeyView()
+			raw        = c.KeyView()
 			rest       = raw[len(childStart):]
 			nameLen, n = binary.Uvarint(rest)
 		)
@@ -547,13 +547,13 @@ func (s *Store) scanBuckets(parentPrefix []byte, fn func(name string, b *Bucket)
 			return err
 		}
 
-		hasEntry = it.Seek(nextSeek)
+		hasEntry = c.Seek(nextSeek)
 	}
 
-	return it.Err()
+	return c.Err()
 }
 
-func (s *Store) scanPrefixed(prefix, start, end []byte) (it *Iterator, err error) {
+func (s *Store) scanPrefixed(prefix, start, end []byte) (c *Cursor, err error) {
 	var (
 		rawStart = frameBucketKey(prefix, start)
 		rawEnd   []byte
@@ -569,12 +569,12 @@ func (s *Store) scanPrefixed(prefix, start, end []byte) (it *Iterator, err error
 	return s.scanRaw(rawStart, rawEnd, prefix, s.verifyValueChecksum)
 }
 
-func (s *Store) scanKeyPrefix(prefix, keyPrefix []byte) (it *Iterator, err error) {
+func (s *Store) scanKeyPrefix(prefix, keyPrefix []byte) (c *Cursor, err error) {
 	var rawStart = frameBucketKey(prefix, keyPrefix)
 	return s.scanRaw(rawStart, prefixEnd(rawStart), prefix, s.verifyValueChecksum)
 }
 
-func (s *Store) scanRaw(start, end, prefix []byte, verifyChecksum bool) (it *Iterator, err error) {
+func (s *Store) scanRaw(start, end, prefix []byte, verifyChecksum bool) (c *Cursor, err error) {
 	var shard = keyShard(start)
 	if len(start) == 0 {
 		shard = keyShard(end)
@@ -585,7 +585,7 @@ func (s *Store) scanRaw(start, end, prefix []byte, verifyChecksum bool) (it *Ite
 		return nil, err
 	}
 
-	return newIterator(view, shard, start, end, prefix, verifyChecksum)
+	return newCursor(view, shard, start, end, prefix, verifyChecksum)
 }
 
 // Stats returns a point-in-time snapshot of store size and lifecycle metrics.
@@ -617,12 +617,12 @@ func (s *Store) BackupToDir(dstDir string) (err error) {
 		return err
 	}
 
-	var it *Iterator
-	if it, err = newIterator(view, 0, nil, nil, nil, true); err != nil {
+	var c *Cursor
+	if c, err = newCursor(view, 0, nil, nil, nil, true); err != nil {
 		return err
 	}
 	defer func() {
-		err = errors.Join(err, it.Close())
+		err = errors.Join(err, c.Close())
 	}()
 
 	if dstDir, err = prepareBackupDirectory(dstDir); err != nil {
@@ -644,7 +644,7 @@ func (s *Store) BackupToDir(dstDir string) (err error) {
 	if dst, err = createDetachedGeneration(dstDir, SyncFull); err != nil {
 		return err
 	}
-	if _, err = dst.rebuild(it, nil); err != nil {
+	if _, err = dst.rebuild(c, nil); err != nil {
 		return err
 	}
 	if renamed, err = dst.publish(); err != nil {
@@ -672,7 +672,7 @@ func (s *Store) Compact() (err error) {
 	}
 
 	var (
-		it         *Iterator
+		c          *Cursor
 		holdEpoch  *readEpoch
 		holdTag    uint64
 		oldDir     string
@@ -683,7 +683,7 @@ func (s *Store) Compact() (err error) {
 		manifest   string
 	)
 
-	if it, holdEpoch, holdTag, oldDir, err = s.startCompaction(); err != nil {
+	if c, holdEpoch, holdTag, oldDir, err = s.startCompaction(); err != nil {
 		return err
 	}
 	recording = true
@@ -692,8 +692,8 @@ func (s *Store) Compact() (err error) {
 		if recording {
 			_ = s.abortCompaction()
 		}
-		if it != nil {
-			err = errors.Join(err, it.Close())
+		if c != nil {
+			err = errors.Join(err, c.Close())
 		}
 		if holdEpoch != nil {
 			err = errors.Join(err, holdEpoch.release(0, holdTag))
@@ -711,7 +711,7 @@ func (s *Store) Compact() (err error) {
 	}
 
 	var rebuiltRoot uint64
-	if rebuiltRoot, err = dst.rebuild(it, &s.closing); err != nil {
+	if rebuiltRoot, err = dst.rebuild(c, &s.closing); err != nil {
 		return err
 	}
 	if s.compactHook != nil {
@@ -737,9 +737,9 @@ func (s *Store) Compact() (err error) {
 		return err
 	}
 
-	if it != nil {
-		err = errors.Join(err, it.Close())
-		it = nil
+	if c != nil {
+		err = errors.Join(err, c.Close())
+		c = nil
 	}
 	if holdEpoch != nil {
 		err = errors.Join(err, holdEpoch.release(0, holdTag))
@@ -753,7 +753,7 @@ func (s *Store) Compact() (err error) {
 }
 
 // Close drains accepted writes before stopping the store. Previously opened
-// iterators stay valid and release their files when they finish.
+// cursors stay valid and release their files when they finish.
 func (s *Store) Close() (err error) {
 	s.closing.Store(true)
 	s.writer.mu.Lock()
@@ -886,7 +886,7 @@ func (s *Store) commit(batch []writeRequest) (err error) {
 	return nil
 }
 
-func (s *Store) startCompaction() (it *Iterator, holdEpoch *readEpoch, holdTag uint64, oldDir string, err error) {
+func (s *Store) startCompaction() (c *Cursor, holdEpoch *readEpoch, holdTag uint64, oldDir string, err error) {
 	err = s.writer.submit(writeRequest{
 		barrier: func() error {
 			if s.closing.Load() {
@@ -909,7 +909,7 @@ func (s *Store) startCompaction() (it *Iterator, holdEpoch *readEpoch, holdTag u
 			}
 
 			// Compaction always verifies value-log checksums before copying records.
-			if it, startErr = newIterator(view, 0, nil, nil, nil, true); startErr != nil {
+			if c, startErr = newCursor(view, 0, nil, nil, nil, true); startErr != nil {
 				return errors.Join(startErr, view.epoch.release(0, view.epochTag))
 			}
 
@@ -920,7 +920,7 @@ func (s *Store) startCompaction() (it *Iterator, holdEpoch *readEpoch, holdTag u
 			return nil
 		},
 	})
-	return it, holdEpoch, holdTag, oldDir, err
+	return c, holdEpoch, holdTag, oldDir, err
 }
 
 func (s *Store) abortCompaction() (err error) {

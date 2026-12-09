@@ -930,7 +930,7 @@ func Test_Store_EpochPinningDelaysReclamation(t *testing.T) {
 	var g = s.live.Load().generation
 	var seedKey = batch0[0].Key
 
-	// Pin both a long-lived Iterator and a blocked View on commit T0.
+	// Pin both a long-lived Cursor and a blocked View on commit T0.
 	pinnedIt, err := s.Scan(nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1003,7 +1003,7 @@ func Test_Store_EpochPinningDelaysReclamation(t *testing.T) {
 
 	var nextBeforeRelease = g.index.NextOffset()
 
-	// Verify pinned iterator reads all 2,000 exact T0 values untouched across 10 subsequent commits.
+	// Verify pinned cursor reads all 2,000 exact T0 values untouched across 10 subsequent commits.
 	var seen int
 	for pinnedIt.Next() {
 		var k = string(pinnedIt.Key())
@@ -1011,7 +1011,7 @@ func Test_Store_EpochPinningDelaysReclamation(t *testing.T) {
 		if !ok || !bytes.Equal(pinnedIt.Value(), want) {
 			close(releaseView)
 			_ = pinnedIt.Close()
-			t.Fatalf("pinned iterator entry %q mismatch during T0 pinning", k)
+			t.Fatalf("pinned cursor entry %q mismatch during T0 pinning", k)
 		}
 		seen++
 	}
@@ -1019,7 +1019,7 @@ func Test_Store_EpochPinningDelaysReclamation(t *testing.T) {
 	if iterErr := pinnedIt.Err(); iterErr != nil || seen != count {
 		close(releaseView)
 		_ = pinnedIt.Close()
-		t.Fatalf("pinned iterator saw %d/%d entries, err=%v", seen, count, iterErr)
+		t.Fatalf("pinned cursor saw %d/%d entries, err=%v", seen, count, iterErr)
 	}
 
 	// Release both T0 readers.
@@ -1570,7 +1570,7 @@ func Test_Store_TwoSuperblockCrashWindowInvariants(t *testing.T) {
 		}
 
 		if iterErr := errors.Join(pinnedIt.Err(), pinnedIt.Close()); iterErr != nil || seen != keyCount {
-			t.Fatalf("pinned T iterator: seen=%d, err=%v", seen, iterErr)
+			t.Fatalf("pinned T cursor: seen=%d, err=%v", seen, iterErr)
 		}
 
 		// Now T has drained. Commit T+2 recycles T's retired pages and overwrites them via StageCommitPages.
@@ -2241,7 +2241,7 @@ func Test_generation_flushAndPackErrors(t *testing.T) {
 }
 
 func Test_generation_rebuildErrorsAndClosing(t *testing.T) {
-	var seedStore = func(t *testing.T, count int, valSize int) (s *Store, it *Iterator) {
+	var seedStore = func(t *testing.T, count int, valSize int) (s *Store, c *Cursor) {
 		t.Helper()
 		s = openTestStoreWithOptions(t, t.TempDir(), Options{SyncMode: SyncNone})
 		var muts = make([]tree.Mutation, count)
@@ -2256,13 +2256,13 @@ func Test_generation_rebuildErrorsAndClosing(t *testing.T) {
 		}
 
 		var err error
-		if it, err = s.Scan(nil, nil); err != nil {
+		if c, err = s.Scan(nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			_ = it.Close()
+			_ = c.Close()
 		})
-		return s, it
+		return s, c
 	}
 
 	var makeDetached = func(t *testing.T) (dst *generation) {

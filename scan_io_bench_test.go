@@ -104,7 +104,7 @@ func measureScanIO(b *testing.B, d benchmarkDataset, view *snapshot, width int) 
 	b.Helper()
 	for _, start := range benchmarkScanStarts(len(d.mutations), width) {
 		var leaf uint64
-		cursor, err := tree.MakeCursor(func(offset uint64) (*disk.Page, error) {
+		it, err := tree.MakeIterator(func(offset uint64) (*disk.Page, error) {
 			leaf = offset
 			return view.generation.read(offset)
 		}, view.root, frameBucketKey(rootBucketPrefix, d.mutations[start].Key))
@@ -119,7 +119,7 @@ func measureScanIO(b *testing.B, d benchmarkDataset, view *snapshot, width int) 
 		)
 
 		for i := range width {
-			entry, found, nextErr := cursor.Next()
+			entry, found, nextErr := it.Next()
 			if nextErr != nil || !found || !bytes.Equal(entry.Key, d.mutations[start+i].Key) {
 				b.Fatalf("resolve scan key %d: found %v, error %v", start+i, found, nextErr)
 			}

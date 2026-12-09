@@ -370,7 +370,7 @@ func Test_Store_ViewAndReadConcurrentCompactClose(t *testing.T) {
 	wg.Wait()
 }
 
-func Test_Iterator_ViewsAndOwnedCopyContract(t *testing.T) {
+func Test_Cursor_ViewsAndOwnedCopyContract(t *testing.T) {
 	var (
 		s       = openTestStore(t, t.TempDir())
 		entries = buildViewTestEntries(t, s)
@@ -392,7 +392,7 @@ func Test_Iterator_ViewsAndOwnedCopyContract(t *testing.T) {
 	}()
 
 	if it.KeyView() != nil || it.ValueView() != nil || it.Key() != nil || it.Value() != nil {
-		t.Fatal("iterator returned non-nil slices before Next")
+		t.Fatal("cursor returned non-nil slices before Next")
 	}
 
 	var seen int
@@ -442,7 +442,7 @@ func Test_Iterator_ViewsAndOwnedCopyContract(t *testing.T) {
 		t.Fatalf("saw %d entries, want %d", seen, len(entries))
 	}
 	if it.KeyView() != nil || it.ValueView() != nil || it.Key() != nil || it.Value() != nil {
-		t.Fatal("exhausted iterator retained non-nil slices")
+		t.Fatal("exhausted cursor retained non-nil slices")
 	}
 }
 
@@ -525,8 +525,8 @@ func Test_ZeroAllocHotPaths(t *testing.T) {
 		}
 	})
 
-	// Verify steady-state Iterator.Next + KeyView + ValueView is 0 allocs/step.
-	t.Run("IteratorView/steady_state", func(t *testing.T) {
+	// Verify steady-state Cursor.Next + KeyView + ValueView is 0 allocs/step.
+	t.Run("CursorView/steady_state", func(t *testing.T) {
 		var (
 			scanStore = openTestStore(t, t.TempDir())
 			batch     = make([]tree.Mutation, 0, 128)
@@ -546,7 +546,7 @@ func Test_ZeroAllocHotPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Warm page cache before measuring iterator step allocations.
+		// Warm page cache before measuring cursor step allocations.
 		warm, err := scanStore.Scan(nil, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -586,7 +586,7 @@ func Test_ZeroAllocHotPaths(t *testing.T) {
 			t.Fatal("expected non-zero bytes scanned")
 		}
 		if allocs != 0 {
-			t.Errorf("steady-state Iterator Next+KeyView+ValueView allocated %.2f allocs, want 0", allocs)
+			t.Errorf("steady-state Cursor Next+KeyView+ValueView allocated %.2f allocs, want 0", allocs)
 		}
 	})
 }
