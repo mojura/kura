@@ -1124,14 +1124,24 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 			if _, err := fresh.Get(sole); !errors.Is(err, ErrNotFound) {
 				return fmt.Errorf("fresh.Get after Delete = %v, want ErrNotFound", err)
 			}
-			if it, err := fresh.Scan(nil, nil); err != nil {
+			var (
+				c   *Cursor
+				err error
+			)
+
+			if c, err = fresh.Scan(nil, nil); err != nil {
 				return err
-			} else if keys := collectCursorKeys(t, it); len(keys) != 0 {
+			}
+
+			if keys := collectCursorKeys(t, c); len(keys) != 0 {
 				return fmt.Errorf("fresh.Scan = %q, want empty", keys)
 			}
-			if it, err := fresh.ScanPrefix([]byte("s")); err != nil {
+
+			if c, err = fresh.ScanPrefix([]byte("s")); err != nil {
 				return err
-			} else if keys := collectCursorKeys(t, it); len(keys) != 0 {
+			}
+
+			if keys := collectCursorKeys(t, c); len(keys) != 0 {
 				return fmt.Errorf("fresh.ScanPrefix = %q, want empty", keys)
 			}
 
@@ -1151,15 +1161,24 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if it, err := s.Bucket("fresh").Scan(nil, nil); err != nil {
+		var (
+			c   *Cursor
+			err error
+		)
+
+		if c, err = s.Bucket("fresh").Scan(nil, nil); err != nil {
 			t.Fatal(err)
-		} else if keys := collectCursorKeys(t, it); len(keys) != 0 {
+		}
+
+		if keys := collectCursorKeys(t, c); len(keys) != 0 {
 			t.Fatalf("post-commit fresh.Scan = %q, want empty", keys)
 		}
 
-		if it, err := s.Bucket("fresh").ScanPrefix([]byte("s")); err != nil {
+		if c, err = s.Bucket("fresh").ScanPrefix([]byte("s")); err != nil {
 			t.Fatal(err)
-		} else if keys := collectCursorKeys(t, it); len(keys) != 0 {
+		}
+
+		if keys := collectCursorKeys(t, c); len(keys) != 0 {
 			t.Fatalf("post-commit fresh.ScanPrefix = %q, want empty", keys)
 		}
 

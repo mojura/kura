@@ -1550,6 +1550,7 @@ func Test_Cursor_LifecycleAndConcurrency(t *testing.T) {
 				t.Fatalf("post-compact/close entry %d = (%q, len=%d, %v)", i, c.KeyView(), len(c.ValueView()), c.Err())
 			}
 		}
+
 		if c.Next() || c.Err() != nil {
 			t.Fatalf("expected clean exhaustion, err=%v", c.Err())
 		}
@@ -1567,6 +1568,7 @@ func Test_Cursor_ErrorPaths(t *testing.T) {
 		for i := range 200 {
 			b.Put([]byte(fmt.Sprintf("k/%04d", i)), bytes.Repeat([]byte{'v'}, 48))
 		}
+
 		if err := s.Apply(b); err != nil {
 			t.Fatal(err)
 		}
