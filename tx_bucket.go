@@ -104,6 +104,32 @@ func (b *TxBucket) Delete(key []byte) (err error) {
 	return b.tx.deletePrefixed(b.prefix, key)
 }
 
+// DeleteBucket buffers atomic removal of all keys and nested sub-buckets under
+// the target bucket path (b itself when name is empty, or a nested sub-bucket
+// under b when name segments are provided). Deleting an absent or empty bucket
+// succeeds. It returns ErrTxClosed after the transaction ends or
+// ErrTxNotWritable on a read-only transaction.
+func (b *TxBucket) DeleteBucket(name ...string) (err error) {
+	if b == nil || b.tx == nil || b.tx.closed {
+		return ErrTxClosed
+	}
+
+	return b.tx.deleteBucketPrefixed(encodeBucketPrefix(b.prefix, name...))
+}
+
+// ForEach invokes fn for each direct entry in the bucket in ascending key
+// order, reflecting both the pinned snapshot and any buffered writes in the
+// transaction. The key and value slices passed to fn are read-only views valid
+// only during the callback; copy them if they must outlive fn. It stops
+// immediately and returns the error if fn returns a non-nil error.
+func (b *TxBucket) ForEach(fn func(key, value []byte) error) (err error) {
+	if b == nil || b.tx == nil || b.tx.closed {
+		return ErrTxClosed
+	}
+
+	return b.tx.forEachPrefixed(b.prefix, fn)
+}
+
 // Scan returns an ordered cursor over [start, end) within the bucket,
 // reflecting both the pinned snapshot and any buffered writes in the
 // transaction. A nil bound is unbounded within the bucket.

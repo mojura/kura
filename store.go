@@ -469,6 +469,61 @@ func (s *Store) Bucket(name ...string) (b *Bucket) {
 	return newBucket(s, nil, name...)
 }
 
+// DeleteBucket atomically removes all keys and nested sub-buckets under the
+// provided bucket path segments, with durability governed by Options.SyncMode.
+// Deleting an absent or empty bucket succeeds. Calling DeleteBucket with no
+// path segments is a no-op and never deletes the root keyspace.
+func (s *Store) DeleteBucket(name ...string) (err error) {
+	return s.deleteBucketPrefixed(encodeBucketPrefix(nil, name...))
+}
+
+func (s *Store) deleteBucketPrefixed(prefix []byte) (err error) {
+	if s == nil || s.closing.Load() {
+		return ErrClosed
+	}
+	if len(prefix) <= 1 {
+		return nil
+	}
+
+	return s.Update(func(tx *Tx) error {
+		return tx.deleteBucketPrefixed(prefix)
+	})
+}
+
+// ForEach invokes fn for each entry in the root keyspace in ascending key
+// order from one committed snapshot. The key and value slices passed to fn are
+// read-only views valid only during the callback; copy them if they must
+// outlive fn. It stops immediately and returns the error if fn returns a
+// non-nil error.
+func (s *Store) ForEach(fn func(key, value []byte) error) (err error) {
+	return s.forEachPrefixed(rootBucketPrefix, fn)
+}
+
+func (s *Store) forEachPrefixed(prefix []byte, fn func(key, value []byte) error) (err error) {
+	if s == nil || s.live.Load() == nil {
+		return ErrClosed
+	}
+	if fn == nil {
+		return nil
+	}
+
+	var c *Cursor
+	if c, err = s.scanPrefixed(prefix, nil, nil); err != nil {
+		return err
+	}
+	defer func() {
+		_ = c.Close()
+	}()
+
+	for c.Next() {
+		if err = fn(c.KeyView(), c.ValueView()); err != nil {
+			return err
+		}
+	}
+
+	return c.Err()
+}
+
 // Scan captures the current snapshot and returns an ordered cursor over
 // [start, end) in the root keyspace. A nil bound is unbounded within the root
 // keyspace. Close the cursor if stopping early.

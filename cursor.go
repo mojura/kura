@@ -52,8 +52,10 @@ func newTxCursor(tx *Tx, start, end, prefix []byte, overlay []txOverlayEntry, ve
 }
 
 // Cursor scans an immutable snapshot in ascending or descending byte order.
-// It releases its snapshot on exhaustion, on an error, or when closed. Use it
-// in one goroutine.
+// Standalone cursors release their snapshot on exhaustion, on an error, or
+// when closed. Transaction-scoped cursors remain repositionable with First,
+// Last, or Seek after reaching the end of their range until the transaction
+// ends or Close is called. Use it in one goroutine.
 type Cursor struct {
 	generation     *generation
 	epoch          *readEpoch
@@ -79,6 +81,13 @@ type Cursor struct {
 	err            error
 	verifyChecksum bool
 	copied         bool
+	exhausted      bool
+}
+
+// First positions the cursor at the first entry within the cursor's bounds and
+// returns whether an entry is available. Check Err after it returns false.
+func (c *Cursor) First() (ok bool) {
+	return c.Seek(nil)
 }
 
 // Seek positions the cursor at the first entry with key >= target within the
@@ -92,6 +101,8 @@ func (c *Cursor) Seek(key []byte) (ok bool) {
 	if c.generation == nil || c.err != nil {
 		return false
 	}
+
+	c.exhausted = false
 
 	var (
 		stackBuf [bucketKeyStackSize]byte
@@ -133,6 +144,8 @@ func (c *Cursor) Last() (ok bool) {
 		return false
 	}
 
+	c.exhausted = false
+
 	var err error
 	switch c.end != nil {
 	case true:
@@ -164,7 +177,7 @@ func (c *Cursor) Next() (ok bool) {
 		c.resetEntry()
 		return c.stop(ErrTxClosed)
 	}
-	if c.generation == nil || c.err != nil {
+	if c.generation == nil || c.err != nil || c.exhausted {
 		c.resetEntry()
 		return false
 	}
@@ -192,7 +205,7 @@ func (c *Cursor) Prev() (ok bool) {
 		c.resetEntry()
 		return c.stop(ErrTxClosed)
 	}
-	if c.generation == nil || c.err != nil {
+	if c.generation == nil || c.err != nil || c.exhausted {
 		c.resetEntry()
 		return false
 	}
@@ -530,6 +543,7 @@ func (c *Cursor) Close() (err error) {
 	c.baseEntry = tree.Entry{}
 	c.baseValid, c.baseDone = false, false
 	c.dir = iterDirNone
+	c.exhausted = false
 	c.key, c.value, c.scratch = nil, nil, nil
 	c.resetEntry()
 	return err
@@ -567,6 +581,14 @@ func (c *Cursor) materialize() {
 }
 
 func (c *Cursor) stop(err error) (ok bool) {
+	if err == nil && c.tx != nil {
+		c.exhausted = true
+		c.dir = iterDirNone
+		c.baseValid, c.baseDone = false, false
+		c.resetEntry()
+		return false
+	}
+
 	c.err = errors.Join(err, c.Close())
 	return false
 }

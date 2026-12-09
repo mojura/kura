@@ -1784,3 +1784,172 @@ func Test_Cursor_ErrorPaths(t *testing.T) {
 		})
 	})
 }
+
+func Test_Cursor_FirstAndTxRepositionAfterEOF(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	for _, k := range []string{"a", "b", "c", "d"} {
+		if err := s.Put([]byte(k), []byte("root-"+k)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Bucket("items").Put([]byte(k), []byte("bkt-"+k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("First on Store and Bucket", func(t *testing.T) {
+		var c, err = s.Scan([]byte("b"), []byte("d"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+
+		if !c.Last() || string(c.KeyView()) != "c" {
+			t.Fatalf("Last() = (%q, %v), want c", c.KeyView(), c.Err())
+		}
+		if !c.First() || string(c.KeyView()) != "b" {
+			t.Fatalf("First() = (%q, %v), want b", c.KeyView(), c.Err())
+		}
+
+		// Standalone cursor still closes on exhaustion.
+		if c.Seek([]byte("z")) {
+			t.Fatalf("Seek(z) = true, want false")
+		}
+		if c.First() {
+			t.Fatalf("standalone First() after EOF = true, want false")
+		}
+	})
+
+	t.Run("First zero alloc", func(t *testing.T) {
+		var c, err = s.Bucket("items").Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+
+		var total int
+		var allocs = testing.AllocsPerRun(50, func() {
+			if !c.First() {
+				t.Fatalf("First() failed: %v", c.Err())
+			}
+
+			total += len(c.KeyView()) + len(c.ValueView())
+		})
+		if total == 0 {
+			t.Fatal("expected non-zero bytes read")
+		}
+		if allocs != 0 {
+			t.Fatalf("Cursor.First allocated %.2f allocs/op, want 0", allocs)
+		}
+	})
+
+	t.Run("Tx View cursor repositions after EOF and BOF", func(t *testing.T) {
+		var leaked *Cursor
+		if err := s.View(func(tx *Tx) error {
+			var c, err = tx.Bucket("items").Scan(nil, nil)
+			if err != nil {
+				return err
+			}
+
+			leaked = c
+
+			// Seek past end -> EOF, then reposition with Last and walk Prev to BOF.
+			if c.Seek([]byte("zzz")) || c.Err() != nil {
+				return fmt.Errorf("Seek(zzz) = true or err=%v", c.Err())
+			}
+			if c.Next() || c.Prev() {
+				return fmt.Errorf("Next/Prev after EOF should stay false")
+			}
+			if !c.Last() || string(c.KeyView()) != "d" {
+				return fmt.Errorf("Last() after EOF = (%q, %v), want d", c.KeyView(), c.Err())
+			}
+
+			var back []string
+			back = append(back, string(c.KeyView()))
+			for c.Prev() {
+				back = append(back, string(c.KeyView()))
+			}
+
+			if c.Err() != nil {
+				return fmt.Errorf("Prev err = %v", c.Err())
+			}
+			if !slices.Equal(back, []string{"d", "c", "b", "a"}) {
+				return fmt.Errorf("back = %q, want [d c b a]", back)
+			}
+			if c.Prev() || c.Next() {
+				return fmt.Errorf("Prev/Next after BOF should stay false")
+			}
+
+			// Reposition with First and walk Next to EOF.
+			if !c.First() || string(c.KeyView()) != "a" {
+				return fmt.Errorf("First() after BOF = (%q, %v), want a", c.KeyView(), c.Err())
+			}
+
+			var fwd []string
+			fwd = append(fwd, string(c.KeyView()))
+			for c.Next() {
+				fwd = append(fwd, string(c.KeyView()))
+			}
+
+			if c.Err() != nil {
+				return fmt.Errorf("Next err = %v", c.Err())
+			}
+			if !slices.Equal(fwd, []string{"a", "b", "c", "d"}) {
+				return fmt.Errorf("fwd = %q, want [a b c d]", fwd)
+			}
+
+			// Reposition with Seek after forward EOF.
+			if !c.Seek([]byte("b")) || string(c.KeyView()) != "b" {
+				return fmt.Errorf("Seek(b) after EOF = (%q, %v), want b", c.KeyView(), c.Err())
+			}
+
+			// Deliberately do not call c.Close(); Tx owns the snapshot.
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// After Tx ends, cursor reports ErrTxClosed on any positioning call.
+		if leaked.First() || !errors.Is(leaked.Err(), ErrTxClosed) {
+			t.Fatalf("First after Tx end = err %v, want ErrTxClosed", leaked.Err())
+		}
+	})
+
+	t.Run("Tx Update RYOW cursor repositions after EOF", func(t *testing.T) {
+		if err := s.Update(func(tx *Tx) error {
+			var b = tx.Bucket("items")
+			if err := b.Delete([]byte("a")); err != nil {
+				return err
+			}
+			if err := b.Put([]byte("e"), []byte("bkt-e")); err != nil {
+				return err
+			}
+
+			var c, err = b.Scan(nil, nil)
+			if err != nil {
+				return err
+			}
+
+			if c.Seek([]byte("zzz")) || c.Err() != nil {
+				return fmt.Errorf("Seek(zzz) = true or err=%v", c.Err())
+			}
+			if !c.Last() || string(c.KeyView()) != "e" {
+				return fmt.Errorf("Last() after EOF = (%q, %v), want e", c.KeyView(), c.Err())
+			}
+			if !c.First() || string(c.KeyView()) != "b" {
+				return fmt.Errorf("First() after Last = (%q, %v), want b", c.KeyView(), c.Err())
+			}
+
+			// Explicit Close still permanently closes a Tx cursor.
+			if err = c.Close(); err != nil {
+				return err
+			}
+			if c.First() || c.Last() || c.Seek([]byte("b")) {
+				return fmt.Errorf("closed Tx cursor should not reposition")
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
