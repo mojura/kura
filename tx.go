@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 
 	"github.com/mojura/enkodo"
 	"github.com/mojura/kura/internal/tree"
@@ -103,6 +104,24 @@ func (tx *Tx) PutValue(key []byte, val enkodo.Encodee) (err error) {
 // ErrTxNotWritable on a read-only transaction.
 func (tx *Tx) Delete(key []byte) (err error) {
 	return tx.deletePrefixed(rootBucketPrefix, key)
+}
+
+// DeleteBucket buffers atomic removal of all keys and nested sub-buckets under
+// the provided bucket path segments. Deleting an absent or empty bucket
+// succeeds. Calling DeleteBucket with no path segments is a no-op and never
+// deletes the root keyspace. It returns ErrTxClosed after the transaction ends
+// or ErrTxNotWritable on a read-only transaction.
+func (tx *Tx) DeleteBucket(name ...string) (err error) {
+	return tx.deleteBucketPrefixed(encodeBucketPrefix(nil, name...))
+}
+
+// ForEach invokes fn for each entry in the root keyspace in ascending key
+// order, reflecting both the pinned snapshot and any buffered writes in the
+// transaction. The key and value slices passed to fn are read-only views valid
+// only during the callback; copy them if they must outlive fn. It stops
+// immediately and returns the error if fn returns a non-nil error.
+func (tx *Tx) ForEach(fn func(key, value []byte) error) (err error) {
+	return tx.forEachPrefixed(rootBucketPrefix, fn)
 }
 
 // Scan returns an ordered cursor over [start, end) in the root keyspace,
@@ -320,12 +339,11 @@ func (tx *Tx) scanBuckets(parentPrefix []byte, fn func(name string, b *TxBucket)
 
 	var (
 		nextSeek []byte
-		hasEntry = c.Next()
+		raw, _   = c.Next()
 	)
 
-	for hasEntry {
+	for raw != nil {
 		var (
-			raw        = c.KeyView()
 			rest       = raw[len(childStart):]
 			nameLen, n = binary.Uvarint(rest)
 		)
@@ -345,7 +363,85 @@ func (tx *Tx) scanBuckets(parentPrefix []byte, fn func(name string, b *TxBucket)
 			return err
 		}
 
-		hasEntry = c.Seek(nextSeek)
+		raw, _ = c.Seek(nextSeek)
+	}
+
+	return c.Err()
+}
+
+func (tx *Tx) deleteBucketPrefixed(prefix []byte) (err error) {
+	if tx == nil || tx.closed {
+		return ErrTxClosed
+	}
+
+	if !tx.writable {
+		return ErrTxNotWritable
+	}
+
+	if len(prefix) <= 1 {
+		return nil
+	}
+
+	var (
+		subtreePrefix = prefix[:len(prefix)-1]
+		subtreeStr    = string(subtreePrefix)
+		subtreeEnd    = prefixEnd(subtreePrefix)
+	)
+
+	for rawKey := range tx.pending {
+		if strings.HasPrefix(rawKey, subtreeStr) {
+			delete(tx.pending, rawKey)
+		}
+	}
+
+	var it tree.Iterator
+	if it, err = tree.MakeIterator(tx.view.generation.read, tx.view.root, subtreePrefix); err != nil {
+		return err
+	}
+
+	for {
+		var (
+			entry tree.Entry
+			found bool
+		)
+
+		if entry, found, err = it.Next(); err != nil {
+			return err
+		}
+
+		if !found || (subtreeEnd != nil && bytes.Compare(entry.Key, subtreeEnd) >= 0) {
+			break
+		}
+
+		if tx.pending == nil {
+			tx.pending = make(map[string]txEntry)
+		}
+
+		tx.pending[string(entry.Key)] = txEntry{remove: true}
+	}
+
+	return nil
+}
+
+func (tx *Tx) forEachPrefixed(prefix []byte, fn func(key, value []byte) error) (err error) {
+	if tx == nil || tx.closed {
+		return ErrTxClosed
+	}
+
+	if fn == nil {
+		return nil
+	}
+
+	var c *Cursor
+	if c, err = tx.scanPrefixed(prefix, nil, nil); err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+
+	for k, v := c.Next(); k != nil; k, v = c.Next() {
+		if err = fn(k, v); err != nil {
+			return err
+		}
 	}
 
 	return c.Err()

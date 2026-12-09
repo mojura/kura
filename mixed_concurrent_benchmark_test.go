@@ -178,7 +178,7 @@ func benchmarkMixedConcurrent(b *testing.B, mode SyncMode) {
 					}
 
 					var count int
-					for it.Next() {
+					for k, _ := it.Next(); k != nil; k, _ = it.Next() {
 						count++
 					}
 

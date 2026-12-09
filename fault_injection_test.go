@@ -1108,7 +1108,7 @@ func assertOracleMatchesStore(t *testing.T, cycle int, s *Store, oracle map[stri
 	}
 
 	var idx int
-	for it.Next() {
+	for k, _ := it.Next(); k != nil; k, _ = it.Next() {
 		if idx >= len(sortedKeys) {
 			_ = it.Close()
 			t.Fatalf("cycle %d: Scan returned extra key %q (expected %d keys)", cycle, string(it.Key()), len(sortedKeys))

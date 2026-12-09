@@ -268,9 +268,8 @@ if c, err = store.Bucket("users").ScanPrefix([]byte("user:")); err != nil {
 }
 defer c.Close()
 
-for ok := c.Seek([]byte("user:2")); ok; ok = c.Next() {
-	// Zero-copy views (valid until the next Next(), Prev(), Seek(), Last(), or Close()):
-	kView, vView := c.KeyView(), c.ValueView()
+for kView, vView := c.Seek([]byte("user:2")); kView != nil; kView, vView = c.Next() {
+	// Zero-copy views (valid until the next First(), Last(), Seek(), Next(), Prev(), or Close()):
 	_ = kView
 	_ = vView
 

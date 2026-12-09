@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/tree"
 	"github.com/mojura/kura/internal/valuelog"
 )
@@ -372,11 +373,13 @@ func Test_Bucket_ScanOrderAndSeek(t *testing.T) {
 
 	// Verify natural byte order and owned copies vs views.
 	for i := range count {
-		if !it.Next() {
+		var k, v = it.Next()
+		if k == nil {
 			t.Fatalf("missing entry %d: %v", i, it.Err())
 		}
-		if !bytes.Equal(it.KeyView(), keys[i]) || !bytes.Equal(it.ValueView(), vals[i]) {
-			t.Fatalf("entry %d view mismatch: key=%q", i, it.KeyView())
+
+		if !bytes.Equal(k, keys[i]) || !bytes.Equal(v, vals[i]) {
+			t.Fatalf("entry %d view mismatch: key=%q", i, k)
 		}
 
 		var kCopy, vCopy = it.Key(), it.Value()
@@ -392,7 +395,7 @@ func Test_Bucket_ScanOrderAndSeek(t *testing.T) {
 		}
 	}
 
-	if it.Next() || it.Err() != nil {
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("expected exhaustion, err=%v", it.Err())
 	}
 
@@ -415,18 +418,21 @@ func Test_Bucket_ScanOrderAndSeek(t *testing.T) {
 	}
 
 	for _, c := range checks {
-		if !seekIt.Seek(c.target) {
-			t.Fatalf("Seek(%q) = false, err=%v", c.target, seekIt.Err())
+		var k, v = seekIt.Seek(c.target)
+		if k == nil {
+			t.Fatalf("Seek(%q) = nil, err=%v", c.target, seekIt.Err())
 		}
-		if !bytes.Equal(seekIt.KeyView(), keys[c.want]) || !bytes.Equal(seekIt.ValueView(), vals[c.want]) {
-			t.Fatalf("Seek(%q) landed on %q, want %q", c.target, seekIt.KeyView(), keys[c.want])
+
+		if !bytes.Equal(k, keys[c.want]) || !bytes.Equal(v, vals[c.want]) {
+			t.Fatalf("Seek(%q) landed on %q, want %q", c.target, k, keys[c.want])
 		}
 	}
 
-	if seekIt.Seek([]byte("z")) {
-		t.Fatalf("Seek past bucket end returned true: %q", seekIt.KeyView())
+	if k, _ := seekIt.Seek([]byte("z")); k != nil {
+		t.Fatalf("Seek past bucket end returned non-nil: %q", k)
 	}
-	if seekIt.Next() || seekIt.Err() != nil {
+
+	if k, _ := seekIt.Next(); k != nil || seekIt.Err() != nil {
 		t.Fatalf("Next after Seek past bucket end: ok or err=%v", seekIt.Err())
 	}
 }
@@ -524,13 +530,15 @@ func Test_Bucket_LargeKeys(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = it.Close() })
 
-	if !it.Seek(k2) || !bytes.Equal(it.KeyView(), k2) || !bytes.Equal(it.ValueView(), v2) {
+	if k, v := it.Seek(k2); k == nil || !bytes.Equal(k, k2) || !bytes.Equal(v, v2) {
 		t.Fatalf("Seek(k2) failed: err=%v", it.Err())
 	}
-	if !it.Next() || !bytes.Equal(it.KeyView(), k3) || !bytes.Equal(it.ValueView(), v3) {
+
+	if k, v := it.Next(); k == nil || !bytes.Equal(k, k3) || !bytes.Equal(v, v3) {
 		t.Fatalf("Next after Seek(k2) failed: err=%v", it.Err())
 	}
-	if it.Next() || it.Err() != nil {
+
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("expected exhaustion after k3, err=%v", it.Err())
 	}
 
@@ -583,9 +591,9 @@ func Test_Bucket_Concurrent(t *testing.T) {
 						t.Errorf("ScanPrefix: %v", err)
 						return
 					}
-					for it.Next() {
-						_ = it.KeyView()
-						_ = it.ValueView()
+					for k, v := it.Next(); k != nil; k, v = it.Next() {
+						_ = k
+						_ = v
 					}
 
 					if err = errors.Join(it.Err(), it.Close()); err != nil {
@@ -825,7 +833,7 @@ func Test_Store_RootBucketIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !it.Seek(bigKey) || !bytes.Equal(it.KeyView(), bigKey) || !bytes.Equal(it.ValueView(), bigVal) {
+		if k, v := it.Seek(bigKey); k == nil || !bytes.Equal(k, bigKey) || !bytes.Equal(v, bigVal) {
 			t.Fatalf("Seek large root key failed: err=%v", it.Err())
 		}
 		if err = errors.Join(it.Err(), it.Close()); err != nil {
@@ -887,9 +895,9 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		if warm, err = scan(); err != nil {
 			t.Fatal(err)
 		}
-		for warm.Next() {
-			_ = warm.KeyView()
-			_ = warm.ValueView()
+		for k, v := warm.Next(); k != nil; k, v = warm.Next() {
+			_ = k
+			_ = v
 		}
 
 		if err = errors.Join(warm.Err(), warm.Close()); err != nil {
@@ -939,21 +947,28 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 			}
 		})
 
-		if !it.Seek(keys[10]) || !it.Seek(keys[111]) {
+		if k1, _ := it.Seek(keys[10]); k1 == nil {
+			t.Fatalf("warmup Seek failed: %v", it.Err())
+		}
+
+		if k2, _ := it.Seek(keys[111]); k2 == nil {
 			t.Fatalf("warmup Seek failed: %v", it.Err())
 		}
 
 		var total int
 		var allocs = testing.AllocsPerRun(100, func() {
-			if !it.Seek(keys[12]) {
+			var k, v = it.Seek(keys[12])
+			if k == nil {
 				t.Fatalf("Seek inline failed: %v", it.Err())
 			}
-			total += len(it.KeyView()) + len(it.ValueView())
 
-			if !it.Seek(keys[101]) {
+			total += len(k) + len(v)
+
+			if k, v = it.Seek(keys[101]); k == nil {
 				t.Fatalf("Seek external failed: %v", it.Err())
 			}
-			total += len(it.KeyView()) + len(it.ValueView())
+
+			total += len(k) + len(v)
 		})
 		if total == 0 {
 			t.Fatal("expected non-zero bytes read")
@@ -1007,21 +1022,28 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		})
 
 		// Warmup tree iterator stack and it.scratch.
-		if !it.Seek(keys[10]) || !it.Seek(keys[111]) {
+		if k1, _ := it.Seek(keys[10]); k1 == nil {
+			t.Fatalf("warmup Seek failed: %v", it.Err())
+		}
+
+		if k2, _ := it.Seek(keys[111]); k2 == nil {
 			t.Fatalf("warmup Seek failed: %v", it.Err())
 		}
 
 		var total int
 		var allocs = testing.AllocsPerRun(100, func() {
-			if !it.Seek(keys[12]) {
+			var k, v = it.Seek(keys[12])
+			if k == nil {
 				t.Fatalf("Seek inline failed: %v", it.Err())
 			}
-			total += len(it.KeyView()) + len(it.ValueView())
 
-			if !it.Seek(keys[101]) {
+			total += len(k) + len(v)
+
+			if k, v = it.Seek(keys[101]); k == nil {
 				t.Fatalf("Seek external failed: %v", it.Err())
 			}
-			total += len(it.KeyView()) + len(it.ValueView())
+
+			total += len(k) + len(v)
 		})
 		if total == 0 {
 			t.Fatal("expected non-zero bytes read")
@@ -1257,8 +1279,8 @@ func Test_Store_ScanBuckets(t *testing.T) {
 						if err != nil {
 							return err
 						}
-						for it.Next() {
-							_ = it.KeyView()
+						for k, _ := it.Next(); k != nil; k, _ = it.Next() {
+							_ = k
 						}
 
 						return errors.Join(it.Err(), it.Close())
@@ -1590,7 +1612,7 @@ func BenchmarkCursor_Seek(b *testing.B) {
 	b.Cleanup(func() { _ = it.Close() })
 
 	for i := range count {
-		if !it.Seek(keys[i]) {
+		if k, _ := it.Seek(keys[i]); k == nil {
 			b.Fatalf("warmup Seek failed: %v", it.Err())
 		}
 	}
@@ -1599,10 +1621,12 @@ func BenchmarkCursor_Seek(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if !it.Seek(keys[i%count]) {
+		var k, v = it.Seek(keys[i%count])
+		if k == nil {
 			b.Fatalf("Seek failed: %v", it.Err())
 		}
-		total += len(it.KeyView()) + len(it.ValueView())
+
+		total += len(k) + len(v)
 	}
 
 	if total == 0 {
@@ -1642,7 +1666,7 @@ func BenchmarkBucket_Cursor_Seek(b *testing.B) {
 	b.Cleanup(func() { _ = it.Close() })
 
 	for i := range count {
-		if !it.Seek(keys[i]) {
+		if k, _ := it.Seek(keys[i]); k == nil {
 			b.Fatalf("warmup Seek failed: %v", it.Err())
 		}
 	}
@@ -1651,10 +1675,12 @@ func BenchmarkBucket_Cursor_Seek(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if !it.Seek(keys[i%count]) {
+		var k, v = it.Seek(keys[i%count])
+		if k == nil {
 			b.Fatalf("Seek failed: %v", it.Err())
 		}
-		total += len(it.KeyView()) + len(it.ValueView())
+
+		total += len(k) + len(v)
 	}
 
 	if total == 0 {
@@ -1690,8 +1716,8 @@ func assertBucketValue(t *testing.T, b *Bucket, key, want []byte) {
 func collectCursorKeys(t *testing.T, it *Cursor) (keys []string) {
 	t.Helper()
 
-	for it.Next() {
-		keys = append(keys, string(it.KeyView()))
+	for k, _ := it.Next(); k != nil; k, _ = it.Next() {
+		keys = append(keys, string(k))
 	}
 
 	if err := errors.Join(it.Err(), it.Close()); err != nil {
@@ -1735,8 +1761,8 @@ func Test_Bucket_LastAndPrev(t *testing.T) {
 
 	var collectReverse = func(t *testing.T, it *Cursor) (pairs []string) {
 		t.Helper()
-		for ok := it.Last(); ok; ok = it.Prev() {
-			pairs = append(pairs, string(it.KeyView())+"="+string(it.ValueView()))
+		for k, v := it.Last(); k != nil; k, v = it.Prev() {
+			pairs = append(pairs, string(k)+"="+string(v))
 		}
 
 		if err := errors.Join(it.Err(), it.Close()); err != nil {
@@ -1792,14 +1818,16 @@ func Test_Bucket_LastAndPrev(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = it.Close() })
 
-		if !it.Seek([]byte("p-1")) || string(it.KeyView()) != "p-1" {
-			t.Fatalf("Seek(p-1) = (%q, %v)", it.KeyView(), it.Err())
+		if k, _ := it.Seek([]byte("p-1")); k == nil || string(k) != "p-1" {
+			t.Fatalf("Seek(p-1) = (%q, %v)", k, it.Err())
 		}
-		if !it.Prev() || string(it.KeyView()) != "a" {
-			t.Fatalf("Prev() = (%q, %v)", it.KeyView(), it.Err())
+
+		if k, _ := it.Prev(); k == nil || string(k) != "a" {
+			t.Fatalf("Prev() = (%q, %v)", k, it.Err())
 		}
-		if it.Prev() || it.Err() != nil {
-			t.Fatalf("Prev before start = true or err=%v", it.Err())
+
+		if k, _ := it.Prev(); k != nil || it.Err() != nil {
+			t.Fatalf("Prev before start = %q or err=%v", k, it.Err())
 		}
 
 		if it, err = b.Scan([]byte("a"), []byte("z")); err != nil {
@@ -1807,17 +1835,426 @@ func Test_Bucket_LastAndPrev(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = it.Close() })
 
-		if !it.Last() || string(it.KeyView()) != "p-2" {
-			t.Fatalf("Last() = (%q, %v)", it.KeyView(), it.Err())
+		if k, _ := it.Last(); k == nil || string(k) != "p-2" {
+			t.Fatalf("Last() = (%q, %v)", k, it.Err())
 		}
-		if !it.Prev() || string(it.KeyView()) != "p-1" {
-			t.Fatalf("Prev() = (%q, %v)", it.KeyView(), it.Err())
+
+		if k, _ := it.Prev(); k == nil || string(k) != "p-1" {
+			t.Fatalf("Prev() = (%q, %v)", k, it.Err())
 		}
-		if !it.Next() || string(it.KeyView()) != "p-2" {
-			t.Fatalf("Next() = (%q, %v)", it.KeyView(), it.Err())
+
+		if k, _ := it.Next(); k == nil || string(k) != "p-2" {
+			t.Fatalf("Next() = (%q, %v)", k, it.Err())
 		}
-		if it.Next() || it.Err() != nil {
-			t.Fatalf("Next past end = true or err=%v", it.Err())
+
+		if k, _ := it.Next(); k != nil || it.Err() != nil {
+			t.Fatalf("Next past end = %q or err=%v", k, it.Err())
 		}
 	})
+}
+
+func Test_DeleteBucket(t *testing.T) {
+	var dir = t.TempDir()
+	var s = openTestStore(t, dir)
+
+	var seed = func(t *testing.T) {
+		t.Helper()
+		if err := s.Put([]byte("rk"), []byte("rv")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.Bucket("a").Put([]byte("k1"), []byte("v1")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.Bucket("a", "sub").Put([]byte("sk1"), []byte("sv1")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.Bucket("a", "sub", "deep").Put([]byte("dk1"), []byte("dv1")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.Bucket("a", "sib").Put([]byte("sibk"), []byte("sibv")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.Bucket("aa").Put([]byte("aak"), []byte("aav")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.Bucket("b").Put([]byte("bk"), []byte("bv")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	seed(t)
+
+	// Calling DeleteBucket with no args on Store/Tx is a safe no-op.
+	if err := s.DeleteBucket(); err != nil {
+		t.Fatalf("Store.DeleteBucket() = %v, want nil", err)
+	}
+
+	if err := s.Update(func(tx *Tx) error {
+		return tx.DeleteBucket()
+	}); err != nil {
+		t.Fatalf("Tx.DeleteBucket() = %v, want nil", err)
+	}
+
+	if got, err := s.Get([]byte("rk")); err != nil || string(got) != "rv" {
+		t.Fatalf("root key after no-op DeleteBucket = (%q, %v)", got, err)
+	}
+
+	// Read-only Tx rejects DeleteBucket.
+	if err := s.View(func(tx *Tx) error {
+		if err := tx.DeleteBucket("a"); !errors.Is(err, ErrTxNotWritable) {
+			return fmt.Errorf("Tx.DeleteBucket on read-only = %v, want ErrTxNotWritable", err)
+		}
+
+		if err := tx.Bucket("a").DeleteBucket("sub"); !errors.Is(err, ErrTxNotWritable) {
+			return fmt.Errorf("TxBucket.DeleteBucket on read-only = %v, want ErrTxNotWritable", err)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rollback preserves committed bucket data.
+	var wantRollback = errors.New("rollback")
+	if err := s.Update(func(tx *Tx) error {
+		if err := tx.DeleteBucket("a"); err != nil {
+			return err
+		}
+
+		if _, err := tx.Bucket("a").Get([]byte("k1")); !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("RYOW Get after DeleteBucket = %v, want ErrNotFound", err)
+		}
+
+		return wantRollback
+	}); !errors.Is(err, wantRollback) {
+		t.Fatalf("Update rollback err = %v, want %v", err, wantRollback)
+	}
+
+	if got, err := s.Bucket("a", "sub", "deep").Get([]byte("dk1")); err != nil || string(got) != "dv1" {
+		t.Fatalf("deep key after rollback = (%q, %v)", got, err)
+	}
+
+	// Tx.DeleteBucket clears both committed and uncommitted buffered writes, and allows re-Put.
+	if err := s.Update(func(tx *Tx) error {
+		if err := tx.Bucket("a", "sub").Put([]byte("buffered"), []byte("tmp")); err != nil {
+			return err
+		}
+
+		if err := tx.Bucket("a").DeleteBucket("sub"); err != nil {
+			return err
+		}
+
+		if _, err := tx.Bucket("a", "sub").Get([]byte("sk1")); !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("committed sub key still visible: %v", err)
+		}
+
+		if _, err := tx.Bucket("a", "sub").Get([]byte("buffered")); !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("buffered sub key still visible: %v", err)
+		}
+
+		if _, err := tx.Bucket("a", "sub", "deep").Get([]byte("dk1")); !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("deep sub key still visible: %v", err)
+		}
+
+		// Parent and sibling sub-bucket remain intact.
+		if got, err := tx.Bucket("a").Get([]byte("k1")); err != nil || string(got) != "v1" {
+			return fmt.Errorf("parent key = (%q, %v)", got, err)
+		}
+
+		if got, err := tx.Bucket("a", "sib").Get([]byte("sibk")); err != nil || string(got) != "sibv" {
+			return fmt.Errorf("sibling sub key = (%q, %v)", got, err)
+		}
+
+		// Re-Put into deleted bucket within the same Tx.
+		return tx.Bucket("a", "sub").Put([]byte("fresh"), []byte("new"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := s.Bucket("a", "sub").Get([]byte("fresh")); err != nil || string(got) != "new" {
+		t.Fatalf("fresh key after commit = (%q, %v)", got, err)
+	}
+
+	if _, err := s.Bucket("a", "sub").Get([]byte("sk1")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted sk1 = %v, want ErrNotFound", err)
+	}
+
+	// Bucket.DeleteBucket() deletes self and descendants without touching siblings ("aa", "b") or root.
+	if err := s.Bucket("a").DeleteBucket(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.Bucket("a").Get([]byte("k1")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a/k1 = %v, want ErrNotFound", err)
+	}
+
+	if _, err := s.Bucket("a", "sub").Get([]byte("fresh")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a/sub/fresh = %v, want ErrNotFound", err)
+	}
+
+	if _, err := s.Bucket("a", "sib").Get([]byte("sibk")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a/sib/sibk = %v, want ErrNotFound", err)
+	}
+
+	if got, err := s.Bucket("aa").Get([]byte("aak")); err != nil || string(got) != "aav" {
+		t.Fatalf("aa/aak = (%q, %v), want aav", got, err)
+	}
+
+	if got, err := s.Bucket("b").Get([]byte("bk")); err != nil || string(got) != "bv" {
+		t.Fatalf("b/bk = (%q, %v), want bv", got, err)
+	}
+
+	if got, err := s.Get([]byte("rk")); err != nil || string(got) != "rv" {
+		t.Fatalf("root rk = (%q, %v), want rv", got, err)
+	}
+
+	// Store.DeleteBucket removes "b" and is idempotent on absent buckets.
+	if err := s.DeleteBucket("b"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.DeleteBucket("does-not-exist"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify durability across reopen.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Closed store and nil/detached bucket error paths.
+	if err := s.DeleteBucket("aa"); !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed Store.DeleteBucket = %v, want ErrClosed", err)
+	}
+
+	var nilBucket *Bucket
+	if err := nilBucket.DeleteBucket("aa"); !errors.Is(err, ErrClosed) {
+		t.Fatalf("nil Bucket.DeleteBucket = %v, want ErrClosed", err)
+	}
+
+	var nilTxBucket *TxBucket
+	if err := nilTxBucket.DeleteBucket("aa"); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("nil TxBucket.DeleteBucket = %v, want ErrTxClosed", err)
+	}
+
+	s = openTestStore(t, dir)
+	if _, err := s.Bucket("a").Get([]byte("k1")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reopened a/k1 = %v, want ErrNotFound", err)
+	}
+
+	if _, err := s.Bucket("b").Get([]byte("bk")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("reopened b/bk = %v, want ErrNotFound", err)
+	}
+
+	if got, err := s.Bucket("aa").Get([]byte("aak")); err != nil || string(got) != "aav" {
+		t.Fatalf("reopened aa/aak = (%q, %v), want aav", got, err)
+	}
+}
+
+func Test_ForEach(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	for _, kv := range [][2]string{{"k2", "v2"}, {"k1", "v1"}, {"k3", "v3"}} {
+		if err := s.Put([]byte(kv[0]), []byte("root-"+kv[1])); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.Bucket("users").Put([]byte(kv[0]), []byte("bkt-"+kv[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Sub-bucket entries must not leak into parent ForEach.
+	if err := s.Bucket("users", "meta").Put([]byte("k0"), []byte("child")); err != nil {
+		t.Fatal(err)
+	}
+
+	var collect = func(forEach func(func(k, v []byte) error) error) (out []string) {
+		t.Helper()
+		if err := forEach(func(k, v []byte) error {
+			out = append(out, string(k)+"="+string(v))
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		return out
+	}
+
+	if got := collect(s.ForEach); !slices.Equal(got, []string{"k1=root-v1", "k2=root-v2", "k3=root-v3"}) {
+		t.Fatalf("Store.ForEach = %q", got)
+	}
+
+	if got := collect(s.Bucket("users").ForEach); !slices.Equal(got, []string{"k1=bkt-v1", "k2=bkt-v2", "k3=bkt-v3"}) {
+		t.Fatalf("Bucket.ForEach = %q", got)
+	}
+
+	// Early stop error propagation.
+	var stopErr = errors.New("stop")
+	var seen int
+	if err := s.Bucket("users").ForEach(func(k, v []byte) error {
+		seen++
+		return stopErr
+	}); !errors.Is(err, stopErr) || seen != 1 {
+		t.Fatalf("early stop = (%v, seen=%d), want (%v, 1)", err, seen, stopErr)
+	}
+
+	// Nil callback is a safe no-op.
+	if err := s.ForEach(nil); err != nil {
+		t.Fatalf("Store.ForEach(nil) = %v, want nil", err)
+	}
+
+	// Tx and TxBucket RYOW visibility + early stop + nil fn.
+	if err := s.Update(func(tx *Tx) error {
+		if err := tx.Delete([]byte("k2")); err != nil {
+			return err
+		}
+
+		if err := tx.Put([]byte("k4"), []byte("root-v4")); err != nil {
+			return err
+		}
+
+		if err := tx.Bucket("users").Delete([]byte("k1")); err != nil {
+			return err
+		}
+
+		if err := tx.Bucket("users").Put([]byte("k4"), []byte("bkt-v4")); err != nil {
+			return err
+		}
+
+		if err := tx.ForEach(nil); err != nil {
+			return err
+		}
+
+		if got := collect(tx.ForEach); !slices.Equal(got, []string{"k1=root-v1", "k3=root-v3", "k4=root-v4"}) {
+			return fmt.Errorf("Tx.ForEach = %q", got)
+		}
+
+		if got := collect(tx.Bucket("users").ForEach); !slices.Equal(got, []string{"k2=bkt-v2", "k3=bkt-v3", "k4=bkt-v4"}) {
+			return fmt.Errorf("TxBucket.ForEach = %q", got)
+		}
+
+		if err := tx.Bucket("users").ForEach(func(k, v []byte) error {
+			return stopErr
+		}); !errors.Is(err, stopErr) {
+			return fmt.Errorf("TxBucket.ForEach stop = %v, want %v", err, stopErr)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Closed/nil receiver error paths.
+	var nilBucket *Bucket
+	if err := nilBucket.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, ErrClosed) {
+		t.Fatalf("nil Bucket.ForEach = %v, want ErrClosed", err)
+	}
+
+	var nilTxBucket *TxBucket
+	if err := nilTxBucket.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("nil TxBucket.ForEach = %v, want ErrTxClosed", err)
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed Store.ForEach = %v, want ErrClosed", err)
+	}
+}
+
+func Test_DeleteBucketAndForEach_ErrorPaths(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	for i := range 200 {
+		var key = []byte(fmt.Sprintf("k/%04d", i))
+		if err := s.Bucket("multi").Put(key, []byte("val")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Closed Tx and nil Tx error paths.
+	var closedTx *Tx
+	if err := s.View(func(tx *Tx) error {
+		closedTx = tx
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := closedTx.DeleteBucket("multi"); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("closed Tx.DeleteBucket = %v, want ErrTxClosed", err)
+	}
+
+	if err := closedTx.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("closed Tx.ForEach = %v, want ErrTxClosed", err)
+	}
+
+	var nilTx *Tx
+	if err := nilTx.DeleteBucket("multi"); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("nil Tx.DeleteBucket = %v, want ErrTxClosed", err)
+	}
+
+	if err := nilTx.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("nil Tx.ForEach = %v, want ErrTxClosed", err)
+	}
+
+	// Injected read errors on MakeIterator (Store.ForEach, Tx.ForEach, Tx.DeleteBucket).
+	var (
+		g        = s.live.Load().generation
+		origRead = g.read
+		wantErr  = errors.New("injected read error")
+	)
+
+	g.read = func(uint64) (*disk.Page, error) {
+		return nil, wantErr
+	}
+	defer func() { g.read = origRead }()
+
+	if err := s.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, wantErr) {
+		t.Fatalf("Store.ForEach read err = %v, want %v", err, wantErr)
+	}
+
+	if err := s.View(func(tx *Tx) error {
+		if err := tx.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, wantErr) {
+			return fmt.Errorf("Tx.ForEach read err = %v, want %v", err, wantErr)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Update(func(tx *Tx) error {
+		if err := tx.DeleteBucket("multi"); !errors.Is(err, wantErr) {
+			return fmt.Errorf("Tx.DeleteBucket MakeIterator err = %v, want %v", err, wantErr)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Injected read error mid-iteration during Tx.DeleteBucket (it.Next leaf transition).
+	var reads int
+	g.read = func(offset uint64) (*disk.Page, error) {
+		reads++
+		if reads > 2 {
+			return nil, wantErr
+		}
+
+		return origRead(offset)
+	}
+
+	if err := s.Update(func(tx *Tx) error {
+		return tx.DeleteBucket("multi")
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("Tx.DeleteBucket Next err = %v, want %v", err, wantErr)
+	}
 }

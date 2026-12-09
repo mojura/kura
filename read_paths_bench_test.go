@@ -317,10 +317,11 @@ func verifyKuraViewScan(s *Store, d benchmarkDataset, start, end int) (err error
 	}()
 
 	var index = start
-	for it.Next() {
-		if index >= end || !bytes.Equal(it.KeyView(), d.mutations[index].Key) || !bytes.Equal(it.ValueView(), d.value(index)) {
+	for k, v := it.Next(); k != nil; k, v = it.Next() {
+		if index >= end || !bytes.Equal(k, d.mutations[index].Key) || !bytes.Equal(v, d.value(index)) {
 			return fmt.Errorf("unexpected view entry at key %d", index)
 		}
+
 		index++
 	}
 

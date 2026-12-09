@@ -109,6 +109,31 @@ func (b *Bucket) Delete(key []byte) (err error) {
 	return b.store.deletePrefixed(b.prefix, key)
 }
 
+// DeleteBucket atomically removes all keys and nested sub-buckets under the
+// target bucket path (b itself when name is empty, or a nested sub-bucket
+// under b when name segments are provided), with durability governed by
+// Options.SyncMode. Deleting an absent or empty bucket succeeds.
+func (b *Bucket) DeleteBucket(name ...string) (err error) {
+	if b == nil || b.store == nil {
+		return ErrClosed
+	}
+
+	return b.store.deleteBucketPrefixed(encodeBucketPrefix(b.prefix, name...))
+}
+
+// ForEach invokes fn for each direct entry in the bucket in ascending key
+// order from one committed snapshot. The key and value slices passed to fn are
+// read-only views valid only during the callback; copy them if they must
+// outlive fn. It stops immediately and returns the error if fn returns a
+// non-nil error.
+func (b *Bucket) ForEach(fn func(key, value []byte) error) (err error) {
+	if b == nil || b.store == nil {
+		return ErrClosed
+	}
+
+	return b.store.forEachPrefixed(b.prefix, fn)
+}
+
 // Read invokes fn with a scoped io.ReadSeeker over the value for key in the
 // bucket. The reader is invalidated before Read returns. It returns ErrNotFound
 // when the key is absent.

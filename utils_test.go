@@ -66,13 +66,14 @@ func assertStoreContents(t *testing.T, s *Store, want map[string][]byte) {
 		}
 	}()
 	for i, key := range keys {
-		if !it.Next() || string(it.Key()) != key || !bytes.Equal(it.Value(), want[key]) {
+		if k, _ := it.Next(); k == nil || string(it.Key()) != key || !bytes.Equal(it.Value(), want[key]) {
 			t.Fatalf("scan entry %d does not match the sorted model (error %v)", i, it.Err())
 		}
+
 		assertStoreValue(t, s, []byte(key), want[key])
 	}
 
-	if it.Next() || it.Err() != nil {
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("expected scan exhaustion, got extra entry or error %v", it.Err())
 	}
 }

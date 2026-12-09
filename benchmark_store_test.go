@@ -37,7 +37,7 @@ func (s *kuraBenchmarkStore) scan(start, end []byte, visit func(key, value []byt
 	}
 	defer func() { err = errors.Join(err, it.Close()) }()
 
-	for it.Next() {
+	for k, _ := it.Next(); k != nil; k, _ = it.Next() {
 		if err = visit(it.Key(), it.Value()); err != nil {
 			return err
 		}

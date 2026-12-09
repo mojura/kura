@@ -43,7 +43,7 @@ func benchmarkCursor(b *testing.B, d benchmarkDataset, s *Store, width int) {
 			b.Fatal(err)
 		}
 		var count int
-		for c.Next() {
+		for k, _ := c.Next(); k != nil; k, _ = c.Next() {
 			count++
 		}
 

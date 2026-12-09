@@ -31,9 +31,10 @@ func Test_Store_BackupToDir_EmptyAndPopulated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if it.Next() {
+	if k, _ := it.Next(); k != nil {
 		t.Fatalf("empty backup unexpectedly contained key %q", it.Key())
 	}
+
 	if err = it.Err(); err != nil {
 		t.Fatalf("empty backup scan err: %v", err)
 	}

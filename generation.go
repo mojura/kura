@@ -392,11 +392,12 @@ func (g *generation) rebuild(c *Cursor, closing *atomic.Bool) (root uint64, err 
 		return slab[start : start+len(src) : start+len(src)]
 	}
 
-	for c.Next() {
+	for k, _ := c.Next(); k != nil; k, _ = c.Next() {
 		count++
 		if closing != nil && count&255 == 0 && closing.Load() {
 			return 0, ErrClosed
 		}
+
 		if err = g.addRecord(&builder, &batch, c, cloneBytes); err != nil {
 			return 0, err
 		}

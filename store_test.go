@@ -353,12 +353,12 @@ func Test_Store_BranchGrowthAndCollapse(t *testing.T) {
 	}
 
 	for i, key := range keys[:len(initial)] {
-		if !it.Next() || !bytes.Equal(it.Key(), key) || !bytes.Equal(it.Value(), inline) {
+		if k, _ := it.Next(); k == nil || !bytes.Equal(it.Key(), key) || !bytes.Equal(it.Value(), inline) {
 			t.Fatalf("snapshot entry %d changed after the branch edit: %v", i, it.Err())
 		}
 	}
 
-	if it.Next() || it.Err() != nil {
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("snapshot did not exhaust at the original end: %v", it.Err())
 	}
 	if err = s.Close(); err != nil {
@@ -470,10 +470,11 @@ func Test_Store_GetDuringGenerationChanges(t *testing.T) {
 	if refs := old.refCount(); refs != 1 || old.closed.Load() {
 		t.Fatalf("retired generation has %d references (closed=%t), want cursor only", refs, old.closed.Load())
 	}
-	if !it.Next() || !bytes.Equal(it.Key(), key) || !bytes.Equal(it.Value(), before) {
+	if k, _ := it.Next(); k == nil || !bytes.Equal(it.Key(), key) || !bytes.Equal(it.Value(), before) {
 		t.Fatalf("pinned cursor lost the original value: %v", it.Err())
 	}
-	if it.Next() || it.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
+
+	if k, _ := it.Next(); k != nil || it.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
 		t.Fatalf("cursor did not exhaust and release the generation: %v", it.Err())
 	}
 }
@@ -553,7 +554,8 @@ func Test_Store_VerifyValueChecksum(t *testing.T) {
 			if scanErr != nil {
 				t.Fatal(scanErr)
 			}
-			var hasNext = it.Next()
+			var k, _ = it.Next()
+			var hasNext = k != nil
 			var scanVal = it.Value()
 			scanErr = errors.Join(it.Err(), it.Close())
 
@@ -600,7 +602,7 @@ func Test_Store_VerifyValueChecksum(t *testing.T) {
 			if it, err = s.Scan(nil, nil); err != nil {
 				t.Fatal(err)
 			}
-			if it.Next() || !errors.Is(errors.Join(it.Err(), it.Close()), valuelog.ErrInvalidRecord) {
+			if k, _ := it.Next(); k != nil || !errors.Is(errors.Join(it.Err(), it.Close()), valuelog.ErrInvalidRecord) {
 				t.Fatalf("Scan on corrupted key did not return ErrInvalidRecord: %v", it.Err())
 			}
 		})
@@ -966,7 +968,7 @@ func Test_Store_ErrorPathsNoFDOrGoroutineOrMmapLeaks(t *testing.T) {
 								}
 								return
 							}
-							for it.Next() {
+							for k, _ := it.Next(); k != nil; k, _ = it.Next() {
 							}
 
 							if closeErr := errors.Join(it.Err(), it.Close()); closeErr != nil {
