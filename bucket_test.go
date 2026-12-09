@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/tree"
 	"github.com/mojura/kura/internal/valuelog"
 )
@@ -2136,5 +2137,94 @@ func Test_ForEach(t *testing.T) {
 
 	if err := s.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed Store.ForEach = %v, want ErrClosed", err)
+	}
+}
+
+func Test_DeleteBucketAndForEach_ErrorPaths(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	for i := range 200 {
+		var key = []byte(fmt.Sprintf("k/%04d", i))
+		if err := s.Bucket("multi").Put(key, []byte("val")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Closed Tx and nil Tx error paths.
+	var closedTx *Tx
+	if err := s.View(func(tx *Tx) error {
+		closedTx = tx
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := closedTx.DeleteBucket("multi"); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("closed Tx.DeleteBucket = %v, want ErrTxClosed", err)
+	}
+
+	if err := closedTx.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("closed Tx.ForEach = %v, want ErrTxClosed", err)
+	}
+
+	var nilTx *Tx
+	if err := nilTx.DeleteBucket("multi"); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("nil Tx.DeleteBucket = %v, want ErrTxClosed", err)
+	}
+
+	if err := nilTx.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("nil Tx.ForEach = %v, want ErrTxClosed", err)
+	}
+
+	// Injected read errors on MakeIterator (Store.ForEach, Tx.ForEach, Tx.DeleteBucket).
+	var (
+		g        = s.live.Load().generation
+		origRead = g.read
+		wantErr  = errors.New("injected read error")
+	)
+
+	g.read = func(uint64) (*disk.Page, error) {
+		return nil, wantErr
+	}
+	defer func() { g.read = origRead }()
+
+	if err := s.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, wantErr) {
+		t.Fatalf("Store.ForEach read err = %v, want %v", err, wantErr)
+	}
+
+	if err := s.View(func(tx *Tx) error {
+		if err := tx.ForEach(func(k, v []byte) error { return nil }); !errors.Is(err, wantErr) {
+			return fmt.Errorf("Tx.ForEach read err = %v, want %v", err, wantErr)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Update(func(tx *Tx) error {
+		if err := tx.DeleteBucket("multi"); !errors.Is(err, wantErr) {
+			return fmt.Errorf("Tx.DeleteBucket MakeIterator err = %v, want %v", err, wantErr)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Injected read error mid-iteration during Tx.DeleteBucket (it.Next leaf transition).
+	var reads int
+	g.read = func(offset uint64) (*disk.Page, error) {
+		reads++
+		if reads > 2 {
+			return nil, wantErr
+		}
+
+		return origRead(offset)
+	}
+
+	if err := s.Update(func(tx *Tx) error {
+		return tx.DeleteBucket("multi")
+	}); !errors.Is(err, wantErr) {
+		t.Fatalf("Tx.DeleteBucket Next err = %v, want %v", err, wantErr)
 	}
 }
