@@ -399,9 +399,13 @@ func (tx *Tx) deleteBucketPrefixed(prefix []byte) (err error) {
 	}
 
 	for {
-		var entry, found, iterErr = it.Next()
-		if iterErr != nil {
-			return iterErr
+		var (
+			entry tree.Entry
+			found bool
+		)
+
+		if entry, found, err = it.Next(); err != nil {
+			return err
 		}
 		if !found || (subtreeEnd != nil && bytes.Compare(entry.Key, subtreeEnd) >= 0) {
 			break

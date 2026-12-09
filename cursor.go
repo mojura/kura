@@ -460,21 +460,21 @@ func (c *Cursor) loadBasePrev() (err error) {
 }
 
 // KeyView returns a read-only view of the key at the current entry. The slice
-// is valid until the next call to Next, Prev, Seek, Last, or Close and must not
-// be modified.
+// is valid until the next call to First, Last, Seek, Next, Prev, or Close and
+// must not be modified.
 func (c *Cursor) KeyView() (key []byte) {
 	return c.keyView
 }
 
 // ValueView returns a read-only view of the value at the current entry. The
-// slice is valid until the next call to Next, Prev, Seek, Last, or Close and
-// must not be modified.
+// slice is valid until the next call to First, Last, Seek, Next, Prev, or
+// Close and must not be modified.
 func (c *Cursor) ValueView() (value []byte) {
 	return c.valueView
 }
 
 // Key returns a caller-owned copy of the key at the current entry, or nil
-// before Next, Seek, or Last succeeds or after scanning ends.
+// before First, Last, Seek, or Next succeeds or after scanning ends.
 func (c *Cursor) Key() (key []byte) {
 	if c.keyView == nil && c.valueView == nil {
 		return nil
@@ -487,7 +487,7 @@ func (c *Cursor) Key() (key []byte) {
 }
 
 // Value returns a caller-owned copy of the value at the current entry, or nil
-// before Next, Seek, or Last succeeds or after scanning ends.
+// before First, Last, Seek, or Next succeeds or after scanning ends.
 func (c *Cursor) Value() (value []byte) {
 	if c.keyView == nil && c.valueView == nil {
 		return nil
