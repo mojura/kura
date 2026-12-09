@@ -182,6 +182,27 @@ func findOverlayIndex(overlay []txOverlayEntry, target []byte) (idx int) {
 	return lo
 }
 
+func comparePrefixed(raw, prefix, suffix []byte) (cmp int) {
+	if len(prefix) == 0 {
+		return bytes.Compare(raw, suffix)
+	}
+
+	var pLen = len(prefix)
+	if len(raw) < pLen {
+		if cmp = bytes.Compare(raw, prefix[:len(raw)]); cmp != 0 {
+			return cmp
+		}
+
+		return -1
+	}
+
+	if cmp = bytes.Compare(raw[:pLen], prefix); cmp != 0 {
+		return cmp
+	}
+
+	return bytes.Compare(raw[pLen:], suffix)
+}
+
 func nextEpochTag(cur uint64) (tag uint64) {
 	tag = (cur + epochTagStep) &^ epochSealedBit
 	if tag == 0 {

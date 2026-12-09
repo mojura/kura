@@ -336,3 +336,299 @@ func Test_Cursor_corruptDescentAndNext(t *testing.T) {
 		}
 	})
 }
+
+func Test_Cursor_Prev(t *testing.T) {
+	var read, root, cells = makeCursorFixture(t)
+	const (
+		first = disk.DataStart
+		page  = disk.PageSize
+	)
+
+	var tests = []struct {
+		name  string
+		setup func(*Cursor) error
+		from  int
+		loads []uint64
+	}{
+		{
+			name:  "SeekLast full backward",
+			setup: func(c *Cursor) error { return c.SeekLast(root) },
+			from:  len(cells) - 1,
+			loads: []uint64{root, first + 5*page, first + 3*page, first + 2*page, first + 4*page, first + page, first},
+		},
+		{
+			name:  "past end",
+			setup: func(c *Cursor) error { return c.Seek(root, []byte{0xff}) },
+			from:  len(cells) - 1,
+			loads: []uint64{root, first + 5*page, first + 3*page, first + 2*page, first + 4*page, first + page, first},
+		},
+		{
+			name:  "subtree boundary",
+			setup: func(c *Cursor) error { return c.Seek(root, cells[32].key) },
+			from:  31,
+			loads: []uint64{root, first + 5*page, first + 2*page, first + 4*page, first + page, first},
+		},
+		{
+			name:  "leaf boundary",
+			setup: func(c *Cursor) error { return c.Seek(root, cells[16].key) },
+			from:  15,
+			loads: []uint64{root, first + 4*page, first + page, first},
+		},
+		{
+			name:  "gap between subtrees",
+			setup: func(c *Cursor) error { return c.Seek(root, []byte{0x7d}) },
+			from:  31,
+			loads: []uint64{root, first + 4*page, first + page, first},
+		},
+		{
+			name:  "before first",
+			setup: func(c *Cursor) error { return c.Seek(root, nil) },
+			from:  -1,
+			loads: []uint64{root, first + 4*page, first},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var loads []uint64
+			var c = Cursor{
+				read: func(offset uint64) (*disk.Page, error) {
+					loads = append(loads, offset)
+					return read(offset)
+				},
+			}
+
+			if err := tt.setup(&c); err != nil {
+				t.Fatal(err)
+			}
+
+			for i := tt.from; i >= 0; i-- {
+				var want = cells[i]
+				var got, found, err = c.Prev()
+				if err != nil || !found || !bytes.Equal(got.Key, want.key) || !bytes.Equal(got.Value, want.value) || got.Ref != want.ref {
+					t.Fatalf("prev entry %d (%x) = %+v, %t, %v", i, want.key, got, found, err)
+				}
+			}
+
+			for range 2 {
+				if _, found, err := c.Prev(); err != nil || found {
+					t.Fatalf("exhausted cursor Prev() returned found=%t, error=%v", found, err)
+				}
+			}
+
+			if !slices.Equal(loads, tt.loads) {
+				t.Fatalf("loaded pages %v, want %v", loads, tt.loads)
+			}
+		})
+	}
+}
+
+func Test_Cursor_SeekLastAndPrevEdgeTrees(t *testing.T) {
+	t.Run("empty tree root zero", func(t *testing.T) {
+		var c = Cursor{
+			read: func(uint64) (*disk.Page, error) {
+				t.Fatal("unexpected read on empty tree")
+				return nil, nil
+			},
+		}
+
+		if err := c.SeekLast(0); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := c.Prev(); err != nil || found {
+			t.Fatalf("Prev on empty tree = (%t, %v), want (false, nil)", found, err)
+		}
+		if _, found, err := c.Next(); err != nil || found {
+			t.Fatalf("Next on empty tree = (%t, %v), want (false, nil)", found, err)
+		}
+	})
+
+	t.Run("empty leaf root", func(t *testing.T) {
+		var p disk.Page
+		packTestNode(t, &p, nodeLeaf, nil)
+		var c = Cursor{
+			read: func(uint64) (*disk.Page, error) {
+				return &p, nil
+			},
+		}
+
+		if err := c.SeekLast(disk.DataStart); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := c.Prev(); err != nil || found {
+			t.Fatalf("Prev on empty leaf = (%t, %v), want (false, nil)", found, err)
+		}
+	})
+
+	t.Run("single entry leaf", func(t *testing.T) {
+		var p disk.Page
+		packTestNode(t, &p, nodeLeaf, []cell{{key: []byte("only"), value: []byte("val")}})
+		var c, err = MakeCursor(func(uint64) (*disk.Page, error) {
+			return &p, nil
+		}, disk.DataStart, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err = c.SeekLast(disk.DataStart); err != nil {
+			t.Fatal(err)
+		}
+
+		var got, found, prevErr = c.Prev()
+		if prevErr != nil || !found || string(got.Key) != "only" || string(got.Value) != "val" {
+			t.Fatalf("Prev = (%+v, %t, %v)", got, found, prevErr)
+		}
+		if _, found, prevErr = c.Prev(); prevErr != nil || found {
+			t.Fatalf("second Prev = (%t, %v), want (false, nil)", found, prevErr)
+		}
+		if got, found, prevErr = c.Next(); prevErr != nil || !found || string(got.Key) != "only" {
+			t.Fatalf("Next after Prev exhaustion = (%+v, %t, %v)", got, found, prevErr)
+		}
+	})
+}
+
+func Test_Cursor_DirectionSwitch(t *testing.T) {
+	var read, root, cells = makeCursorFixture(t)
+	var c, err = MakeCursor(read, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Walk forward past leaf and subtree boundaries, then reverse across them.
+	if err = c.Seek(root, cells[14].key); err != nil {
+		t.Fatal(err)
+	}
+
+	var wantIdx = []int{14, 15, 16, 17}
+	for _, idx := range wantIdx {
+		var got, found, nextErr = c.Next()
+		if nextErr != nil || !found || !bytes.Equal(got.Key, cells[idx].key) {
+			t.Fatalf("Next(%d) = (%x, %t, %v)", idx, got.Key, found, nextErr)
+		}
+	}
+
+	for _, idx := range []int{17, 16, 15, 14} {
+		var got, found, prevErr = c.Prev()
+		if prevErr != nil || !found || !bytes.Equal(got.Key, cells[idx].key) {
+			t.Fatalf("Prev(%d) = (%x, %t, %v)", idx, got.Key, found, prevErr)
+		}
+	}
+
+	for _, idx := range []int{14, 15, 16} {
+		var got, found, nextErr = c.Next()
+		if nextErr != nil || !found || !bytes.Equal(got.Key, cells[idx].key) {
+			t.Fatalf("Next again(%d) = (%x, %t, %v)", idx, got.Key, found, nextErr)
+		}
+	}
+
+	// Exhausting Next() preserves stack so Prev() still traverses all leaves backward.
+	if err = c.Seek(root, cells[62].key); err != nil {
+		t.Fatal(err)
+	}
+	for _, idx := range []int{62, 63} {
+		var got, found, nextErr = c.Next()
+		if nextErr != nil || !found || !bytes.Equal(got.Key, cells[idx].key) {
+			t.Fatalf("tail Next(%d) = (%x, %t, %v)", idx, got.Key, found, nextErr)
+		}
+	}
+	if _, found, nextErr := c.Next(); nextErr != nil || found {
+		t.Fatalf("tail Next exhaustion = (%t, %v), want (false, nil)", found, nextErr)
+	}
+	for i := len(cells) - 1; i >= 0; i-- {
+		var got, found, prevErr = c.Prev()
+		if prevErr != nil || !found || !bytes.Equal(got.Key, cells[i].key) {
+			t.Fatalf("Prev after Next exhaustion at %d = (%x, %t, %v)", i, got.Key, found, prevErr)
+		}
+	}
+	if _, found, prevErr := c.Prev(); prevErr != nil || found {
+		t.Fatalf("start Prev exhaustion = (%t, %v), want (false, nil)", found, prevErr)
+	}
+
+	// Exhausting Prev() preserves stack so Next() still traverses all leaves forward.
+	for i := range cells {
+		var got, found, nextErr = c.Next()
+		if nextErr != nil || !found || !bytes.Equal(got.Key, cells[i].key) {
+			t.Fatalf("Next after Prev exhaustion at %d = (%x, %t, %v)", i, got.Key, found, nextErr)
+		}
+	}
+
+	// Zero-allocation check for SeekLast + Prev + Next once stack capacity is warmed.
+	var allocs = testing.AllocsPerRun(100, func() {
+		if seekErr := c.SeekLast(root); seekErr != nil {
+			t.Fatal(seekErr)
+		}
+		if _, found, prevErr := c.Prev(); prevErr != nil || !found {
+			t.Fatalf("Prev after SeekLast: found=%t err=%v", found, prevErr)
+		}
+		if _, found, nextErr := c.Next(); nextErr != nil || !found {
+			t.Fatalf("Next after Prev: found=%t err=%v", found, nextErr)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("Cursor.SeekLast/Prev/Next allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
+func Test_Cursor_PrevCorrupt(t *testing.T) {
+	t.Run("prevLeaf corrupt sibling child reference", func(t *testing.T) {
+		const (
+			leafOff   = disk.DataStart
+			branchOff = disk.DataStart + disk.PageSize
+		)
+
+		var (
+			leafPage   disk.Page
+			branchPage disk.Page
+		)
+
+		packTestNode(t, &leafPage, nodeLeaf, []cell{{key: []byte("b"), value: []byte("2")}})
+		packTestNode(t, &branchPage, nodeBranch, []cell{
+			{child: branchOff}, // self-cycle on first child
+			{key: []byte("b"), child: leafOff},
+		})
+
+		var read Reader = func(offset uint64) (*disk.Page, error) {
+			switch offset {
+			case leafOff:
+				return &leafPage, nil
+			case branchOff:
+				return &branchPage, nil
+			default:
+				return nil, errInvalidNode
+			}
+		}
+
+		var c = Cursor{read: read}
+		if err := c.SeekLast(branchOff); err != nil {
+			t.Fatalf("SeekLast() error = %v", err)
+		}
+		if entry, found, prevErr := c.Prev(); prevErr != nil || !found || !bytes.Equal(entry.Key, []byte("b")) {
+			t.Fatalf("first Prev() = (%+v, %t, %v)", entry, found, prevErr)
+		}
+		if _, found, prevErr := c.Prev(); found || !errors.Is(prevErr, errInvalidNode) {
+			t.Fatalf("Prev() into corrupt child = (%t, %v), want (false, %v)", found, prevErr, errInvalidNode)
+		}
+	})
+
+	t.Run("corrupt leaf cell on Prev", func(t *testing.T) {
+		var p disk.Page
+		packTestNode(t, &p, nodeLeaf, []cell{
+			{key: []byte("a"), value: []byte("1")},
+			{key: []byte("b"), value: []byte("2")},
+		})
+
+		binary.LittleEndian.PutUint16(p[nodeHeaderSize+hintSize:], 0)
+		var c = Cursor{
+			read: func(uint64) (*disk.Page, error) {
+				return &p, nil
+			},
+		}
+
+		if err := c.SeekLast(disk.DataStart); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, prevErr := c.Prev(); found || !errors.Is(prevErr, errInvalidNode) {
+			t.Fatalf("Prev() on corrupt cell = (%t, %v), want (false, %v)", found, prevErr, errInvalidNode)
+		}
+	})
+}
