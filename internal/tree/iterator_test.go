@@ -632,3 +632,169 @@ func Test_Iterator_PrevCorrupt(t *testing.T) {
 		}
 	})
 }
+
+func Test_Iterator_SeekLastErrors(t *testing.T) {
+	t.Run("multi-node cycle hits maxTreeDepth", func(t *testing.T) {
+		const (
+			pageA = disk.DataStart
+			pageB = disk.DataStart + disk.PageSize
+		)
+
+		var (
+			pA disk.Page
+			pB disk.Page
+		)
+
+		packTestNode(t, &pA, nodeBranch, []cell{{child: pageB}})
+		packTestNode(t, &pB, nodeBranch, []cell{{child: pageA}})
+
+		var it = Iterator{
+			read: func(offset uint64) (*disk.Page, error) {
+				switch offset {
+				case pageA:
+					return &pA, nil
+				case pageB:
+					return &pB, nil
+				default:
+					return nil, errInvalidNode
+				}
+			},
+		}
+
+		if err := it.SeekLast(pageA); !errors.Is(err, errInvalidNode) {
+			t.Fatalf("SeekLast on multi-node cycle = %v, want %v", err, errInvalidNode)
+		}
+	})
+
+	t.Run("reader error during descendLast", func(t *testing.T) {
+		var wantErr = errors.New("injected read error")
+		var it = Iterator{
+			read: func(uint64) (*disk.Page, error) {
+				return nil, wantErr
+			},
+		}
+
+		if err := it.SeekLast(disk.DataStart); !errors.Is(err, wantErr) {
+			t.Fatalf("SeekLast on reader error = %v, want %v", err, wantErr)
+		}
+	})
+
+	t.Run("self cycle on last child during descendLast", func(t *testing.T) {
+		var p disk.Page
+		packTestNode(t, &p, nodeBranch, []cell{
+			{child: disk.DataStart + disk.PageSize},
+			{key: []byte("b"), child: disk.DataStart},
+		})
+
+		var it = Iterator{
+			read: func(uint64) (*disk.Page, error) {
+				return &p, nil
+			},
+		}
+
+		if err := it.SeekLast(disk.DataStart); !errors.Is(err, errInvalidNode) {
+			t.Fatalf("SeekLast on self-cycle last child = %v, want %v", err, errInvalidNode)
+		}
+	})
+}
+
+func Test_Iterator_EdgeTreesAndSeek(t *testing.T) {
+	t.Run("empty tree root zero", func(t *testing.T) {
+		var read Reader = func(uint64) (*disk.Page, error) {
+			t.Fatal("unexpected read on empty tree")
+			return nil, nil
+		}
+
+		for _, start := range [][]byte{nil, {}, []byte("a")} {
+			var it, err = MakeIterator(read, 0, start)
+			if err != nil {
+				t.Fatalf("MakeIterator(0, %x) error = %v", start, err)
+			}
+
+			for range 2 {
+				if _, found, nextErr := it.Next(); nextErr != nil || found {
+					t.Fatalf("Next on empty tree = (%t, %v), want (false, nil)", found, nextErr)
+				}
+			}
+
+			if err = it.Seek(0, []byte("z")); err != nil {
+				t.Fatalf("Seek on empty tree error = %v", err)
+			}
+			if _, found, nextErr := it.Next(); nextErr != nil || found {
+				t.Fatalf("Next after Seek on empty tree = (%t, %v), want (false, nil)", found, nextErr)
+			}
+		}
+	})
+
+	t.Run("single leaf inline and external cells", func(t *testing.T) {
+		var cells = []cell{
+			{key: []byte("b"), value: []byte("inline-b")},
+			{key: []byte("d"), ref: valuelog.Ref{Offset: 1024, Length: valuelog.InlineLimit + 16}},
+			{key: []byte("f"), value: []byte("inline-f")},
+			{key: []byte("h"), ref: valuelog.Ref{Offset: 2048, Length: valuelog.InlineLimit + 64}},
+		}
+
+		var p disk.Page
+		packTestNode(t, &p, nodeLeaf, cells)
+
+		var read Reader = func(uint64) (*disk.Page, error) {
+			return &p, nil
+		}
+
+		var it, err = MakeIterator(read, disk.DataStart, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		type seekCase struct {
+			name    string
+			target  []byte
+			wantIdx int
+		}
+
+		var tests = []seekCase{
+			{name: "before first", target: []byte("a"), wantIdx: 0},
+			{name: "exact inline", target: []byte("b"), wantIdx: 0},
+			{name: "between to external", target: []byte("c"), wantIdx: 1},
+			{name: "exact external", target: []byte("d"), wantIdx: 1},
+			{name: "forward exact last external", target: []byte("h"), wantIdx: 3},
+			{name: "backward exact inline", target: []byte("f"), wantIdx: 2},
+			{name: "backward before first", target: nil, wantIdx: 0},
+			{name: "past last key", target: []byte("z"), wantIdx: len(cells)},
+			{name: "re-seek after EOF", target: []byte("d"), wantIdx: 1},
+		}
+
+		for _, tt := range tests {
+			if err = it.Seek(disk.DataStart, tt.target); err != nil {
+				t.Fatalf("%s: Seek(%x) error = %v", tt.name, tt.target, err)
+			}
+
+			var got, found, nextErr = it.Next()
+			if tt.wantIdx == len(cells) {
+				if nextErr != nil || found {
+					t.Fatalf("%s: Next() = (%+v, %t, %v), want EOF", tt.name, got, found, nextErr)
+				}
+
+				for range 2 {
+					if _, found, nextErr = it.Next(); nextErr != nil || found {
+						t.Fatalf("%s: post-EOF Next() = (%t, %v), want (false, nil)", tt.name, found, nextErr)
+					}
+				}
+
+				continue
+			}
+
+			var want = cells[tt.wantIdx]
+			if nextErr != nil || !found || !bytes.Equal(got.Key, want.key) {
+				t.Fatalf("%s: Next() = (%+v, %t, %v), want key %q", tt.name, got, found, nextErr, want.key)
+			}
+
+			var wantExternal = want.ref.Length > 0
+			var gotExternal = got.Ref.Length > 0
+			if gotExternal != wantExternal || got.Ref != want.ref || !bytes.Equal(got.Value, want.value) {
+				t.Fatalf("%s: entry = (external=%t ref=%+v val=%q), want (external=%t ref=%+v val=%q)",
+					tt.name, gotExternal, got.Ref, got.Value, wantExternal, want.ref, want.value)
+			}
+		}
+	})
+}

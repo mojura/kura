@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/tree"
 	"github.com/mojura/kura/internal/valuelog"
 )
@@ -1099,5 +1100,685 @@ func Test_Cursor_DirectionSwitching(t *testing.T) {
 		if allocs != 0 {
 			t.Fatalf("Cursor.Last/Prev/Next allocated %.2f allocs/op, want 0", allocs)
 		}
+	})
+}
+
+func Test_Cursor_BoundsAndPrefixIsolation(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	var seed = []string{"", "a", "aa", "ab", "b", "c", "\x01\xff", "\x01\xff\x00", "\x02", "\xff", "\xff\xff", "\xff\xff\x01"}
+
+	// Seed root, parent bucket, target bucket, sibling bucket, and nested sub-bucket.
+	for _, k := range seed {
+		var kb = []byte(k)
+		if err := s.Put(kb, []byte("root:"+k)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Bucket("app").Put(kb, []byte("parent:"+k)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Bucket("app", "users").Put(kb, []byte("bucket:"+k)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Bucket("app", "users", "meta").Put(kb, []byte("child:"+k)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Bucket("app", "users2").Put(kb, []byte("sibling:"+k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type rangeCase struct {
+		name  string
+		start []byte
+		end   []byte
+		want  []string
+	}
+
+	var rangeTests = []rangeCase{
+		{name: "unbounded nil", want: []string{"", "\x01\xff", "\x01\xff\x00", "\x02", "a", "aa", "ab", "b", "c", "\xff", "\xff\xff", "\xff\xff\x01"}},
+		{name: "empty bounds", start: []byte{}, end: []byte{}},
+		{name: "half open", start: []byte("a"), end: []byte("b"), want: []string{"a", "aa", "ab"}},
+		{name: "equal bounds empty", start: []byte("a"), end: []byte("a")},
+		{name: "reversed bounds empty", start: []byte("c"), end: []byte("a")},
+	}
+
+	type prefixCase struct {
+		name   string
+		prefix []byte
+		want   []string
+	}
+
+	var prefixTests = []prefixCase{
+		{name: "trailing 0xff rollover", prefix: []byte{0x01, 0xff}, want: []string{"\x01\xff", "\x01\xff\x00"}},
+		{name: "single 0xff rollover", prefix: []byte{0xff}, want: []string{"\xff", "\xff\xff", "\xff\xff\x01"}},
+		{name: "all 0xff rollover", prefix: []byte{0xff, 0xff}, want: []string{"\xff\xff", "\xff\xff\x01"}},
+	}
+
+	var verifyRange = func(t *testing.T, label, valPrefix string, openFn func(start, end []byte) (*Cursor, error)) {
+		t.Helper()
+		for _, tt := range rangeTests {
+			t.Run(label+"/"+tt.name, func(t *testing.T) {
+				var c, err = openFn(tt.start, tt.end)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				var got []string
+				for c.Next() {
+					got = append(got, string(c.KeyView()))
+					if wantVal := valPrefix + string(c.KeyView()); string(c.ValueView()) != wantVal {
+						t.Fatalf("value = %q, want %q (isolation leak)", c.ValueView(), wantVal)
+					}
+				}
+
+				if err = errors.Join(c.Err(), c.Close()); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, tt.want) {
+					t.Fatalf("keys = %q, want %q", got, tt.want)
+				}
+			})
+		}
+	}
+
+	var verifyPrefix = func(t *testing.T, label, valPrefix string, openFn func(prefix []byte) (*Cursor, error)) {
+		t.Helper()
+		for _, tt := range prefixTests {
+			t.Run(label+"/"+tt.name, func(t *testing.T) {
+				var c, err = openFn(tt.prefix)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				var got []string
+				for c.Next() {
+					got = append(got, string(c.KeyView()))
+					if wantVal := valPrefix + string(c.KeyView()); string(c.ValueView()) != wantVal {
+						t.Fatalf("value = %q, want %q (isolation leak)", c.ValueView(), wantVal)
+					}
+				}
+
+				if err = errors.Join(c.Err(), c.Close()); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, tt.want) {
+					t.Fatalf("keys = %q, want %q", got, tt.want)
+				}
+			})
+		}
+	}
+
+	var b = s.Bucket("app", "users")
+	verifyRange(t, "Store", "root:", s.Scan)
+	verifyPrefix(t, "StorePrefix", "root:", s.ScanPrefix)
+	verifyRange(t, "Bucket", "bucket:", b.Scan)
+	verifyPrefix(t, "BucketPrefix", "bucket:", b.ScanPrefix)
+
+	if err := s.Update(func(tx *Tx) error {
+		var tb = tx.Bucket("app", "users")
+		verifyRange(t, "Tx", "root:", tx.Scan)
+		verifyPrefix(t, "TxPrefix", "root:", tx.ScanPrefix)
+		verifyRange(t, "TxBucket", "bucket:", tb.Scan)
+		verifyPrefix(t, "TxBucketPrefix", "bucket:", tb.ScanPrefix)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func Test_Cursor_SeekClampingAndReSeek(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	for _, k := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		if err := s.Put([]byte(k), []byte("base-"+k)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Bucket("bkt").Put([]byte(k), []byte("bkt-"+k)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var runClampingChecks = func(t *testing.T, openFn func(start, end []byte) (*Cursor, error), valPrefix string) {
+		t.Helper()
+		var c, err = openFn([]byte("c"), []byte("f"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+
+		// Forward seek inside [c, f).
+		if !c.Seek([]byte("d")) || string(c.KeyView()) != "d" || string(c.ValueView()) != valPrefix+"d" {
+			t.Fatalf("Seek(d) = (%q, %q, %v)", c.KeyView(), c.ValueView(), c.Err())
+		}
+		// Interleaved Next.
+		if !c.Next() || string(c.KeyView()) != "e" {
+			t.Fatalf("Next after Seek(d) = (%q, %v)", c.KeyView(), c.Err())
+		}
+		// Backward seek below start must clamp strictly to start ("c").
+		if !c.Seek([]byte("a")) || string(c.KeyView()) != "c" {
+			t.Fatalf("Seek(a) clamp = (%q, %v), want c", c.KeyView(), c.Err())
+		}
+		if !c.Seek(nil) || string(c.KeyView()) != "c" {
+			t.Fatalf("Seek(nil) clamp = (%q, %v), want c", c.KeyView(), c.Err())
+		}
+		// Seek at end bound returns immediate EOF without leaking "f".
+		if c.Seek([]byte("f")) || c.Err() != nil || c.KeyView() != nil {
+			t.Fatalf("Seek(end) = key:%q err:%v, want EOF", c.KeyView(), c.Err())
+		}
+
+		// Seek past end bound also returns immediate EOF.
+		var c2 *Cursor
+		if c2, err = openFn([]byte("c"), []byte("f")); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c2.Close() })
+
+		if c2.Seek([]byte("z")) || c2.Err() != nil || c2.KeyView() != nil {
+			t.Fatalf("Seek(past end) = key:%q err:%v, want EOF", c2.KeyView(), c2.Err())
+		}
+	}
+
+	t.Run("Store", func(t *testing.T) {
+		runClampingChecks(t, s.Scan, "base-")
+	})
+	t.Run("Bucket", func(t *testing.T) {
+		runClampingChecks(t, s.Bucket("bkt").Scan, "bkt-")
+	})
+
+	t.Run("Tx and TxBucket RYOW tombstones and re-seek", func(t *testing.T) {
+		if err := s.Update(func(tx *Tx) error {
+			// Apply identical RYOW mutations to root Tx and TxBucket("bkt"):
+			// delete "c" and "e", overwrite "d", add "dd" (middle) and "z" (past last base key).
+			var mutate = func(put func([]byte, []byte) error, del func([]byte) error) error {
+				if err := del([]byte("c")); err != nil {
+					return err
+				}
+				if err := del([]byte("e")); err != nil {
+					return err
+				}
+				if err := put([]byte("d"), []byte("ov-d")); err != nil {
+					return err
+				}
+				if err := put([]byte("dd"), []byte("ov-dd")); err != nil {
+					return err
+				}
+				return put([]byte("z"), []byte("ov-z"))
+			}
+
+			if err := mutate(tx.Put, tx.Delete); err != nil {
+				return err
+			}
+			var tb = tx.Bucket("bkt")
+			if err := mutate(tb.Put, tb.Delete); err != nil {
+				return err
+			}
+
+			var verifyRYOW = func(label string, scan func([]byte, []byte) (*Cursor, error), basePrefix string) error {
+				var c, err = scan([]byte("b"), []byte("z1"))
+				if err != nil {
+					return fmt.Errorf("%s: scan: %w", label, err)
+				}
+				defer func() { _ = c.Close() }()
+
+				// Seek directly onto deleted tombstone "c" skips to overwritten "d".
+				if !c.Seek([]byte("c")) || string(c.KeyView()) != "d" || string(c.ValueView()) != "ov-d" {
+					return fmt.Errorf("%s: Seek(tombstone c) = (%q, %q, %v)", label, c.KeyView(), c.ValueView(), c.Err())
+				}
+				// Next advances to overlay-only "dd".
+				if !c.Next() || string(c.KeyView()) != "dd" || string(c.ValueView()) != "ov-dd" {
+					return fmt.Errorf("%s: Next after d = (%q, %q, %v)", label, c.KeyView(), c.ValueView(), c.Err())
+				}
+				// Seek onto deleted tombstone "e" skips to base "f".
+				if !c.Seek([]byte("e")) || string(c.KeyView()) != "f" || string(c.ValueView()) != basePrefix+"f" {
+					return fmt.Errorf("%s: Seek(tombstone e) = (%q, %q, %v)", label, c.KeyView(), c.ValueView(), c.Err())
+				}
+				// Backward re-seek below start clamps to start ("b").
+				if !c.Seek([]byte("a")) || string(c.KeyView()) != "b" || string(c.ValueView()) != basePrefix+"b" {
+					return fmt.Errorf("%s: Seek(below start) = (%q, %q, %v)", label, c.KeyView(), c.ValueView(), c.Err())
+				}
+				// Last -> Prev onto base "g" -> Next reverses to forward, exhausting base and returning overlay "z".
+				if !c.Last() || string(c.KeyView()) != "z" {
+					return fmt.Errorf("%s: Last() = (%q, %v)", label, c.KeyView(), c.Err())
+				}
+				if !c.Prev() || string(c.KeyView()) != "g" {
+					return fmt.Errorf("%s: Prev() from z = (%q, %v)", label, c.KeyView(), c.Err())
+				}
+				if !c.Next() || string(c.KeyView()) != "z" || string(c.ValueView()) != "ov-z" {
+					return fmt.Errorf("%s: Next() reversing into tail overlay z = (%q, %q, %v)", label, c.KeyView(), c.ValueView(), c.Err())
+				}
+
+				// Seek at end returns immediate EOF.
+				if c.Seek([]byte("z1")) || c.Err() != nil {
+					return fmt.Errorf("%s: Seek(end) returned true or err=%v", label, c.Err())
+				}
+
+				return nil
+			}
+
+			if err := verifyRYOW("Tx", tx.Scan, "base-"); err != nil {
+				return err
+			}
+
+			return verifyRYOW("TxBucket", tb.Scan, "bkt-")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func Test_Cursor_ViewsCopiesAndUnmarshal(t *testing.T) {
+	t.Run("views and owned copies across storage tiers", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		var entries = buildViewTestEntries(t, s)
+
+		var c, err = s.Scan(nil, []byte("g"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+
+		for _, want := range entries {
+			if !c.Next() {
+				t.Fatalf("%s: Next() = false, err=%v", want.name, c.Err())
+			}
+			if !bytes.Equal(c.KeyView(), want.key) || !bytes.Equal(c.ValueView(), want.value) {
+				t.Fatalf("%s: view mismatch got (%q, len=%d), want (%q, len=%d)",
+					want.name, c.KeyView(), len(c.ValueView()), want.key, len(want.value))
+			}
+
+			var k, v = c.Key(), c.Value()
+			if cap(k) != len(k) || cap(v) != len(v) {
+				t.Fatalf("%s: caps = (%d, %d), want (%d, %d)", want.name, cap(k), cap(v), len(k), len(v))
+			}
+
+			var kExt, vExt = append(k, 0xaa), append(v, 0xbb)
+			if !bytes.Equal(k, want.key) || !bytes.Equal(v, want.value) || kExt[len(k)] != 0xaa || vExt[len(v)] != 0xbb {
+				t.Fatalf("%s: append mutated sibling owned slice", want.name)
+			}
+		}
+
+		if c.Next() || c.Err() != nil {
+			t.Fatalf("expected clean exhaustion, err=%v", c.Err())
+		}
+	})
+
+	t.Run("UnmarshalValue error and valid paths", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		var rec = testRecord{ID: 7, Name: "seven", Active: true, Payload: []byte("ok")}
+		if err := s.PutValue([]byte("a-good"), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put([]byte("b-corrupt"), []byte{0xff, 0xff, 0xff}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Nil cursor returns ErrNotFound.
+		var nilCursor *Cursor
+		var dst testRecord
+		if err := nilCursor.UnmarshalValue(&dst); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("nil Cursor.UnmarshalValue = %v, want ErrNotFound", err)
+		}
+
+		var c, err = s.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+
+		// Nil dst returns ErrNilValue.
+		if err = c.UnmarshalValue(nil); !errors.Is(err, ErrNilValue) {
+			t.Fatalf("UnmarshalValue(nil) = %v, want ErrNilValue", err)
+		}
+		// Unpositioned cursor returns ErrNotFound.
+		if err = c.UnmarshalValue(&dst); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("unpositioned UnmarshalValue = %v, want ErrNotFound", err)
+		}
+
+		// Valid entry decodes cleanly.
+		if !c.Next() {
+			t.Fatalf("Next(good) failed: %v", c.Err())
+		}
+		if err = c.UnmarshalValue(&dst); err != nil || !dst.equal(rec) {
+			t.Fatalf("UnmarshalValue(good) = (%+v, %v), want %+v", dst, err, rec)
+		}
+
+		// Corrupt payload returns decode error.
+		if !c.Next() {
+			t.Fatalf("Next(corrupt) failed: %v", c.Err())
+		}
+		if err = c.UnmarshalValue(&dst); err == nil {
+			t.Fatal("UnmarshalValue(corrupt) = nil, want decode error")
+		}
+
+		// Exhausted cursor returns ErrNotFound.
+		if c.Next() {
+			t.Fatal("expected exhaustion")
+		}
+		if err = c.UnmarshalValue(&dst); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("exhausted UnmarshalValue = %v, want ErrNotFound", err)
+		}
+
+		// Cursor with stored error surfaces c.Err().
+		var errCursor = &Cursor{err: ErrClosed}
+		if err = errCursor.UnmarshalValue(&dst); !errors.Is(err, ErrClosed) {
+			t.Fatalf("error Cursor.UnmarshalValue = %v, want ErrClosed", err)
+		}
+	})
+}
+
+func Test_Cursor_LifecycleAndConcurrency(t *testing.T) {
+	t.Run("double close and post-close methods", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		if err := s.Put([]byte("k1"), []byte("v1")); err != nil {
+			t.Fatal(err)
+		}
+
+		var c, err = s.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var g = c.generation
+		if err = c.Close(); err != nil {
+			t.Fatalf("first Close() = %v", err)
+		}
+		if err = c.Close(); err != nil {
+			t.Fatalf("second Close() = %v", err)
+		}
+		if refs := g.refCount(); refs != 1 {
+			t.Fatalf("generation refs after double Close = %d, want 1", refs)
+		}
+
+		var dst testRecord
+		if c.Next() || c.Prev() || c.Seek([]byte("k1")) || c.Last() {
+			t.Fatal("closed cursor navigation method returned true")
+		}
+		if c.Key() != nil || c.Value() != nil || c.KeyView() != nil || c.ValueView() != nil || c.Err() != nil {
+			t.Fatalf("closed cursor retained state: err=%v", c.Err())
+		}
+		if err = c.UnmarshalValue(&dst); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("closed UnmarshalValue = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("open cursor survives concurrent Put Compact and Store.Close", func(t *testing.T) {
+		var s = openTestStore(t, t.TempDir())
+		const count = 48
+		for i := range count {
+			var k = []byte(fmt.Sprintf("item-%03d", i))
+			var v = bytes.Repeat([]byte{byte(i)}, valuelog.InlineLimit+16)
+			if err := s.Put(k, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		var c, err = s.Scan(nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+
+		var g = c.generation
+		if !c.Next() || string(c.KeyView()) != "item-000" {
+			t.Fatalf("initial Next = (%q, %v)", c.KeyView(), c.Err())
+		}
+
+		// Concurrent Put + Compact while cursor holds old generation.
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range count {
+				_ = s.Put([]byte(fmt.Sprintf("item-%03d", i)), []byte("mutated"))
+			}
+		}()
+
+		if err = s.Compact(); err != nil {
+			t.Fatalf("Compact with open cursor = %v", err)
+		}
+		wg.Wait()
+
+		// Close store while cursor is still open.
+		if err = s.Close(); err != nil {
+			t.Fatalf("Store.Close with open cursor = %v", err)
+		}
+
+		// Cursor finishes reading its original snapshot cleanly and releases old generation.
+		for i := 1; i < count; i++ {
+			var wantK = fmt.Sprintf("item-%03d", i)
+			var wantV = bytes.Repeat([]byte{byte(i)}, valuelog.InlineLimit+16)
+			if !c.Next() || string(c.KeyView()) != wantK || !bytes.Equal(c.ValueView(), wantV) {
+				t.Fatalf("post-compact/close entry %d = (%q, len=%d, %v)", i, c.KeyView(), len(c.ValueView()), c.Err())
+			}
+		}
+		if c.Next() || c.Err() != nil {
+			t.Fatalf("expected clean exhaustion, err=%v", c.Err())
+		}
+		if g.refCount() != 0 || !g.closed.Load() {
+			t.Fatalf("old generation not released: refs=%d closed=%t", g.refCount(), g.closed.Load())
+		}
+	})
+}
+
+func Test_Cursor_ErrorPaths(t *testing.T) {
+	var makeMultiLeafStore = func(t *testing.T) *Store {
+		t.Helper()
+		var s = openTestStore(t, t.TempDir())
+		var b = NewBatch()
+		for i := range 200 {
+			b.Put([]byte(fmt.Sprintf("k/%04d", i)), bytes.Repeat([]byte{'v'}, 48))
+		}
+		if err := s.Apply(b); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	t.Run("Last with nil end uses SeekLast", func(t *testing.T) {
+		var s = makeMultiLeafStore(t)
+		var c, err = s.scanRaw(nil, nil, nil, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+
+		if !c.Last() {
+			t.Fatalf("scanRaw Last() = false, err=%v", c.Err())
+		}
+		if !bytes.HasSuffix(c.KeyView(), []byte("k/0199")) {
+			t.Fatalf("scanRaw Last() key = %q, want suffix k/0199", c.KeyView())
+		}
+	})
+
+	t.Run("newCursor and newTxCursor MakeIterator failure", func(t *testing.T) {
+		var s = makeMultiLeafStore(t)
+		var g = s.live.Load().generation
+		var origRead = g.read
+		var wantErr = errors.New("injected scan open read error")
+
+		g.read = func(uint64) (*disk.Page, error) {
+			return nil, wantErr
+		}
+		defer func() { g.read = origRead }()
+
+		if _, err := s.Scan(nil, nil); !errors.Is(err, wantErr) {
+			t.Fatalf("Store.Scan error = %v, want %v", err, wantErr)
+		}
+		if refs := g.refCount(); refs != 1 {
+			t.Fatalf("generation refs after failed Scan = %d, want 1", refs)
+		}
+
+		if err := s.View(func(tx *Tx) error {
+			if _, scanErr := tx.Scan(nil, nil); !errors.Is(scanErr, wantErr) {
+				return fmt.Errorf("Tx.Scan error = %v, want %v", scanErr, wantErr)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("Seek Last and direction reversal read errors", func(t *testing.T) {
+		var wantErr = errors.New("injected cursor read error")
+
+		t.Run("Seek error", func(t *testing.T) {
+			var s = makeMultiLeafStore(t)
+			var g = s.live.Load().generation
+			var origRead = g.read
+			var failReads bool
+			g.read = func(offset uint64) (*disk.Page, error) {
+				if failReads {
+					return nil, wantErr
+				}
+				return origRead(offset)
+			}
+			defer func() { g.read = origRead }()
+
+			var c, err = s.Scan(nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+
+			failReads = true
+			if c.Seek([]byte("k/0100")) || !errors.Is(c.Err(), wantErr) {
+				t.Fatalf("Seek error = %v, want %v", c.Err(), wantErr)
+			}
+		})
+
+		t.Run("Last error", func(t *testing.T) {
+			var s = makeMultiLeafStore(t)
+			var g = s.live.Load().generation
+			var origRead = g.read
+			var failReads bool
+			g.read = func(offset uint64) (*disk.Page, error) {
+				if failReads {
+					return nil, wantErr
+				}
+				return origRead(offset)
+			}
+			defer func() { g.read = origRead }()
+
+			var c, err = s.Scan(nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+
+			failReads = true
+			if c.Last() || !errors.Is(c.Err(), wantErr) {
+				t.Fatalf("Last error = %v, want %v", c.Err(), wantErr)
+			}
+		})
+
+		t.Run("merged loadBase loadBasePrev and direction reversal errors", func(t *testing.T) {
+			var s = makeMultiLeafStore(t)
+			var g = s.live.Load().generation
+			var origRead = g.read
+			var failReads bool
+			g.read = func(offset uint64) (*disk.Page, error) {
+				if failReads {
+					return nil, wantErr
+				}
+				return origRead(offset)
+			}
+			defer func() { g.read = origRead }()
+
+			if err := s.Update(func(tx *Tx) error {
+				if putErr := tx.Put([]byte("k/0000a"), []byte("ov-start")); putErr != nil {
+					return putErr
+				}
+				if putErr := tx.Put([]byte("k/0199a"), []byte("ov-end")); putErr != nil {
+					return putErr
+				}
+
+				// 1. nextMerged -> loadBase error.
+				var mc1, scanErr = tx.Scan(nil, nil)
+				if scanErr != nil {
+					return scanErr
+				}
+				defer func() { _ = mc1.Close() }()
+
+				for mc1.Next() {
+					if string(mc1.KeyView()) == "k/0010" {
+						break
+					}
+				}
+
+				failReads = true
+				for mc1.Next() {
+				}
+
+				failReads = false
+				if !errors.Is(mc1.Err(), wantErr) {
+					return fmt.Errorf("nextMerged/loadBase error = %v, want %v", mc1.Err(), wantErr)
+				}
+
+				// 2. prevMerged -> loadBasePrev error.
+				var mc2 *Cursor
+				if mc2, scanErr = tx.Scan(nil, nil); scanErr != nil {
+					return scanErr
+				}
+				defer func() { _ = mc2.Close() }()
+
+				if !mc2.Last() {
+					return fmt.Errorf("mc2 Last failed: %v", mc2.Err())
+				}
+
+				failReads = true
+				for mc2.Prev() {
+				}
+
+				failReads = false
+				if !errors.Is(mc2.Err(), wantErr) {
+					return fmt.Errorf("prevMerged/loadBasePrev error = %v, want %v", mc2.Err(), wantErr)
+				}
+
+				// 3. merged reverseToForward error.
+				var mc3 *Cursor
+				if mc3, scanErr = tx.Scan(nil, nil); scanErr != nil {
+					return scanErr
+				}
+				defer func() { _ = mc3.Close() }()
+
+				if err := mc3.iter.Seek(mc3.root, nil); err != nil {
+					return err
+				}
+				mc3.dir = iterDirBackward
+				mc3.keyView = []byte("k/0199a")
+				failReads = true
+				if mc3.Next() || !errors.Is(mc3.Err(), wantErr) {
+					failReads = false
+					return fmt.Errorf("merged reverseToForward error = %v, want %v", mc3.Err(), wantErr)
+				}
+
+				failReads = false
+
+				// 4. merged reverseToBackward error.
+				var mc4 *Cursor
+				if mc4, scanErr = tx.Scan(nil, nil); scanErr != nil {
+					return scanErr
+				}
+				defer func() { _ = mc4.Close() }()
+
+				if !mc4.Next() {
+					return fmt.Errorf("mc4 Next failed: %v", mc4.Err())
+				}
+				if err := mc4.iter.SeekLast(mc4.root); err != nil {
+					return err
+				}
+				mc4.dir = iterDirForward
+				mc4.keyView = []byte("k/0000")
+				failReads = true
+				if mc4.Prev() || !errors.Is(mc4.Err(), wantErr) {
+					failReads = false
+					return fmt.Errorf("merged reverseToBackward error = %v, want %v", mc4.Err(), wantErr)
+				}
+
+				failReads = false
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	})
 }
