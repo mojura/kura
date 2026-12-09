@@ -334,7 +334,7 @@ if err := store.BackupToDir("./backup"); err != nil {
 
 ## Benchmarks
 
-Measured on `Apple M3` (`darwin/arm64`, `go1.27.3`) against [bbolt v1.5.0](https://github.com/etcd-io/bbolt/tree/v1.5.0), [LMDB (`lmdb-go v1.9.4`)](https://github.com/PowerDNS/lmdb-go/tree/v1.9.4), and [BadgerDB v4.9.6](https://github.com/dgraph-io/badger/tree/v4.9.6) (3-run medians):
+Cross-engine results below are from **[KV-Shootout (`github.com/mojura/kv-shootout`)](https://github.com/mojura/kv-shootout)**, measured on `Apple M3` (`darwin/arm64`, `go1.27.3`) against [bbolt v1.5.0](https://github.com/etcd-io/bbolt/tree/v1.5.0), [LMDB (`lmdb-go v1.9.4`)](https://github.com/PowerDNS/lmdb-go/tree/v1.9.4), and [BadgerDB v4.9.6](https://github.com/dgraph-io/badger/tree/v4.9.6) (3-run medians):
 
 | Workload | Kura (`SyncFull`) | Kura (`SyncNormal`) | bbolt | LMDB | BadgerDB |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -346,5 +346,13 @@ Measured on `Apple M3` (`darwin/arm64`, `go1.27.3`) against [bbolt v1.5.0](https
 | **Batched Write (1,000 keys/tx)** | 12.22 ms/op (`81.8K keys/s`) | **0.24 ms/op** (`4.18M keys/s`)\* | 10.24 ms/op (`97.7K keys/s`) | 5.21 ms/op (`192K keys/s`) | 0.81 ms/op (`1.23M keys/s`)\* |
 
 - **Reads & scans:** Warm 1,000,000-key dataset (4 B keys; 50% 32 B inline, 50% 512 B external) using caller-owned copies (`Get` / `Clone` / `ValueCopy`). Read paths are unaffected by `SyncMode`. Kura also offers zero-copy `Cursor.KeyView` / `Cursor.ValueView` reads (`0 allocs/op`) and zero-copy-raw decoding via `GetValue` / `UnmarshalValue`.
-- **Durability parity (macOS):** Kura `SyncFull` (default) and `bbolt` (`NoSync: false`) each issue 2× `F_FULLFSYNC` barriers per commit; `LMDB` issues 1× `F_FULLFSYNC` + an `O_DSYNC` metapage; \*Kura `SyncNormal` (`syscall.Fsync`) and `BadgerDB` (`SyncWrites: true`, `msync(MS_SYNC)`) both omit `F_FULLFSYNC` volatile drive-cache flushes (OS-crash-safe durability).
-- **Reproduce:** Third-party harnesses live in isolated modules under [`benchmarks/`](benchmarks/) (`bbolt.mod`, `lmdb.mod`, `badger.mod`) so benchmark engine dependencies stay separate from root `go.mod`. Run Kura writes with `go test -run '^$' -bench '^BenchmarkKuraDurableWrites$' -benchmem -count=3 .`, reads with `go test -run '^$' -bench '^BenchmarkKuraReadPaths$/^Million$/^Mixed$/^(GetInline|GetExternal|Scan1000)$' -benchmem -count=3 .` and `go test -run '^$' -bench '^BenchmarkKuraConcurrentPointRead$/^8$' -benchmem -count=3 .`, and comparison engines with `-mod=readonly -modfile=benchmarks/<engine>.mod -tags=<engine>`.
+- **Durability parity (macOS):** Kura `SyncFull` (default) and `bbolt` (`NoSync: false`) each issue 2× `F_FULLFSYNC` barriers per commit; `LMDB` issues 1× `F_FULLFSYNC` + an `O_DSYNC` metapage; \*Kura `SyncNormal` (`syscall.Fsync`) and `BadgerDB` (`SyncWrites: true`, `msync(MS_SYNC)`) both omit `F_FULLFSYNC` volatile drive-cache flushes (OS-crash-safe durability). See [durability-parity.md](https://github.com/mojura/kv-shootout/blob/main/durability-parity.md) for full barrier-by-barrier details.
+- **Verify or run on your own hardware/OS:** To reproduce or compare the full cross-engine suite on your machine, clone and run **[`mojura/kv-shootout`](https://github.com/mojura/kv-shootout)** (requires Cgo for LMDB):
+
+  ```sh
+  git clone https://github.com/mojura/kv-shootout.git && cd kv-shootout
+  make test    # verify all engine adapters
+  make bench   # run Kura, bbolt, LMDB, and BadgerDB benchmarks
+  ```
+
+- **Kura internal microbenchmarks:** Run Kura's native suite directly in this repository with `go test -bench=. ./...` (or `make bench` for `^BenchmarkKura` targets).
