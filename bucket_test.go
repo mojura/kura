@@ -373,11 +373,13 @@ func Test_Bucket_ScanOrderAndSeek(t *testing.T) {
 
 	// Verify natural byte order and owned copies vs views.
 	for i := range count {
-		if !it.Next() {
+		var k, v = it.Next()
+		if k == nil {
 			t.Fatalf("missing entry %d: %v", i, it.Err())
 		}
-		if !bytes.Equal(it.KeyView(), keys[i]) || !bytes.Equal(it.ValueView(), vals[i]) {
-			t.Fatalf("entry %d view mismatch: key=%q", i, it.KeyView())
+
+		if !bytes.Equal(k, keys[i]) || !bytes.Equal(v, vals[i]) {
+			t.Fatalf("entry %d view mismatch: key=%q", i, k)
 		}
 
 		var kCopy, vCopy = it.Key(), it.Value()
@@ -393,7 +395,7 @@ func Test_Bucket_ScanOrderAndSeek(t *testing.T) {
 		}
 	}
 
-	if it.Next() || it.Err() != nil {
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("expected exhaustion, err=%v", it.Err())
 	}
 
@@ -416,18 +418,21 @@ func Test_Bucket_ScanOrderAndSeek(t *testing.T) {
 	}
 
 	for _, c := range checks {
-		if !seekIt.Seek(c.target) {
-			t.Fatalf("Seek(%q) = false, err=%v", c.target, seekIt.Err())
+		var k, v = seekIt.Seek(c.target)
+		if k == nil {
+			t.Fatalf("Seek(%q) = nil, err=%v", c.target, seekIt.Err())
 		}
-		if !bytes.Equal(seekIt.KeyView(), keys[c.want]) || !bytes.Equal(seekIt.ValueView(), vals[c.want]) {
-			t.Fatalf("Seek(%q) landed on %q, want %q", c.target, seekIt.KeyView(), keys[c.want])
+
+		if !bytes.Equal(k, keys[c.want]) || !bytes.Equal(v, vals[c.want]) {
+			t.Fatalf("Seek(%q) landed on %q, want %q", c.target, k, keys[c.want])
 		}
 	}
 
-	if seekIt.Seek([]byte("z")) {
-		t.Fatalf("Seek past bucket end returned true: %q", seekIt.KeyView())
+	if k, _ := seekIt.Seek([]byte("z")); k != nil {
+		t.Fatalf("Seek past bucket end returned non-nil: %q", k)
 	}
-	if seekIt.Next() || seekIt.Err() != nil {
+
+	if k, _ := seekIt.Next(); k != nil || seekIt.Err() != nil {
 		t.Fatalf("Next after Seek past bucket end: ok or err=%v", seekIt.Err())
 	}
 }
@@ -525,13 +530,15 @@ func Test_Bucket_LargeKeys(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = it.Close() })
 
-	if !it.Seek(k2) || !bytes.Equal(it.KeyView(), k2) || !bytes.Equal(it.ValueView(), v2) {
+	if k, v := it.Seek(k2); k == nil || !bytes.Equal(k, k2) || !bytes.Equal(v, v2) {
 		t.Fatalf("Seek(k2) failed: err=%v", it.Err())
 	}
-	if !it.Next() || !bytes.Equal(it.KeyView(), k3) || !bytes.Equal(it.ValueView(), v3) {
+
+	if k, v := it.Next(); k == nil || !bytes.Equal(k, k3) || !bytes.Equal(v, v3) {
 		t.Fatalf("Next after Seek(k2) failed: err=%v", it.Err())
 	}
-	if it.Next() || it.Err() != nil {
+
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("expected exhaustion after k3, err=%v", it.Err())
 	}
 
@@ -584,9 +591,9 @@ func Test_Bucket_Concurrent(t *testing.T) {
 						t.Errorf("ScanPrefix: %v", err)
 						return
 					}
-					for it.Next() {
-						_ = it.KeyView()
-						_ = it.ValueView()
+					for k, v := it.Next(); k != nil; k, v = it.Next() {
+						_ = k
+						_ = v
 					}
 
 					if err = errors.Join(it.Err(), it.Close()); err != nil {
@@ -826,7 +833,7 @@ func Test_Store_RootBucketIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !it.Seek(bigKey) || !bytes.Equal(it.KeyView(), bigKey) || !bytes.Equal(it.ValueView(), bigVal) {
+		if k, v := it.Seek(bigKey); k == nil || !bytes.Equal(k, bigKey) || !bytes.Equal(v, bigVal) {
 			t.Fatalf("Seek large root key failed: err=%v", it.Err())
 		}
 		if err = errors.Join(it.Err(), it.Close()); err != nil {
@@ -888,9 +895,9 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		if warm, err = scan(); err != nil {
 			t.Fatal(err)
 		}
-		for warm.Next() {
-			_ = warm.KeyView()
-			_ = warm.ValueView()
+		for k, v := warm.Next(); k != nil; k, v = warm.Next() {
+			_ = k
+			_ = v
 		}
 
 		if err = errors.Join(warm.Err(), warm.Close()); err != nil {
@@ -940,21 +947,28 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 			}
 		})
 
-		if !it.Seek(keys[10]) || !it.Seek(keys[111]) {
+		if k1, _ := it.Seek(keys[10]); k1 == nil {
+			t.Fatalf("warmup Seek failed: %v", it.Err())
+		}
+
+		if k2, _ := it.Seek(keys[111]); k2 == nil {
 			t.Fatalf("warmup Seek failed: %v", it.Err())
 		}
 
 		var total int
 		var allocs = testing.AllocsPerRun(100, func() {
-			if !it.Seek(keys[12]) {
+			var k, v = it.Seek(keys[12])
+			if k == nil {
 				t.Fatalf("Seek inline failed: %v", it.Err())
 			}
-			total += len(it.KeyView()) + len(it.ValueView())
 
-			if !it.Seek(keys[101]) {
+			total += len(k) + len(v)
+
+			if k, v = it.Seek(keys[101]); k == nil {
 				t.Fatalf("Seek external failed: %v", it.Err())
 			}
-			total += len(it.KeyView()) + len(it.ValueView())
+
+			total += len(k) + len(v)
 		})
 		if total == 0 {
 			t.Fatal("expected non-zero bytes read")
@@ -1008,21 +1022,28 @@ func Test_Bucket_ZeroAlloc(t *testing.T) {
 		})
 
 		// Warmup tree iterator stack and it.scratch.
-		if !it.Seek(keys[10]) || !it.Seek(keys[111]) {
+		if k1, _ := it.Seek(keys[10]); k1 == nil {
+			t.Fatalf("warmup Seek failed: %v", it.Err())
+		}
+
+		if k2, _ := it.Seek(keys[111]); k2 == nil {
 			t.Fatalf("warmup Seek failed: %v", it.Err())
 		}
 
 		var total int
 		var allocs = testing.AllocsPerRun(100, func() {
-			if !it.Seek(keys[12]) {
+			var k, v = it.Seek(keys[12])
+			if k == nil {
 				t.Fatalf("Seek inline failed: %v", it.Err())
 			}
-			total += len(it.KeyView()) + len(it.ValueView())
 
-			if !it.Seek(keys[101]) {
+			total += len(k) + len(v)
+
+			if k, v = it.Seek(keys[101]); k == nil {
 				t.Fatalf("Seek external failed: %v", it.Err())
 			}
-			total += len(it.KeyView()) + len(it.ValueView())
+
+			total += len(k) + len(v)
 		})
 		if total == 0 {
 			t.Fatal("expected non-zero bytes read")
@@ -1258,8 +1279,8 @@ func Test_Store_ScanBuckets(t *testing.T) {
 						if err != nil {
 							return err
 						}
-						for it.Next() {
-							_ = it.KeyView()
+						for k, _ := it.Next(); k != nil; k, _ = it.Next() {
+							_ = k
 						}
 
 						return errors.Join(it.Err(), it.Close())
@@ -1591,7 +1612,7 @@ func BenchmarkCursor_Seek(b *testing.B) {
 	b.Cleanup(func() { _ = it.Close() })
 
 	for i := range count {
-		if !it.Seek(keys[i]) {
+		if k, _ := it.Seek(keys[i]); k == nil {
 			b.Fatalf("warmup Seek failed: %v", it.Err())
 		}
 	}
@@ -1600,10 +1621,12 @@ func BenchmarkCursor_Seek(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if !it.Seek(keys[i%count]) {
+		var k, v = it.Seek(keys[i%count])
+		if k == nil {
 			b.Fatalf("Seek failed: %v", it.Err())
 		}
-		total += len(it.KeyView()) + len(it.ValueView())
+
+		total += len(k) + len(v)
 	}
 
 	if total == 0 {
@@ -1643,7 +1666,7 @@ func BenchmarkBucket_Cursor_Seek(b *testing.B) {
 	b.Cleanup(func() { _ = it.Close() })
 
 	for i := range count {
-		if !it.Seek(keys[i]) {
+		if k, _ := it.Seek(keys[i]); k == nil {
 			b.Fatalf("warmup Seek failed: %v", it.Err())
 		}
 	}
@@ -1652,10 +1675,12 @@ func BenchmarkBucket_Cursor_Seek(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if !it.Seek(keys[i%count]) {
+		var k, v = it.Seek(keys[i%count])
+		if k == nil {
 			b.Fatalf("Seek failed: %v", it.Err())
 		}
-		total += len(it.KeyView()) + len(it.ValueView())
+
+		total += len(k) + len(v)
 	}
 
 	if total == 0 {
@@ -1691,8 +1716,8 @@ func assertBucketValue(t *testing.T, b *Bucket, key, want []byte) {
 func collectCursorKeys(t *testing.T, it *Cursor) (keys []string) {
 	t.Helper()
 
-	for it.Next() {
-		keys = append(keys, string(it.KeyView()))
+	for k, _ := it.Next(); k != nil; k, _ = it.Next() {
+		keys = append(keys, string(k))
 	}
 
 	if err := errors.Join(it.Err(), it.Close()); err != nil {
@@ -1736,8 +1761,8 @@ func Test_Bucket_LastAndPrev(t *testing.T) {
 
 	var collectReverse = func(t *testing.T, it *Cursor) (pairs []string) {
 		t.Helper()
-		for ok := it.Last(); ok; ok = it.Prev() {
-			pairs = append(pairs, string(it.KeyView())+"="+string(it.ValueView()))
+		for k, v := it.Last(); k != nil; k, v = it.Prev() {
+			pairs = append(pairs, string(k)+"="+string(v))
 		}
 
 		if err := errors.Join(it.Err(), it.Close()); err != nil {
@@ -1793,14 +1818,16 @@ func Test_Bucket_LastAndPrev(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = it.Close() })
 
-		if !it.Seek([]byte("p-1")) || string(it.KeyView()) != "p-1" {
-			t.Fatalf("Seek(p-1) = (%q, %v)", it.KeyView(), it.Err())
+		if k, _ := it.Seek([]byte("p-1")); k == nil || string(k) != "p-1" {
+			t.Fatalf("Seek(p-1) = (%q, %v)", k, it.Err())
 		}
-		if !it.Prev() || string(it.KeyView()) != "a" {
-			t.Fatalf("Prev() = (%q, %v)", it.KeyView(), it.Err())
+
+		if k, _ := it.Prev(); k == nil || string(k) != "a" {
+			t.Fatalf("Prev() = (%q, %v)", k, it.Err())
 		}
-		if it.Prev() || it.Err() != nil {
-			t.Fatalf("Prev before start = true or err=%v", it.Err())
+
+		if k, _ := it.Prev(); k != nil || it.Err() != nil {
+			t.Fatalf("Prev before start = %q or err=%v", k, it.Err())
 		}
 
 		if it, err = b.Scan([]byte("a"), []byte("z")); err != nil {
@@ -1808,17 +1835,20 @@ func Test_Bucket_LastAndPrev(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = it.Close() })
 
-		if !it.Last() || string(it.KeyView()) != "p-2" {
-			t.Fatalf("Last() = (%q, %v)", it.KeyView(), it.Err())
+		if k, _ := it.Last(); k == nil || string(k) != "p-2" {
+			t.Fatalf("Last() = (%q, %v)", k, it.Err())
 		}
-		if !it.Prev() || string(it.KeyView()) != "p-1" {
-			t.Fatalf("Prev() = (%q, %v)", it.KeyView(), it.Err())
+
+		if k, _ := it.Prev(); k == nil || string(k) != "p-1" {
+			t.Fatalf("Prev() = (%q, %v)", k, it.Err())
 		}
-		if !it.Next() || string(it.KeyView()) != "p-2" {
-			t.Fatalf("Next() = (%q, %v)", it.KeyView(), it.Err())
+
+		if k, _ := it.Next(); k == nil || string(k) != "p-2" {
+			t.Fatalf("Next() = (%q, %v)", k, it.Err())
 		}
-		if it.Next() || it.Err() != nil {
-			t.Fatalf("Next past end = true or err=%v", it.Err())
+
+		if k, _ := it.Next(); k != nil || it.Err() != nil {
+			t.Fatalf("Next past end = %q or err=%v", k, it.Err())
 		}
 	})
 }

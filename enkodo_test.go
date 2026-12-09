@@ -317,7 +317,7 @@ func Test_Enkodo_CursorUnmarshalValue(t *testing.T) {
 	}()
 
 	var idx int
-	for it.Next() {
+	for k, _ := it.Next(); k != nil; k, _ = it.Next() {
 		var got testRecord
 		if err = it.UnmarshalValue(&got); err != nil {
 			t.Fatalf("Store.Scan UnmarshalValue[%d] = %v", idx, err)
@@ -345,7 +345,7 @@ func Test_Enkodo_CursorUnmarshalValue(t *testing.T) {
 	}()
 
 	idx = 0
-	for bit.Next() {
+	for k, _ := bit.Next(); k != nil; k, _ = bit.Next() {
 		var got testRecord
 		if err = bit.UnmarshalValue(&got); err != nil {
 			t.Fatalf("Bucket.Scan UnmarshalValue[%d] = %v", idx, err)
@@ -372,8 +372,8 @@ func Test_Enkodo_CursorUnmarshalValue(t *testing.T) {
 		_ = sit.Close()
 	}()
 
-	if !sit.Seek([]byte("k/02")) {
-		t.Fatalf("Seek(k/02) = false, err = %v", sit.Err())
+	if k, _ := sit.Seek([]byte("k/02")); k == nil {
+		t.Fatalf("Seek(k/02) = nil, err = %v", sit.Err())
 	}
 
 	var got testRecord
@@ -513,20 +513,23 @@ func Test_Enkodo_Errors(t *testing.T) {
 	}
 
 	// Positioned on corrupt entry.
-	if !it.Next() {
-		t.Fatalf("Scan(corrupt).Next() = false, err = %v", it.Err())
+	if k, _ := it.Next(); k == nil {
+		t.Fatalf("Scan(corrupt).Next() = nil, err = %v", it.Err())
 	}
+
 	if err = it.UnmarshalValue(&rec); err == nil {
 		t.Fatalf("corrupt Cursor.UnmarshalValue = nil, want decode error")
 	}
 
-	// Exhausted after Next returns false.
-	if it.Next() {
+	// Exhausted after Next returns (nil, nil).
+	if k, _ := it.Next(); k != nil {
 		t.Fatalf("expected exhausted cursor")
 	}
+
 	if err = it.UnmarshalValue(&rec); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("exhausted UnmarshalValue = %v, want ErrNotFound", err)
 	}
+
 	if err = it.Close(); err != nil {
 		t.Fatalf("Close = %v", err)
 	}
@@ -536,8 +539,9 @@ func Test_Enkodo_Errors(t *testing.T) {
 	if cit, err = s.Scan([]byte("good"), []byte("good\x00")); err != nil {
 		t.Fatalf("Scan(good) = %v", err)
 	}
-	if !cit.Next() {
-		t.Fatalf("Scan(good).Next() = false")
+
+	if k, _ := cit.Next(); k == nil {
+		t.Fatalf("Scan(good).Next() = nil")
 	}
 	if err = cit.Close(); err != nil {
 		t.Fatalf("cit.Close = %v", err)
@@ -887,9 +891,10 @@ func Test_Enkodo_SentinelErrors(t *testing.T) {
 					_ = it.Close()
 				}()
 
-				if !it.Next() {
-					t.Fatalf("Cursor.Next() = false, err = %v", it.Err())
+				if k, _ := it.Next(); k == nil {
+					t.Fatalf("Cursor.Next() = nil, err = %v", it.Err())
 				}
+
 				if err = it.UnmarshalValue(tt.dst); !errors.Is(err, tt.want) {
 					t.Fatalf("Cursor.UnmarshalValue = %v, want %v", err, tt.want)
 				}
@@ -1067,8 +1072,8 @@ func Benchmark_Enkodo_CursorUnmarshalValue(b *testing.B) {
 		_ = it.Close()
 	}()
 
-	if !it.Next() {
-		b.Fatalf("Next = false, err = %v", it.Err())
+	if k, _ := it.Next(); k == nil {
+		b.Fatalf("Next = nil, err = %v", it.Err())
 	}
 
 	b.ReportAllocs()

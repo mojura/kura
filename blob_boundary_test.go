@@ -472,15 +472,17 @@ func verifyBlobScan(t *testing.T, s *Store, spec []blobSpec, blobs [][]byte, has
 	}()
 
 	for i, item := range spec {
-		if !it.Next() {
+		var k, v = it.Next()
+		if k == nil {
 			t.Fatalf("Scan ended early at %d/%d (err=%v)", i, len(spec), it.Err())
 		}
-		if !bytes.Equal(it.KeyView(), item.key) || sha256.Sum256(it.ValueView()) != hashes[i] || !bytes.Equal(it.ValueView(), blobs[i]) {
+
+		if !bytes.Equal(k, item.key) || sha256.Sum256(v) != hashes[i] || !bytes.Equal(v, blobs[i]) {
 			t.Fatalf("Scan view mismatch at %d (%s)", i, item.key)
 		}
 	}
 
-	if it.Next() || it.Err() != nil {
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("Scan expected exhaustion, err=%v", it.Err())
 	}
 }

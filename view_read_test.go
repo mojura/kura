@@ -153,9 +153,10 @@ func Test_Store_ViewChecksumCorruption(t *testing.T) {
 			}
 			defer func() { _ = it.Close() }()
 
-			if it.Next() {
+			if k, _ := it.Next(); k != nil {
 				t.Fatal("Scan succeeded on corrupted external value")
 			}
+
 			if !errors.Is(it.Err(), valuelog.ErrInvalidRecord) {
 				t.Fatalf("Scan on corrupted external value = %v, want ErrInvalidRecord", it.Err())
 			}
@@ -396,7 +397,7 @@ func Test_Cursor_ViewsAndOwnedCopyContract(t *testing.T) {
 	}
 
 	var seen int
-	for it.Next() {
+	for k, _ := it.Next(); k != nil; k, _ = it.Next() {
 		var (
 			kv = it.KeyView()
 			vv = it.ValueView()
@@ -551,7 +552,7 @@ func Test_ZeroAllocHotPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for warm.Next() {
+		for k, _ := warm.Next(); k != nil; k, _ = warm.Next() {
 			_ = warm.KeyView()
 			_ = warm.ValueView()
 		}
@@ -568,15 +569,15 @@ func Test_ZeroAllocHotPaths(t *testing.T) {
 
 		// Advance past the first inline and first external entry so it.scratch is warmed.
 		for range 2 {
-			if !it.Next() {
+			if k, _ := it.Next(); k == nil {
 				t.Fatalf("warmup Next failed: %v", it.Err())
 			}
 		}
 
 		var total int
 		allocs := testing.AllocsPerRun(1, func() {
-			for it.Next() {
-				total += len(it.KeyView()) + len(it.ValueView())
+			for k, v := it.Next(); k != nil; k, v = it.Next() {
+				total += len(k) + len(v)
 			}
 		})
 		if err = it.Err(); err != nil {

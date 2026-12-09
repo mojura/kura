@@ -85,36 +85,44 @@ type Cursor struct {
 }
 
 // First positions the cursor at the first entry within the cursor's bounds and
-// returns whether an entry is available. Check Err after it returns false.
-func (c *Cursor) First() (ok bool) {
+// returns read-only views of its key and value, or (nil, nil) when no entry is
+// available. The returned slices are valid until the next call to First, Last,
+// Seek, Next, Prev, or Close and must not be modified. Check Err after it
+// returns (nil, nil).
+func (c *Cursor) First() (key, value []byte) {
 	return c.Seek(nil)
 }
 
 // Seek positions the cursor at the first entry with key >= target within the
-// cursor's bounds and returns whether an entry is available. Check Err after
-// it returns false.
-func (c *Cursor) Seek(key []byte) (ok bool) {
+// cursor's bounds and returns read-only views of its key and value, or
+// (nil, nil) when no entry is available. The returned slices are valid until
+// the next call to First, Last, Seek, Next, Prev, or Close and must not be
+// modified. Check Err after it returns (nil, nil).
+func (c *Cursor) Seek(seekTo []byte) (key, value []byte) {
 	c.resetEntry()
 	if c.tx != nil && c.tx.closed {
 		return c.stop(ErrTxClosed)
 	}
+
 	if c.generation == nil || c.err != nil {
-		return false
+		return nil, nil
 	}
 
 	c.exhausted = false
 
 	var (
 		stackBuf [bucketKeyStackSize]byte
-		target   = key
+		target   = seekTo
 	)
 
 	if len(c.prefix) > 0 {
-		target = joinPrefix(&stackBuf, c.prefix, key)
+		target = joinPrefix(&stackBuf, c.prefix, seekTo)
 	}
+
 	if bytes.Compare(target, c.start) < 0 {
 		target = c.start
 	}
+
 	if c.end != nil && bytes.Compare(target, c.end) >= 0 {
 		return c.stop(nil)
 	}
@@ -123,6 +131,7 @@ func (c *Cursor) Seek(key []byte) (ok bool) {
 	if err = c.iter.Seek(c.root, target); err != nil {
 		return c.stop(err)
 	}
+
 	if len(c.overlay) > 0 {
 		c.baseValid = false
 		c.baseDone = false
@@ -134,14 +143,18 @@ func (c *Cursor) Seek(key []byte) (ok bool) {
 }
 
 // Last positions the cursor at the last entry within the cursor's bounds and
-// returns whether an entry is available. Check Err after it returns false.
-func (c *Cursor) Last() (ok bool) {
+// returns read-only views of its key and value, or (nil, nil) when no entry is
+// available. The returned slices are valid until the next call to First, Last,
+// Seek, Next, Prev, or Close and must not be modified. Check Err after it
+// returns (nil, nil).
+func (c *Cursor) Last() (key, value []byte) {
 	c.resetEntry()
 	if c.tx != nil && c.tx.closed {
 		return c.stop(ErrTxClosed)
 	}
+
 	if c.generation == nil || c.err != nil {
-		return false
+		return nil, nil
 	}
 
 	c.exhausted = false
@@ -171,8 +184,11 @@ func (c *Cursor) Last() (ok bool) {
 	return c.prevDirect()
 }
 
-// Next advances to the next entry. Check Err after it returns false.
-func (c *Cursor) Next() (ok bool) {
+// Next advances to the next entry and returns read-only views of its key and
+// value, or (nil, nil) when scanning ends. The returned slices are valid until
+// the next call to First, Last, Seek, Next, Prev, or Close and must not be
+// modified. Check Err after it returns (nil, nil).
+func (c *Cursor) Next() (key, value []byte) {
 	if c.tx != nil && c.tx.closed {
 		c.resetEntry()
 		return c.stop(ErrTxClosed)
@@ -180,7 +196,7 @@ func (c *Cursor) Next() (ok bool) {
 
 	if c.generation == nil || c.err != nil || c.exhausted {
 		c.resetEntry()
-		return false
+		return nil, nil
 	}
 
 	var prevKey = c.keyView
@@ -199,9 +215,12 @@ func (c *Cursor) Next() (ok bool) {
 	return c.nextDirect()
 }
 
-// Prev moves to the previous entry within the cursor's bounds. Check Err after
-// it returns false.
-func (c *Cursor) Prev() (ok bool) {
+// Prev moves to the previous entry within the cursor's bounds and returns
+// read-only views of its key and value, or (nil, nil) when scanning ends. The
+// returned slices are valid until the next call to First, Last, Seek, Next,
+// Prev, or Close and must not be modified. Check Err after it returns
+// (nil, nil).
+func (c *Cursor) Prev() (key, value []byte) {
 	if c.tx != nil && c.tx.closed {
 		c.resetEntry()
 		return c.stop(ErrTxClosed)
@@ -209,7 +228,7 @@ func (c *Cursor) Prev() (ok bool) {
 
 	if c.generation == nil || c.err != nil || c.exhausted {
 		c.resetEntry()
-		return false
+		return nil, nil
 	}
 
 	var prevKey = c.keyView
@@ -231,11 +250,12 @@ func (c *Cursor) Prev() (ok bool) {
 	return c.prevDirect()
 }
 
-func (c *Cursor) nextDirect() (ok bool) {
+func (c *Cursor) nextDirect() (key, value []byte) {
 	var entry, found, err = c.iter.Next()
 	if err != nil || !found {
 		return c.stop(err)
 	}
+
 	if c.end != nil && bytes.Compare(entry.Key, c.end) >= 0 {
 		return c.stop(nil)
 	}
@@ -243,11 +263,12 @@ func (c *Cursor) nextDirect() (ok bool) {
 	return c.setBaseEntry(entry)
 }
 
-func (c *Cursor) prevDirect() (ok bool) {
+func (c *Cursor) prevDirect() (key, value []byte) {
 	var entry, found, err = c.iter.Prev()
 	if err != nil || !found {
 		return c.stop(err)
 	}
+
 	if bytes.Compare(entry.Key, c.start) < 0 {
 		return c.stop(nil)
 	}
@@ -255,7 +276,7 @@ func (c *Cursor) prevDirect() (ok bool) {
 	return c.setBaseEntry(entry)
 }
 
-func (c *Cursor) nextMerged() (ok bool) {
+func (c *Cursor) nextMerged() (key, value []byte) {
 	for {
 		var err error
 		if err = c.loadBase(); err != nil {
@@ -282,6 +303,7 @@ func (c *Cursor) nextMerged() (ok bool) {
 			if hasBase && bytes.Equal(c.baseEntry.Key, ov.key) {
 				c.baseValid = false
 			}
+
 			if ov.remove {
 				continue
 			}
@@ -291,7 +313,7 @@ func (c *Cursor) nextMerged() (ok bool) {
 	}
 }
 
-func (c *Cursor) prevMerged() (ok bool) {
+func (c *Cursor) prevMerged() (key, value []byte) {
 	for {
 		var err error
 		if err = c.loadBasePrev(); err != nil {
@@ -318,6 +340,7 @@ func (c *Cursor) prevMerged() (ok bool) {
 			if hasBase && bytes.Equal(c.baseEntry.Key, ov.key) {
 				c.baseValid = false
 			}
+
 			if ov.remove {
 				continue
 			}
@@ -393,26 +416,27 @@ func (c *Cursor) reverseToBackward(prevKey []byte) (err error) {
 	}
 }
 
-func (c *Cursor) setBaseEntry(entry tree.Entry) (ok bool) {
+func (c *Cursor) setBaseEntry(entry tree.Entry) (key, value []byte) {
 	var err error
 	if c.keyView, c.valueView, err = c.generation.readEntryView(entry, &c.scratch, c.verifyChecksum); err != nil {
 		return c.stop(err)
 	}
+
 	if len(c.prefix) > 0 {
 		c.keyView = c.keyView[len(c.prefix):]
 	}
 
-	return true
+	return c.keyView, c.valueView
 }
 
-func (c *Cursor) setOverlayEntry(ov txOverlayEntry) (ok bool) {
+func (c *Cursor) setOverlayEntry(ov txOverlayEntry) (key, value []byte) {
 	c.keyView = ov.key
 	if len(c.prefix) > 0 {
 		c.keyView = c.keyView[len(c.prefix):]
 	}
 
 	c.valueView = ov.value
-	return true
+	return c.keyView, c.valueView
 }
 
 func (c *Cursor) loadBase() (err error) {
@@ -582,15 +606,15 @@ func (c *Cursor) materialize() {
 	}
 }
 
-func (c *Cursor) stop(err error) (ok bool) {
+func (c *Cursor) stop(err error) (key, value []byte) {
 	if err == nil && c.tx != nil {
 		c.exhausted = true
 		c.dir = iterDirNone
 		c.baseValid, c.baseDone = false, false
 		c.resetEntry()
-		return false
+		return nil, nil
 	}
 
 	c.err = errors.Join(err, c.Close())
-	return false
+	return nil, nil
 }

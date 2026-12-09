@@ -515,8 +515,8 @@ func (s *Store) forEachPrefixed(prefix []byte, fn func(key, value []byte) error)
 	}
 	defer func() { _ = c.Close() }()
 
-	for c.Next() {
-		if err = fn(c.KeyView(), c.ValueView()); err != nil {
+	for k, v := c.Next(); k != nil; k, v = c.Next() {
+		if err = fn(k, v); err != nil {
 			return err
 		}
 	}
@@ -577,12 +577,11 @@ func (s *Store) scanBuckets(parentPrefix []byte, fn func(name string, b *Bucket)
 
 	var (
 		nextSeek []byte
-		hasEntry = c.Next()
+		raw, _   = c.Next()
 	)
 
-	for hasEntry {
+	for raw != nil {
 		var (
-			raw        = c.KeyView()
 			rest       = raw[len(childStart):]
 			nameLen, n = binary.Uvarint(rest)
 		)
@@ -602,7 +601,7 @@ func (s *Store) scanBuckets(parentPrefix []byte, fn func(name string, b *Bucket)
 			return err
 		}
 
-		hasEntry = c.Seek(nextSeek)
+		raw, _ = c.Seek(nextSeek)
 	}
 
 	return c.Err()

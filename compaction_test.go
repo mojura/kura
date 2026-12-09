@@ -82,12 +82,12 @@ func Test_Store_Compact(t *testing.T) {
 				t.Fatal("old snapshot did not keep the unlinked generation pinned")
 			}
 		}
-		if !it.Next() || !bytes.Equal(it.Key(), entry.Key) || !bytes.Equal(it.Value(), entry.Value) {
+		if k, _ := it.Next(); k == nil || !bytes.Equal(it.Key(), entry.Key) || !bytes.Equal(it.Value(), entry.Value) {
 			t.Fatalf("old snapshot entry %d: %v", i, it.Err())
 		}
 	}
 
-	if it.Next() || it.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
+	if k, _ := it.Next(); k != nil || it.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
 		t.Fatalf("old snapshot did not finish: %v", it.Err())
 	}
 
@@ -387,12 +387,12 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 	}
 
 	for i, entry := range seed {
-		if !itCompact.Next() || !bytes.Equal(itCompact.Key(), entry.Key) || !bytes.Equal(itCompact.Value(), entry.Value) {
+		if k, _ := itCompact.Next(); k == nil || !bytes.Equal(itCompact.Key(), entry.Key) || !bytes.Equal(itCompact.Value(), entry.Value) {
 			t.Fatalf("pinned cursor across compaction entry %d: %v", i, itCompact.Err())
 		}
 	}
 
-	if itCompact.Next() || itCompact.Err() != nil || old.refCount() != 1 || old.closed.Load() {
+	if k, _ := itCompact.Next(); k != nil || itCompact.Err() != nil || old.refCount() != 1 || old.closed.Load() {
 		t.Fatalf("itCompact did not release cleanly: refs=%d, err=%v", old.refCount(), itCompact.Err())
 	}
 
@@ -424,12 +424,12 @@ func Test_Store_MultiSegmentConcurrentLifecycle(t *testing.T) {
 
 	// Exhaust the remaining cursor on the unlinked generation after reopen.
 	for i, entry := range seed {
-		if !itClose.Next() || !bytes.Equal(itClose.Key(), entry.Key) || !bytes.Equal(itClose.Value(), entry.Value) {
+		if k, _ := itClose.Next(); k == nil || !bytes.Equal(itClose.Key(), entry.Key) || !bytes.Equal(itClose.Value(), entry.Value) {
 			t.Fatalf("pinned cursor after Close/reopen entry %d: %v", i, itClose.Err())
 		}
 	}
 
-	if itClose.Next() || itClose.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
+	if k, _ := itClose.Next(); k != nil || itClose.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
 		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refCount(), itClose.Err())
 	}
 }
@@ -625,9 +625,10 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 	}
 
 	for i, entry := range seed {
-		if !itCompact.Next() || !bytes.Equal(itCompact.Key(), entry.Key) || !bytes.Equal(itCompact.Value(), entry.Value) {
+		if k, _ := itCompact.Next(); k == nil || !bytes.Equal(itCompact.Key(), entry.Key) || !bytes.Equal(itCompact.Value(), entry.Value) {
 			t.Fatalf("pinned cursor across index compaction entry %d: %v", i, itCompact.Err())
 		}
+
 		if i == 0 {
 			// Verify caller-owned slices from mapped index cursor.
 			var k, v = itCompact.Key(), itCompact.Value()
@@ -637,7 +638,7 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 		}
 	}
 
-	if itCompact.Next() || itCompact.Err() != nil || old.refCount() != 1 || old.closed.Load() {
+	if k, _ := itCompact.Next(); k != nil || itCompact.Err() != nil || old.refCount() != 1 || old.closed.Load() {
 		t.Fatalf("itCompact did not release cleanly: refs=%d, err=%v", old.refCount(), itCompact.Err())
 	}
 
@@ -657,12 +658,12 @@ func Test_Store_IndexMultiSegmentLifecycle(t *testing.T) {
 	assertStoreValue(t, reopened, []byte("after-reopen-idx"), bytes.Repeat([]byte{0xbb}, valuelog.InlineLimit))
 
 	for i, entry := range seed {
-		if !itClose.Next() || !bytes.Equal(itClose.Key(), entry.Key) || !bytes.Equal(itClose.Value(), entry.Value) {
+		if k, _ := itClose.Next(); k == nil || !bytes.Equal(itClose.Key(), entry.Key) || !bytes.Equal(itClose.Value(), entry.Value) {
 			t.Fatalf("pinned cursor after Close/reopen entry %d: %v", i, itClose.Err())
 		}
 	}
 
-	if itClose.Next() || itClose.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
+	if k, _ := itClose.Next(); k != nil || itClose.Err() != nil || old.refCount() != 0 || !old.closed.Load() {
 		t.Fatalf("itClose did not release cleanly: refs=%d, err=%v", old.refCount(), itClose.Err())
 	}
 }
@@ -1072,8 +1073,8 @@ func Test_Store_MixedConcurrentStress(t *testing.T) {
 					report(err)
 					return
 				}
-				for it.Next() {
-					if len(it.KeyView()) == 0 || len(it.ValueView()) == 0 {
+				for k, v := it.Next(); k != nil; k, v = it.Next() {
+					if len(k) == 0 || len(v) == 0 {
 						report(fmt.Errorf("empty scan entry"))
 						_ = it.Close()
 						return
@@ -1138,7 +1139,7 @@ func Test_Store_MixedConcurrentStress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for it.Next() {
+	for k, _ := it.Next(); k != nil; k, _ = it.Next() {
 		want[string(it.Key())] = it.Value()
 	}
 

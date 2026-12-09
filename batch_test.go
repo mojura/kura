@@ -145,7 +145,7 @@ func Test_Store_Apply_Atomicity(t *testing.T) {
 				inconsistent error
 			)
 
-			for it.Next() {
+			for kBytes, _ := it.Next(); kBytes != nil; kBytes, _ = it.Next() {
 				var (
 					k = string(it.Key())
 					v = string(it.Value())

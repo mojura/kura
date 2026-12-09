@@ -843,15 +843,17 @@ func Test_Store_ConcurrentReadersCompactCloseStress(t *testing.T) {
 						return
 					}
 					if scanErr == nil {
-						var steps int
-						for steps < 4 && it.Next() {
-							var kv, vv = it.KeyView(), it.ValueView()
+						for steps := 0; steps < 4; steps++ {
+							var kv, vv = it.Next()
+							if kv == nil {
+								break
+							}
+
 							if !bytes.Equal(vv, want[string(kv)]) {
 								t.Errorf("Scan(%q) mismatch", kv)
 								_ = it.Close()
 								return
 							}
-							steps++
 						}
 
 						if closeErr := errors.Join(it.Err(), it.Close()); closeErr != nil {
@@ -1005,7 +1007,7 @@ func Test_Store_EpochPinningDelaysReclamation(t *testing.T) {
 
 	// Verify pinned cursor reads all 2,000 exact T0 values untouched across 10 subsequent commits.
 	var seen int
-	for pinnedIt.Next() {
+	for kBytes, _ := pinnedIt.Next(); kBytes != nil; kBytes, _ = pinnedIt.Next() {
 		var k = string(pinnedIt.Key())
 		var want, ok = model0[k]
 		if !ok || !bytes.Equal(pinnedIt.Value(), want) {
@@ -1366,15 +1368,17 @@ func Test_Store_ConcurrentRecyclingCompactClose(t *testing.T) {
 						return
 					}
 					if scanErr == nil {
-						var limit int
-						for limit < 4 && it.Next() {
-							var vv = it.ValueView()
+						for limit := 0; limit < 4; limit++ {
+							var kv, vv = it.Next()
+							if kv == nil {
+								break
+							}
+
 							if len(vv) != 48 && len(vv) != 256 {
-								t.Errorf("Scan(%q) unexpected value len=%d", it.KeyView(), len(vv))
+								t.Errorf("Scan(%q) unexpected value len=%d", kv, len(vv))
 								_ = it.Close()
 								return
 							}
-							limit++
 						}
 
 						if closeErr := errors.Join(it.Err(), it.Close()); closeErr != nil {
@@ -1560,7 +1564,7 @@ func Test_Store_TwoSuperblockCrashWindowInvariants(t *testing.T) {
 
 		// Pinned T reader must still observe exact T (round 2) contents untouched.
 		var seen int
-		for pinnedIt.Next() {
+		for kBytes, _ := pinnedIt.Next(); kBytes != nil; kBytes, _ = pinnedIt.Next() {
 			var k = string(pinnedIt.Key())
 			if !bytes.Equal(pinnedIt.Value(), model2[k]) {
 				_ = pinnedIt.Close()
@@ -1887,7 +1891,7 @@ func Test_Store_TailSieveCacheInvalidationAndConcurrency(t *testing.T) {
 
 		// Exhaust pinned T reader and verify all round 1 data stayed intact.
 		var seen int
-		for pinnedIt.Next() {
+		for kBytes, _ := pinnedIt.Next(); kBytes != nil; kBytes, _ = pinnedIt.Next() {
 			if !bytes.Equal(pinnedIt.Value(), model1[string(pinnedIt.Key())]) {
 				_ = pinnedIt.Close()
 				t.Fatalf("pinned T reader saw corrupt value")
@@ -2066,15 +2070,17 @@ func Test_Store_TailSieveCacheInvalidationAndConcurrency(t *testing.T) {
 							t.Errorf("Scan(%d): %v", idx, scanErr)
 							return
 						}
-						var n int
-						for n < 4 && it.Next() {
-							var kv, vv = it.KeyView(), it.ValueView()
+						for n := 0; n < 4; n++ {
+							var kv, vv = it.Next()
+							if kv == nil {
+								break
+							}
+
 							if len(vv) != 48 || len(kv) != keyBytes {
 								t.Errorf("Scan(%d) invalid lengths k=%d v=%d", idx, len(kv), len(vv))
 								_ = it.Close()
 								return
 							}
-							n++
 						}
 
 						if closeErr := errors.Join(it.Err(), it.Close()); closeErr != nil {

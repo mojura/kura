@@ -560,18 +560,20 @@ func verifyFuzzScan(t *testing.T, s *Store, keys [][]byte, oracle map[string][]b
 			}
 			return
 		}
-		if !it.Next() {
+		if k, _ := it.Next(); k == nil {
 			t.Fatalf("step %d Scan ended early at %d/%d (err=%v)", step, i, len(want), it.Err())
 		}
+
 		if !bytes.Equal(it.KeyView(), exp.key) || !bytes.Equal(it.ValueView(), exp.val) {
 			t.Fatalf("step %d Scan view mismatch at %d", step, i)
 		}
+
 		if !bytes.Equal(it.Key(), exp.key) || !bytes.Equal(it.Value(), exp.val) {
 			t.Fatalf("step %d Scan copy mismatch at %d", step, i)
 		}
 	}
 
-	if it.Next() || it.Err() != nil {
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("step %d Scan expected exhaustion, got extra entry or err=%v", step, it.Err())
 	}
 }
@@ -598,9 +600,10 @@ func verifyFuzzScanIsolation(t *testing.T, s *Store, dir string, opts Options, k
 	}()
 
 	for i := 0; i < prefixCnt; i++ {
-		if !it.Next() {
+		if k, _ := it.Next(); k == nil {
 			t.Fatalf("step %d ScanIsolation prefix ended at %d/%d (err=%v)", step, i, len(want), it.Err())
 		}
+
 		if !bytes.Equal(it.Key(), want[i].key) || !bytes.Equal(it.Value(), want[i].val) {
 			t.Fatalf("step %d ScanIsolation prefix mismatch at %d", step, i)
 		}
@@ -645,18 +648,20 @@ func verifyFuzzScanIsolation(t *testing.T, s *Store, dir string, opts Options, k
 	}
 
 	for i := prefixCnt; i < len(want); i++ {
-		if !it.Next() {
+		if k, _ := it.Next(); k == nil {
 			t.Fatalf("step %d ScanIsolation suffix ended at %d/%d (err=%v)", step, i, len(want), it.Err())
 		}
+
 		if !bytes.Equal(it.KeyView(), want[i].key) || !bytes.Equal(it.ValueView(), want[i].val) {
 			t.Fatalf("step %d ScanIsolation suffix view mismatch at %d", step, i)
 		}
+
 		if !bytes.Equal(it.Key(), want[i].key) || !bytes.Equal(it.Value(), want[i].val) {
 			t.Fatalf("step %d ScanIsolation suffix copy mismatch at %d", step, i)
 		}
 	}
 
-	if it.Next() || it.Err() != nil {
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("step %d ScanIsolation expected exhaustion, err=%v", step, it.Err())
 	}
 	if err = it.Close(); err != nil {
@@ -686,15 +691,16 @@ func verifyFuzzOracle(t *testing.T, s *Store, oracle map[string][]byte, keys [][
 	}()
 
 	for i, exp := range want {
-		if !it.Next() {
+		if k, _ := it.Next(); k == nil {
 			t.Fatalf("step %d verifyOracle ended at %d/%d (err=%v)", step, i, len(want), it.Err())
 		}
+
 		if !bytes.Equal(it.Key(), exp.key) || !bytes.Equal(it.Value(), exp.val) {
 			t.Fatalf("step %d verifyOracle mismatch at %d", step, i)
 		}
 	}
 
-	if it.Next() || it.Err() != nil {
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("step %d verifyOracle extra entry or err=%v", step, it.Err())
 	}
 
@@ -1378,15 +1384,17 @@ func verifyTxPointAndScan(tx *Tx, staged v1Oracle, space int, key []byte, stream
 	}()
 
 	for i, exp := range expected {
-		if !it.Next() {
+		var k, v = it.Next()
+		if k == nil {
 			return fmt.Errorf("tx ScanPrefix ended at %d/%d (err=%v)", i, len(expected), it.Err())
 		}
-		if !bytes.Equal(it.KeyView(), exp.key) || !bytes.Equal(it.ValueView(), exp.val) {
+
+		if !bytes.Equal(k, exp.key) || !bytes.Equal(v, exp.val) {
 			return fmt.Errorf("tx ScanPrefix mismatch at %d", i)
 		}
 	}
 
-	if it.Next() || it.Err() != nil {
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		return fmt.Errorf("tx ScanPrefix extra entry or err=%v", it.Err())
 	}
 
@@ -1446,9 +1454,10 @@ func verifyTxSeek(tx *Tx, staged v1Oracle, space int, stream *fuzzStream) (err e
 		var target = pickV1Key(stream)
 		if end != nil && bytes.Compare(target, end) >= 0 {
 			// Seeking >= end exhausts and closes the cursor; stop further seeks on this instance.
-			if it.Seek(target) || it.Err() != nil {
+			if k, _ := it.Seek(target); k != nil || it.Err() != nil {
 				return fmt.Errorf("tx Seek(>=end) unexpected hit or err=%v", it.Err())
 			}
+
 			return nil
 		}
 
@@ -1460,16 +1469,19 @@ func verifyTxSeek(tx *Tx, staged v1Oracle, space int, stream *fuzzStream) (err e
 			}
 		}
 
-		var ok = it.Seek(target)
+		var k, _ = it.Seek(target)
+		var ok = k != nil
 		if idx < 0 {
 			if ok || it.Err() != nil {
-				return fmt.Errorf("tx Seek(%x) expected false, got ok=%v err=%v", target, ok, it.Err())
+				return fmt.Errorf("tx Seek(%x) expected nil, got ok=%v err=%v", target, ok, it.Err())
 			}
+
 			// Cursor stops on exhaustion; return cleanly.
 			return nil
 		}
+
 		if !ok {
-			return fmt.Errorf("tx Seek(%x) = false (err=%v), want %x", target, it.Err(), want[idx].key)
+			return fmt.Errorf("tx Seek(%x) = nil (err=%v), want %x", target, it.Err(), want[idx].key)
 		}
 		if !bytes.Equal(it.Key(), want[idx].key) || !bytes.Equal(it.Value(), want[idx].val) {
 			return fmt.Errorf("tx Seek(%x) mismatch", target)
@@ -1528,12 +1540,15 @@ func verifyV1ScanAndSeek(t *testing.T, s *Store, oracle v1Oracle, space int, str
 	}()
 
 	for i, exp := range want {
-		if !it.Next() {
+		var k, v = it.Next()
+		if k == nil {
 			t.Fatalf("step %d Scan(space=%d) ended at %d/%d (err=%v)", step, space, i, len(want), it.Err())
 		}
-		if !bytes.Equal(it.KeyView(), exp.key) || !bytes.Equal(it.ValueView(), exp.val) {
+
+		if !bytes.Equal(k, exp.key) || !bytes.Equal(v, exp.val) {
 			t.Fatalf("step %d Scan(space=%d) mismatch at %d", step, space, i)
 		}
+
 		if wantRec, isTyped := oracle.typed[space][string(exp.key)]; isTyped {
 			var decoded testRecord
 			if decErr := it.UnmarshalValue(&decoded); decErr != nil || !decoded.equal(wantRec) {
@@ -1542,7 +1557,7 @@ func verifyV1ScanAndSeek(t *testing.T, s *Store, oracle v1Oracle, space int, str
 		}
 	}
 
-	if it.Next() || it.Err() != nil {
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("step %d Scan(space=%d) extra entry or err=%v", step, space, it.Err())
 	}
 
@@ -1566,10 +1581,11 @@ func verifyV1ScanAndSeek(t *testing.T, s *Store, oracle v1Oracle, space int, str
 		loIdx = 0
 	)
 
-	if !seekIt.Seek(want[hiIdx].key) || !bytes.Equal(seekIt.Key(), want[hiIdx].key) {
+	if k, _ := seekIt.Seek(want[hiIdx].key); k == nil || !bytes.Equal(seekIt.Key(), want[hiIdx].key) {
 		t.Fatalf("step %d Seek(hi) failed: err=%v", step, seekIt.Err())
 	}
-	if !seekIt.Seek(want[loIdx].key) || !bytes.Equal(seekIt.Key(), want[loIdx].key) {
+
+	if k, _ := seekIt.Seek(want[loIdx].key); k == nil || !bytes.Equal(seekIt.Key(), want[loIdx].key) {
 		t.Fatalf("step %d backward Seek(lo) failed: err=%v", step, seekIt.Err())
 	}
 }
@@ -1614,17 +1630,18 @@ func verifyV1AllSpaces(t *testing.T, s *Store, oracle v1Oracle, step int) {
 		}
 
 		for i, exp := range want {
-			if !it.Next() {
+			if k, _ := it.Next(); k == nil {
 				_ = it.Close()
 				t.Fatalf("step %d verifyAll(space=%d) ended at %d/%d (err=%v)", step, space, i, len(want), it.Err())
 			}
+
 			if !bytes.Equal(it.Key(), exp.key) || !bytes.Equal(it.Value(), exp.val) {
 				_ = it.Close()
 				t.Fatalf("step %d verifyAll(space=%d) mismatch at %d", step, space, i)
 			}
 		}
 
-		if it.Next() || it.Err() != nil {
+		if k, _ := it.Next(); k != nil || it.Err() != nil {
 			_ = it.Close()
 			t.Fatalf("step %d verifyAll(space=%d) extra entry or err=%v", step, space, it.Err())
 		}

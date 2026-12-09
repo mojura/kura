@@ -572,13 +572,14 @@ func Test_Store_Update(t *testing.T) {
 				return scanErr
 			}
 			var gotPairs []string
-			for it.Next() {
-				var k = string(it.KeyView())
+			for kv, vv := it.Next(); kv != nil; kv, vv = it.Next() {
+				var k = string(kv)
 				if k == "r" {
 					gotPairs = append(gotPairs, "r=rec")
 					continue
 				}
-				gotPairs = append(gotPairs, k+"="+string(it.ValueView()))
+
+				gotPairs = append(gotPairs, k+"="+string(vv))
 			}
 
 			if err := errors.Join(it.Err(), it.Close()); err != nil {
@@ -610,13 +611,16 @@ func Test_Store_Update(t *testing.T) {
 			}
 
 			for _, sc := range seekCases {
-				var ok = it.Seek([]byte(sc.target))
+				var k, _ = it.Seek([]byte(sc.target))
+				var ok = k != nil
 				if ok != sc.wantOk {
 					return fmt.Errorf("Seek(%q) ok=%v, want %v (err=%v)", sc.target, ok, sc.wantOk, it.Err())
 				}
+
 				if !ok {
 					continue
 				}
+
 				if string(it.Key()) != sc.wantK || string(it.Value()) != sc.wantV {
 					return fmt.Errorf("Seek(%q) = (%q, %q), want (%q, %q)", sc.target, it.Key(), it.Value(), sc.wantK, sc.wantV)
 				}
@@ -893,7 +897,7 @@ func Test_Store_ConcurrentTransactions(t *testing.T) {
 						return sErr
 					}
 					var count int
-					for it.Next() {
+					for k, _ := it.Next(); k != nil; k, _ = it.Next() {
 						count++
 					}
 
@@ -961,9 +965,10 @@ func assertTxClosed(t *testing.T, tx *Tx, b *TxBucket, it *Cursor) {
 		}
 	}
 
-	if it.Next() {
-		t.Error("escaped Cursor.Next() returned true after tx close")
+	if k, _ := it.Next(); k != nil {
+		t.Error("escaped Cursor.Next() returned non-nil after tx close")
 	}
+
 	if !errors.Is(it.Err(), ErrTxClosed) {
 		t.Errorf("escaped Cursor.Err() = %v, want ErrTxClosed", it.Err())
 	}
@@ -1026,7 +1031,7 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 			if err != nil {
 				return fmt.Errorf("%s Scan: %w", label, err)
 			}
-			if !it.Next() || !bytes.Equal(it.KeyView(), key) || !bytes.Equal(it.ValueView(), wantBytes) {
+			if k, v := it.Next(); k == nil || !bytes.Equal(k, key) || !bytes.Equal(v, wantBytes) {
 				_ = it.Close()
 				return fmt.Errorf("%s Scan first entry mismatch (err=%v)", label, it.Err())
 			}
@@ -1036,10 +1041,12 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 				_ = it.Close()
 				return fmt.Errorf("%s Scan UnmarshalValue = (%+v, %v)", label, scanDecoded, err)
 			}
-			if it.Next() {
+
+			if k, _ := it.Next(); k != nil {
 				_ = it.Close()
 				return fmt.Errorf("%s Scan yielded unexpected second entry", label)
 			}
+
 			if err = errors.Join(it.Err(), it.Close()); err != nil {
 				return err
 			}
@@ -1048,11 +1055,13 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 			if err != nil {
 				return fmt.Errorf("%s ScanPrefix: %w", label, err)
 			}
-			if !itPref.Next() || !bytes.Equal(itPref.KeyView(), key) || !bytes.Equal(itPref.ValueView(), wantBytes) {
+
+			if k, v := itPref.Next(); k == nil || !bytes.Equal(k, key) || !bytes.Equal(v, wantBytes) {
 				_ = itPref.Close()
 				return fmt.Errorf("%s ScanPrefix entry mismatch (err=%v)", label, itPref.Err())
 			}
-			if itPref.Next() {
+
+			if k, _ := itPref.Next(); k != nil {
 				_ = itPref.Close()
 				return fmt.Errorf("%s ScanPrefix yielded unexpected second entry", label)
 			}
@@ -1328,8 +1337,8 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 				}
 				defer func() { _ = itSeekTail.Close() }()
 
-				if itSeekTail.Seek([]byte("c")) || itSeekTail.Err() != nil {
-					return fmt.Errorf("Seek(c) at tombstone tail = true or err=%v, want (false, nil)", itSeekTail.Err())
+				if k, _ := itSeekTail.Seek([]byte("c")); k != nil || itSeekTail.Err() != nil {
+					return fmt.Errorf("Seek(c) at tombstone tail = %q or err=%v, want (nil, nil)", k, itSeekTail.Err())
 				}
 
 				itSeekBefore, err := tx.Scan(nil, nil)
@@ -1338,11 +1347,12 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 				}
 				defer func() { _ = itSeekBefore.Close() }()
 
-				if !itSeekBefore.Seek([]byte("b")) || string(itSeekBefore.KeyView()) != "b" {
+				if k, _ := itSeekBefore.Seek([]byte("b")); k == nil || string(k) != "b" {
 					return fmt.Errorf("Seek(b) failed: err=%v", itSeekBefore.Err())
 				}
-				if itSeekBefore.Seek([]byte("d")) || itSeekBefore.Err() != nil {
-					return fmt.Errorf("Seek(d) at tombstone tail = true or err=%v, want (false, nil)", itSeekBefore.Err())
+
+				if k, _ := itSeekBefore.Seek([]byte("d")); k != nil || itSeekBefore.Err() != nil {
+					return fmt.Errorf("Seek(d) at tombstone tail = %q or err=%v, want (nil, nil)", k, itSeekBefore.Err())
 				}
 
 				return nil
@@ -1390,17 +1400,20 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 				}
 				defer func() { _ = it.Close() }()
 
-				if !it.Seek([]byte("k1")) || string(it.KeyView()) != "k1" || string(it.ValueView()) != "pending-k1" {
-					return fmt.Errorf("bounded Seek(k1) = (%q, %q, %v)", it.KeyView(), it.ValueView(), it.Err())
+				if k, v := it.Seek([]byte("k1")); k == nil || string(k) != "k1" || string(v) != "pending-k1" {
+					return fmt.Errorf("bounded Seek(k1) = (%q, %q, %v)", k, v, it.Err())
 				}
-				if !it.Seek([]byte("k2")) || string(it.KeyView()) != "k3" || string(it.ValueView()) != "pending-k3" {
-					return fmt.Errorf("bounded Seek(k2) = (%q, %q, %v)", it.KeyView(), it.ValueView(), it.Err())
+
+				if k, v := it.Seek([]byte("k2")); k == nil || string(k) != "k3" || string(v) != "pending-k3" {
+					return fmt.Errorf("bounded Seek(k2) = (%q, %q, %v)", k, v, it.Err())
 				}
-				if !it.Next() || string(it.KeyView()) != "k4" {
-					return fmt.Errorf("bounded Next after k3 = (%q, %v)", it.KeyView(), it.Err())
+
+				if k, _ := it.Next(); k == nil || string(k) != "k4" {
+					return fmt.Errorf("bounded Next after k3 = (%q, %v)", k, it.Err())
 				}
-				if it.Next() || it.Err() != nil {
-					return fmt.Errorf("bounded Next past end = true or err=%v", it.Err())
+
+				if k, _ := it.Next(); k != nil || it.Err() != nil {
+					return fmt.Errorf("bounded Next past end = %q or err=%v", k, it.Err())
 				}
 
 				itEnd, err := tb.Scan([]byte("k1"), []byte("k5"))
@@ -1409,8 +1422,8 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 				}
 				defer func() { _ = itEnd.Close() }()
 
-				if itEnd.Seek([]byte("k5")) || itEnd.Err() != nil {
-					return fmt.Errorf("bounded Seek(end) = true or err=%v", itEnd.Err())
+				if k, _ := itEnd.Seek([]byte("k5")); k != nil || itEnd.Err() != nil {
+					return fmt.Errorf("bounded Seek(end) = %q or err=%v", k, itEnd.Err())
 				}
 
 				itPref, err := tb.ScanPrefix([]byte("p-"))
@@ -1419,24 +1432,29 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 				}
 				defer func() { _ = itPref.Close() }()
 
-				if !itPref.Seek([]byte("p-2")) || string(itPref.KeyView()) != "p-2" || string(itPref.ValueView()) != "pending-p2" {
-					return fmt.Errorf("ScanPrefix Seek(p-2) = (%q, %q, %v)", itPref.KeyView(), itPref.ValueView(), itPref.Err())
+				if k, v := itPref.Seek([]byte("p-2")); k == nil || string(k) != "p-2" || string(v) != "pending-p2" {
+					return fmt.Errorf("ScanPrefix Seek(p-2) = (%q, %q, %v)", k, v, itPref.Err())
 				}
-				if !itPref.Seek([]byte("p-3")) || string(itPref.KeyView()) != "p-4" || string(itPref.ValueView()) != "pending-p4" {
-					return fmt.Errorf("ScanPrefix Seek(p-3) = (%q, %q, %v)", itPref.KeyView(), itPref.ValueView(), itPref.Err())
+
+				if k, v := itPref.Seek([]byte("p-3")); k == nil || string(k) != "p-4" || string(v) != "pending-p4" {
+					return fmt.Errorf("ScanPrefix Seek(p-3) = (%q, %q, %v)", k, v, itPref.Err())
 				}
+
 				// Backward Seek inside TxBucket.ScanPrefix.
-				if !itPref.Seek([]byte("p-0")) || string(itPref.KeyView()) != "p-1" {
-					return fmt.Errorf("ScanPrefix backward Seek(p-0) = (%q, %v)", itPref.KeyView(), itPref.Err())
+				if k, _ := itPref.Seek([]byte("p-0")); k == nil || string(k) != "p-1" {
+					return fmt.Errorf("ScanPrefix backward Seek(p-0) = (%q, %v)", k, itPref.Err())
 				}
-				if !itPref.Next() || string(itPref.KeyView()) != "p-2" {
-					return fmt.Errorf("ScanPrefix Next after backward Seek = (%q, %v)", itPref.KeyView(), itPref.Err())
+
+				if k, _ := itPref.Next(); k == nil || string(k) != "p-2" {
+					return fmt.Errorf("ScanPrefix Next after backward Seek = (%q, %v)", k, itPref.Err())
 				}
-				if !itPref.Next() || string(itPref.KeyView()) != "p-4" {
-					return fmt.Errorf("ScanPrefix Next to p-4 = (%q, %v)", itPref.KeyView(), itPref.Err())
+
+				if k, _ := itPref.Next(); k == nil || string(k) != "p-4" {
+					return fmt.Errorf("ScanPrefix Next to p-4 = (%q, %v)", k, itPref.Err())
 				}
-				if itPref.Next() || itPref.Err() != nil {
-					return fmt.Errorf("ScanPrefix exhaustion = true or err=%v", itPref.Err())
+
+				if k, _ := itPref.Next(); k != nil || itPref.Err() != nil {
+					return fmt.Errorf("ScanPrefix exhaustion = %q or err=%v", k, itPref.Err())
 				}
 
 				return nil
@@ -1491,17 +1509,18 @@ func Test_Store_Update_RYOWRegressions(t *testing.T) {
 				}
 
 				for _, st := range steps {
-					if !it.Seek([]byte(st.target)) {
-						return fmt.Errorf("Seek(%q) = false, err=%v", st.target, it.Err())
+					if k, _ := it.Seek([]byte(st.target)); k == nil {
+						return fmt.Errorf("Seek(%q) = nil, err=%v", st.target, it.Err())
 					}
+
 					if string(it.Key()) != st.wantK || string(it.Value()) != st.wantV {
 						return fmt.Errorf("Seek(%q) = (%q, %q), want (%q, %q)", st.target, it.Key(), it.Value(), st.wantK, st.wantV)
 					}
 				}
 
 				var tail []string
-				for it.Next() {
-					tail = append(tail, string(it.KeyView())+"="+string(it.ValueView()))
+				for k, v := it.Next(); k != nil; k, v = it.Next() {
+					tail = append(tail, string(k)+"="+string(v))
 				}
 
 				if err = it.Err(); err != nil {
@@ -1736,7 +1755,7 @@ func Test_Tx_NilAndClosedGuards(t *testing.T) {
 			if revErr != nil {
 				return revErr
 			}
-			if revIt.Next() || revIt.Err() != nil {
+			if k, _ := revIt.Next(); k != nil || revIt.Err() != nil {
 				_ = revIt.Close()
 				return fmt.Errorf("reversed tx.Scan yielded entry or err=%v", revIt.Err())
 			}
@@ -1755,7 +1774,7 @@ func Test_Tx_NilAndClosedGuards(t *testing.T) {
 		if err := escapedTx.close(); err != nil {
 			t.Fatalf("second Tx.close = %v, want nil", err)
 		}
-		if escapedIt.Seek([]byte("k1")) || !errors.Is(escapedIt.Err(), ErrTxClosed) {
+		if k, _ := escapedIt.Seek([]byte("k1")); k != nil || !errors.Is(escapedIt.Err(), ErrTxClosed) {
 			t.Fatalf("escaped Cursor.Seek = err %v, want ErrTxClosed", escapedIt.Err())
 		}
 	})
@@ -1880,17 +1899,20 @@ func Test_Tx_Cursor_LastAndPrev(t *testing.T) {
 			}
 			defer func() { _ = it.Close() }()
 
-			if !it.Last() || string(it.KeyView()) != "c" || string(it.ValueView()) != "v-c" {
-				return fmt.Errorf("View Last() = (%q, %q, %v)", it.KeyView(), it.ValueView(), it.Err())
+			if k, v := it.Last(); k == nil || string(k) != "c" || string(v) != "v-c" {
+				return fmt.Errorf("View Last() = (%q, %q, %v)", k, v, it.Err())
 			}
-			if !it.Prev() || string(it.KeyView()) != "b" {
-				return fmt.Errorf("View Prev() = (%q, %v)", it.KeyView(), it.Err())
+
+			if k, _ := it.Prev(); k == nil || string(k) != "b" {
+				return fmt.Errorf("View Prev() = (%q, %v)", k, it.Err())
 			}
-			if !it.Next() || string(it.KeyView()) != "c" {
-				return fmt.Errorf("View Next() = (%q, %v)", it.KeyView(), it.Err())
+
+			if k, _ := it.Next(); k == nil || string(k) != "c" {
+				return fmt.Errorf("View Next() = (%q, %v)", k, it.Err())
 			}
-			if it.Next() || it.Err() != nil {
-				return fmt.Errorf("View Next() past end = true or err=%v", it.Err())
+
+			if k, _ := it.Next(); k != nil || it.Err() != nil {
+				return fmt.Errorf("View Next() past end = %q or err=%v", k, it.Err())
 			}
 
 			return nil
@@ -1952,7 +1974,7 @@ func Test_Tx_Cursor_LastAndPrev(t *testing.T) {
 			}
 
 			var got []string
-			for ok := it.Last(); ok; ok = it.Prev() {
+			for k, _ := it.Last(); k != nil; k, _ = it.Prev() {
 				got = append(got, string(it.Key())+"="+string(it.Value()))
 			}
 
@@ -1972,8 +1994,8 @@ func Test_Tx_Cursor_LastAndPrev(t *testing.T) {
 			defer func() { _ = it.Close() }()
 
 			var boundedGot []string
-			for ok := it.Last(); ok; ok = it.Prev() {
-				boundedGot = append(boundedGot, string(it.KeyView())+"="+string(it.ValueView()))
+			for k, v := it.Last(); k != nil; k, v = it.Prev() {
+				boundedGot = append(boundedGot, string(k)+"="+string(v))
 			}
 
 			if err = it.Err(); err != nil {
@@ -1991,51 +2013,65 @@ func Test_Tx_Cursor_LastAndPrev(t *testing.T) {
 			}
 			defer func() { _ = it.Close() }()
 
-			var assertAt = func(step string, ok bool, wantK, wantV string) error {
-				if !ok {
-					return fmt.Errorf("%s: got false, err=%v", step, it.Err())
+			var assertAt = func(step, wantK, wantV string, nav func() ([]byte, []byte)) error {
+				var k, v = nav()
+				if k == nil {
+					return fmt.Errorf("%s: got nil, err=%v", step, it.Err())
 				}
-				if string(it.KeyView()) != wantK || string(it.ValueView()) != wantV {
-					return fmt.Errorf("%s: got (%q, %q), want (%q, %q)", step, it.KeyView(), it.ValueView(), wantK, wantV)
+
+				if string(k) != wantK || string(v) != wantV {
+					return fmt.Errorf("%s: got (%q, %q), want (%q, %q)", step, k, v, wantK, wantV)
 				}
+
 				return nil
 			}
 
-			if err = assertAt("Next 1", it.Next(), "b", "tx-b"); err != nil {
+			if err = assertAt("Next 1", "b", "tx-b", it.Next); err != nil {
 				return err
 			}
-			if err = assertAt("Next 2", it.Next(), "bb", "tx-bb"); err != nil {
+
+			if err = assertAt("Next 2", "bb", "tx-bb", it.Next); err != nil {
 				return err
 			}
-			if err = assertAt("Prev from overlay-only", it.Prev(), "b", "tx-b"); err != nil {
+
+			if err = assertAt("Prev from overlay-only", "b", "tx-b", it.Prev); err != nil {
 				return err
 			}
-			if err = assertAt("Next from overwritten", it.Next(), "bb", "tx-bb"); err != nil {
+
+			if err = assertAt("Next from overwritten", "bb", "tx-bb", it.Next); err != nil {
 				return err
 			}
-			if err = assertAt("Next across tombstones c,d to base-only e", it.Next(), "e", "base-e"); err != nil {
+
+			if err = assertAt("Next across tombstones c,d to base-only e", "e", "base-e", it.Next); err != nil {
 				return err
 			}
-			if err = assertAt("Prev from base-only across tombstones to bb", it.Prev(), "bb", "tx-bb"); err != nil {
+
+			if err = assertAt("Prev from base-only across tombstones to bb", "bb", "tx-bb", it.Prev); err != nil {
 				return err
 			}
-			if err = assertAt("Seek(d) skips tombstone to e", it.Seek([]byte("d")), "e", "base-e"); err != nil {
+
+			if err = assertAt("Seek(d) skips tombstone to e", "e", "base-e", func() ([]byte, []byte) { return it.Seek([]byte("d")) }); err != nil {
 				return err
 			}
-			if err = assertAt("Prev after Seek(d)", it.Prev(), "bb", "tx-bb"); err != nil {
+
+			if err = assertAt("Prev after Seek(d)", "bb", "tx-bb", it.Prev); err != nil {
 				return err
 			}
-			if err = assertAt("Last() in [b, h)", it.Last(), "f", "tx-f"); err != nil {
+
+			if err = assertAt("Last() in [b, h)", "f", "tx-f", it.Last); err != nil {
 				return err
 			}
-			if err = assertAt("Prev from Last", it.Prev(), "e", "base-e"); err != nil {
+
+			if err = assertAt("Prev from Last", "e", "base-e", it.Prev); err != nil {
 				return err
 			}
-			if err = assertAt("Next back to f", it.Next(), "f", "tx-f"); err != nil {
+
+			if err = assertAt("Next back to f", "f", "tx-f", it.Next); err != nil {
 				return err
 			}
-			if it.Next() || it.Err() != nil {
-				return fmt.Errorf("Next past end = true or err=%v", it.Err())
+
+			if k, _ := it.Next(); k != nil || it.Err() != nil {
+				return fmt.Errorf("Next past end = %q or err=%v", k, it.Err())
 			}
 
 			// Seek(< start) clamps to start and cannot Prev past start.
@@ -2044,11 +2080,12 @@ func Test_Tx_Cursor_LastAndPrev(t *testing.T) {
 			}
 			defer func() { _ = it.Close() }()
 
-			if err = assertAt("Seek(< start)", it.Seek([]byte("a")), "e", "base-e"); err != nil {
+			if err = assertAt("Seek(< start)", "e", "base-e", func() ([]byte, []byte) { return it.Seek([]byte("a")) }); err != nil {
 				return err
 			}
-			if it.Prev() || it.Err() != nil {
-				return fmt.Errorf("Prev past start = true or err=%v", it.Err())
+
+			if k, _ := it.Prev(); k != nil || it.Err() != nil {
+				return fmt.Errorf("Prev past start = %q or err=%v", k, it.Err())
 			}
 
 			return nil
@@ -2085,8 +2122,8 @@ func Test_Tx_Cursor_LastAndPrev(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if emptyIt.Last() || emptyIt.Err() != nil {
-				return fmt.Errorf("all-deleted Last() = true or err=%v", emptyIt.Err())
+			if k, _ := emptyIt.Last(); k != nil || emptyIt.Err() != nil {
+				return fmt.Errorf("all-deleted Last() = %q or err=%v", k, emptyIt.Err())
 			}
 
 			var prefIt *Cursor
@@ -2096,8 +2133,8 @@ func Test_Tx_Cursor_LastAndPrev(t *testing.T) {
 			defer func() { _ = prefIt.Close() }()
 
 			var got []string
-			for ok := prefIt.Last(); ok; ok = prefIt.Prev() {
-				got = append(got, string(prefIt.KeyView())+"="+string(prefIt.ValueView()))
+			for k, v := prefIt.Last(); k != nil; k, v = prefIt.Prev() {
+				got = append(got, string(k)+"="+string(v))
 			}
 
 			if err = prefIt.Err(); err != nil {
@@ -2137,7 +2174,7 @@ func Test_Tx_Cursor_LastAndPrev(t *testing.T) {
 			if escapedPrev, err = tx.Scan(nil, nil); err != nil {
 				return err
 			}
-			if !escapedPrev.Next() {
+			if k, _ := escapedPrev.Next(); k == nil {
 				return fmt.Errorf("escapedPrev initial Next failed: %v", escapedPrev.Err())
 			}
 
@@ -2146,10 +2183,11 @@ func Test_Tx_Cursor_LastAndPrev(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if escapedLast.Last() || !errors.Is(escapedLast.Err(), ErrTxClosed) {
+		if k, _ := escapedLast.Last(); k != nil || !errors.Is(escapedLast.Err(), ErrTxClosed) {
 			t.Fatalf("escaped Last() err = %v, want ErrTxClosed", escapedLast.Err())
 		}
-		if escapedPrev.Prev() || !errors.Is(escapedPrev.Err(), ErrTxClosed) {
+
+		if k, _ := escapedPrev.Prev(); k != nil || !errors.Is(escapedPrev.Err(), ErrTxClosed) {
 			t.Fatalf("escaped Prev() err = %v, want ErrTxClosed", escapedPrev.Err())
 		}
 	})

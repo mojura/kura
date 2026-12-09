@@ -100,10 +100,11 @@ func Test_Writer_CommitAppliesRequestsInOrder(t *testing.T) {
 	if got := s.live.Load().generation.index.Metadata().TxID; got != before+1 {
 		t.Fatalf("group transaction ID = %d, want %d", got, before+1)
 	}
-	if !it.Next() || string(it.Key()) != "shared" || string(it.Value()) != "original" {
+	if k, _ := it.Next(); k == nil || string(it.Key()) != "shared" || string(it.Value()) != "original" {
 		t.Fatalf("pinned snapshot lost the original entry: %v", it.Err())
 	}
-	if it.Next() || it.Err() != nil {
+
+	if k, _ := it.Next(); k != nil || it.Err() != nil {
 		t.Fatalf("pinned snapshot did not exhaust cleanly: %v", it.Err())
 	}
 	var contents = map[string][]byte{"shared": want}
