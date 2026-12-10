@@ -1,4 +1,4 @@
-# Kura &emsp; [![GoDoc][GoDoc Badge]][GoDoc URL] [![Coverage][Coverage Badge]][Coverage URL] [![CI][CI Badge]][CI URL]
+# Kura &emsp; [![GoDoc][GoDoc Badge]][GoDoc URL] [![Coverage][Coverage Badge]][Coverage URL] [![CI][CI Badge]][CI URL] [![Go Version][Go Version Badge]][Go Version URL] [![MIT licensed][License Badge]][License URL]
 
 [GoDoc Badge]: https://pkg.go.dev/badge/github.com/mojura/kura
 [GoDoc URL]: https://pkg.go.dev/github.com/mojura/kura
@@ -6,6 +6,10 @@
 [Coverage URL]: https://codecov.io/gh/mojura/kura
 [CI Badge]: https://github.com/mojura/kura/actions/workflows/ci.yml/badge.svg
 [CI URL]: https://github.com/mojura/kura/actions/workflows/ci.yml
+[Go Version Badge]: https://img.shields.io/badge/Go-1.27.3+-00ADD8?logo=go&logoColor=white
+[Go Version URL]: go.mod
+[License Badge]: https://img.shields.io/badge/license-MIT-blue.svg
+[License URL]: https://github.com/mojura/kura/blob/main/LICENSE
 
 ![Kura billboard](billboard.webp)
 
