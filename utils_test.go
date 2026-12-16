@@ -265,3 +265,156 @@ func Test_utils_poolAndEpochHelpers(t *testing.T) {
 		t.Fatalf("nextEpochTag wrap = %#x, want %#x", got, epochTagStep)
 	}
 }
+
+func Test_resolveAutoCompactOptions(t *testing.T) {
+	type testcase struct {
+		name          string
+		opts          Options
+		wantDisabled  bool
+		wantMinBytes  int64
+		wantDeadRatio float64
+	}
+
+	var tests = []testcase{
+		{
+			name:          "defaults",
+			opts:          Options{},
+			wantDisabled:  false,
+			wantMinBytes:  defaultAutoCompactMinBytes,
+			wantDeadRatio: defaultAutoCompactDeadRatio,
+		},
+		{
+			name: "disabled",
+			opts: Options{
+				DisableAutoCompact:   true,
+				AutoCompactMinBytes:  1024,
+				AutoCompactDeadRatio: 0.25,
+			},
+			wantDisabled:  true,
+			wantMinBytes:  0,
+			wantDeadRatio: 0,
+		},
+		{
+			name: "negative_uses_defaults",
+			opts: Options{
+				AutoCompactMinBytes:  -1,
+				AutoCompactDeadRatio: -0.5,
+			},
+			wantDisabled:  false,
+			wantMinBytes:  defaultAutoCompactMinBytes,
+			wantDeadRatio: defaultAutoCompactDeadRatio,
+		},
+		{
+			name: "ratio_above_one_clamped",
+			opts: Options{
+				AutoCompactMinBytes:  4096,
+				AutoCompactDeadRatio: 1.5,
+			},
+			wantDisabled:  false,
+			wantMinBytes:  4096,
+			wantDeadRatio: 1,
+		},
+		{
+			name: "custom_values",
+			opts: Options{
+				AutoCompactMinBytes:  8192,
+				AutoCompactDeadRatio: 0.75,
+			},
+			wantDisabled:  false,
+			wantMinBytes:  8192,
+			wantDeadRatio: 0.75,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var disabled, minBytes, deadRatio = resolveAutoCompactOptions(tt.opts)
+			if disabled != tt.wantDisabled || minBytes != tt.wantMinBytes || deadRatio != tt.wantDeadRatio {
+				t.Fatalf("resolveAutoCompactOptions(%+v) = (%v, %d, %v), want (%v, %d, %v)",
+					tt.opts, disabled, minBytes, deadRatio, tt.wantDisabled, tt.wantMinBytes, tt.wantDeadRatio)
+			}
+		})
+	}
+}
+
+func Test_comparePrefixed(t *testing.T) {
+	type testcase struct {
+		name   string
+		raw    []byte
+		prefix []byte
+		suffix []byte
+		want   int
+	}
+
+	var tests = []testcase{
+		{name: "empty_prefix_equal", raw: []byte("abc"), prefix: nil, suffix: []byte("abc"), want: 0},
+		{name: "empty_prefix_less", raw: []byte("abb"), prefix: nil, suffix: []byte("abc"), want: -1},
+		{name: "raw_shorter_prefix_mismatch_less", raw: []byte("a"), prefix: []byte("bc"), suffix: []byte("d"), want: -1},
+		{name: "raw_shorter_prefix_mismatch_greater", raw: []byte("c"), prefix: []byte("bc"), suffix: []byte("d"), want: 1},
+		{name: "raw_shorter_prefix_match", raw: []byte("ab"), prefix: []byte("abc"), suffix: []byte("d"), want: -1},
+		{name: "prefix_mismatch_less", raw: []byte("abx"), prefix: []byte("ac"), suffix: []byte("d"), want: -1},
+		{name: "prefix_mismatch_greater", raw: []byte("adx"), prefix: []byte("ac"), suffix: []byte("d"), want: 1},
+		{name: "prefix_match_suffix_equal", raw: []byte("abcd"), prefix: []byte("ab"), suffix: []byte("cd"), want: 0},
+		{name: "prefix_match_suffix_less", raw: []byte("abcc"), prefix: []byte("ab"), suffix: []byte("cd"), want: -1},
+		{name: "prefix_match_suffix_greater", raw: []byte("abce"), prefix: []byte("ab"), suffix: []byte("cd"), want: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got = comparePrefixed(tt.raw, tt.prefix, tt.suffix)
+			if got != tt.want {
+				t.Fatalf("comparePrefixed(%q, %q, %q) = %d, want %d", tt.raw, tt.prefix, tt.suffix, got, tt.want)
+			}
+		})
+	}
+}
+
+func Test_setGroupName_InvalidFraming(t *testing.T) {
+	var g = bucketLenGroup{
+		nameLen: 5,
+		prefix:  []byte{0x01, 0x05},
+	}
+
+	if err := setGroupName(&g, []byte{0x01, 0x05, 'a', 'b'}); err == nil {
+		t.Fatal("expected error for truncated bucket key framing")
+	}
+}
+
+func Test_utils_ManifestAndBackupHelpers(t *testing.T) {
+	// removeManifest on missing path returns an error.
+	var missing = filepath.Join(t.TempDir(), "does-not-exist")
+	if err := removeManifest(missing); err == nil {
+		t.Fatal("expected removeManifest on missing file to fail")
+	}
+
+	// cleanupBackup with renamed=true removes the CURRENT manifest.
+	var dir = t.TempDir()
+	var manifest = filepath.Join(dir, currentFile)
+	if err := os.WriteFile(manifest, []byte("gen-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanupBackup(nil, dir, true); err != nil {
+		t.Fatalf("cleanupBackup(renamed=true) = %v", err)
+	}
+	if _, err := os.Stat(manifest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected manifest to be removed, stat err = %v", err)
+	}
+
+	// prepareBackupDirectory fails when path is an existing file.
+	var filePath = filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(filePath, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareBackupDirectory(filePath); err == nil {
+		t.Fatal("expected prepareBackupDirectory on file path to fail")
+	}
+
+	// loadGeneration fails when CURRENT is a directory.
+	var badStoreDir = t.TempDir()
+	if err := os.Mkdir(filepath.Join(badStoreDir, currentFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadGeneration(badStoreDir, SyncNone); err == nil {
+		t.Fatal("expected loadGeneration to fail when CURRENT is a directory")
+	}
+}
