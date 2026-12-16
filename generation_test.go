@@ -1060,7 +1060,10 @@ func Test_Store_PageRecyclingCrashRecovery(t *testing.T) {
 	var buildChurnedStore = func(t *testing.T, dir string, rounds int) (s *Store, model, prevModel map[string][]byte) {
 		t.Helper()
 		var err error
-		if s, err = NewStoreWithOptions(dir, Options{VerifyValueChecksum: true}); err != nil {
+		if s, err = NewStoreWithOptions(dir, Options{
+			VerifyValueChecksum: true,
+			DisableAutoCompact:  true,
+		}); err != nil {
 			t.Fatal(err)
 		}
 

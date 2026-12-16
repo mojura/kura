@@ -1421,3 +1421,114 @@ func Test_Editor_errorPaths(t *testing.T) {
 		t.Fatalf("EncodePages invalid branch child = %v, want %v", err, errInvalidNode)
 	}
 }
+
+func Test_Editor_DeadValueBytes(t *testing.T) {
+	var (
+		pages = make(map[uint64]*disk.Page)
+		next  = uint64(disk.DataStart)
+		root  uint64
+		read  Reader = func(off uint64) (*disk.Page, error) {
+			var p, ok = pages[off]
+			if !ok {
+				return nil, errors.New("missing page")
+			}
+
+			return p, nil
+		}
+		commit = func(e *Editor) {
+			t.Helper()
+			var alloc = disk.MakePageAllocator(nil, next)
+			var newRoot, offsets, packed, _, err = e.EncodePages(&alloc, func(k, v []byte) (valuelog.Ref, error) {
+				return valuelog.Ref{Offset: 100, Length: uint32(len(v))}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for i, off := range offsets {
+				var p = new(disk.Page)
+				copy(p[:], packed[i*disk.PageSize:(i+1)*disk.PageSize])
+				pages[off] = p
+				if off+disk.PageSize > next {
+					next = off + disk.PageSize
+				}
+			}
+
+			root = newRoot
+		}
+	)
+
+	var (
+		keyInline = []byte("a-inline")
+		keyMid    = []byte("b-ext-mid")
+		keyLast   = []byte("c-ext-last")
+		extLen    = uint32(valuelog.InlineLimit + 64)
+	)
+
+	// Initial inserts produce 0 dead value bytes.
+	var edit = MakeEditor(read, root)
+	if err := edit.Apply(Mutation{Key: keyInline, Value: []byte("small")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := edit.Apply(Mutation{Key: keyMid, Ref: valuelog.Ref{Offset: 1, Length: extLen}, HasRef: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := edit.Apply(Mutation{Key: keyLast, Ref: valuelog.Ref{Offset: 2, Length: extLen}, HasRef: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := edit.DeadValueBytes(); got != 0 {
+		t.Fatalf("initial DeadValueBytes() = %d, want 0", got)
+	}
+
+	commit(&edit)
+
+	// Overwrite inline (0 dead), overwrite middle external, overwrite last external.
+	edit.Reset(read, root)
+	if err := edit.Apply(Mutation{Key: keyInline, Value: []byte("small2")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := edit.DeadValueBytes(); got != 0 {
+		t.Fatalf("after inline overwrite DeadValueBytes() = %d, want 0", got)
+	}
+
+	if err := edit.Apply(Mutation{Key: keyMid, Value: []byte("now-inline")}); err != nil {
+		t.Fatal(err)
+	}
+	var wantMid = uint64(valuelog.HeaderSize + len(keyMid) + int(extLen))
+	if got := edit.DeadValueBytes(); got != wantMid {
+		t.Fatalf("after mid overwrite DeadValueBytes() = %d, want %d", got, wantMid)
+	}
+
+	if err := edit.Apply(Mutation{Key: keyLast, Ref: valuelog.Ref{Offset: 3, Length: extLen + 32}, HasRef: true}); err != nil {
+		t.Fatal(err)
+	}
+	var wantBoth = wantMid + uint64(valuelog.HeaderSize+len(keyLast)+int(extLen))
+	if got := edit.DeadValueBytes(); got != wantBoth {
+		t.Fatalf("after last overwrite DeadValueBytes() = %d, want %d", got, wantBoth)
+	}
+
+	commit(&edit)
+
+	// Delete absent key (0 dead), delete inline key (0 dead), delete external key (adds dead bytes).
+	edit.Reset(read, root)
+	if got := edit.DeadValueBytes(); got != 0 {
+		t.Fatalf("after Reset DeadValueBytes() = %d, want 0", got)
+	}
+	if err := edit.Apply(Mutation{Key: []byte("absent"), Remove: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := edit.Apply(Mutation{Key: keyInline, Remove: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := edit.DeadValueBytes(); got != 0 {
+		t.Fatalf("after absent+inline delete DeadValueBytes() = %d, want 0", got)
+	}
+
+	if err := edit.Apply(Mutation{Key: keyLast, Remove: true}); err != nil {
+		t.Fatal(err)
+	}
+	var wantDel = uint64(valuelog.HeaderSize + len(keyLast) + int(extLen+32))
+	if got := edit.DeadValueBytes(); got != wantDel {
+		t.Fatalf("after external delete DeadValueBytes() = %d, want %d", got, wantDel)
+	}
+}

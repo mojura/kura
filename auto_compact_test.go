@@ -278,3 +278,111 @@ func Test_Store_AutoCompact_ConcurrentReadWriteClose(t *testing.T) {
 		t.Fatalf("unexpected concurrent error: %v", runErr)
 	}
 }
+
+func Test_Store_AutoCompact_OptionsAndEdgeCases(t *testing.T) {
+	// AutoCompactDeadRatio > 1 is clamped to 1.
+	var dir = t.TempDir()
+	var s, err = NewStoreWithOptions(dir, Options{
+		SyncMode:             SyncNone,
+		AutoCompactMinBytes:  64 << 10,
+		AutoCompactDeadRatio: 2.5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	if s.autoCompactDeadRatio != 1 {
+		t.Fatalf("autoCompactDeadRatio = %v, want 1", s.autoCompactDeadRatio)
+	}
+	if s.shouldAutoCompact(nil) {
+		t.Fatal("shouldAutoCompact(nil) = true, want false")
+	}
+
+	// Store with DisableAutoCompact returns false from shouldAutoCompact even for live generation.
+	var disabledDir = t.TempDir()
+	var disabledStore *Store
+	if disabledStore, err = NewStoreWithOptions(disabledDir, Options{
+		SyncMode:           SyncNone,
+		DisableAutoCompact: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = disabledStore.Close() })
+
+	if disabledStore.shouldAutoCompact(disabledStore.live.Load().generation) {
+		t.Fatal("shouldAutoCompact on disabled store = true, want false")
+	}
+}
+
+func Test_Store_AutoCompact_ErrorAndCloseDuringCompact(t *testing.T) {
+	var dir = t.TempDir()
+	var s, err = NewStoreWithOptions(dir, Options{
+		SyncMode:             SyncNone,
+		AutoCompactMinBytes:  64 << 10,
+		AutoCompactDeadRatio: 0.4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		hookCalled = make(chan struct{}, 4)
+		failFirst  atomic.Bool
+		closeNext  atomic.Bool
+	)
+	failFirst.Store(true)
+
+	s.compactHook = func() error {
+		select {
+		case hookCalled <- struct{}{}:
+		default:
+		}
+
+		if failFirst.CompareAndSwap(true, false) {
+			return errors.New("transient compaction failure")
+		}
+		if closeNext.Load() {
+			return ErrClosed
+		}
+
+		return nil
+	}
+
+	// Churn enough value-log data to trigger auto-compaction.
+	var val = bytes.Repeat([]byte("a"), 1024)
+	for round := range 4 {
+		for i := range 100 {
+			var key = []byte(fmt.Sprintf("k-%03d", i))
+			if err = s.Put(key, val); err != nil {
+				t.Fatalf("round %d put: %v", round, err)
+			}
+		}
+	}
+
+	// Wait for the first (failing) auto-compaction attempt.
+	select {
+	case <-hookCalled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for auto-compact hook")
+	}
+
+	// Trigger another auto-compaction whose hook returns ErrClosed so runAutoCompact exits cleanly.
+	closeNext.Store(true)
+	for i := range 100 {
+		var key = []byte(fmt.Sprintf("k-%03d", i))
+		if err = s.Put(key, val); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	select {
+	case <-s.autoCompactDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for runAutoCompact to exit on ErrClosed")
+	}
+
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}

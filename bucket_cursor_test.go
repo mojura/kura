@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/tree"
 )
 
@@ -638,6 +639,382 @@ func Test_BucketCursor_OracleComparison(t *testing.T) {
 		if err := s.View(verifyTx); err != nil {
 			t.Fatalf("round %d View: %v", round, err)
 		}
+	}
+}
+
+type failingTreeReader struct {
+	base   tree.Reader
+	failAt int
+	calls  int
+	err    error
+}
+
+func (r *failingTreeReader) read(offset uint64) (p *disk.Page, err error) {
+	r.calls++
+	if r.failAt > 0 && r.calls >= r.failAt {
+		return nil, r.err
+	}
+
+	return r.base(offset)
+}
+
+func Test_BucketCursor_ClosedAndTxClosed(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	if err := s.Bucket("p", "a").Put([]byte("k"), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Bucket("p", "b").Put([]byte("k"), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Standalone cursor after Close returns (nil, nil) with nil Err on all navigation methods.
+	var c, err = s.Bucket("p").BucketCursor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if k, v := c.First(); k != nil || v != nil {
+		t.Fatalf("closed First = (%v, %v), want (nil, nil)", k, v)
+	}
+	if k, v := c.Last(); k != nil || v != nil {
+		t.Fatalf("closed Last = (%v, %v), want (nil, nil)", k, v)
+	}
+	if k, v := c.Seek([]byte("a")); k != nil || v != nil {
+		t.Fatalf("closed Seek = (%v, %v), want (nil, nil)", k, v)
+	}
+	if k, v := c.Next(); k != nil || v != nil {
+		t.Fatalf("closed Next = (%v, %v), want (nil, nil)", k, v)
+	}
+	if k, v := c.Prev(); k != nil || v != nil {
+		t.Fatalf("closed Prev = (%v, %v), want (nil, nil)", k, v)
+	}
+	if c.Err() != nil {
+		t.Fatalf("closed Err = %v, want nil", c.Err())
+	}
+
+	// Transaction-scoped cursors return ErrTxClosed after the transaction ends.
+	type navCase struct {
+		name string
+		call func(c *BucketCursor) (key, value []byte)
+	}
+
+	var cases = []navCase{
+		{name: "First", call: func(c *BucketCursor) ([]byte, []byte) { return c.First() }},
+		{name: "Last", call: func(c *BucketCursor) ([]byte, []byte) { return c.Last() }},
+		{name: "Seek", call: func(c *BucketCursor) ([]byte, []byte) { return c.Seek([]byte("a")) }},
+		{name: "Next", call: func(c *BucketCursor) ([]byte, []byte) { return c.Next() }},
+		{name: "Prev", call: func(c *BucketCursor) ([]byte, []byte) { return c.Prev() }},
+	}
+
+	for _, tc := range cases {
+		t.Run("tx_closed_"+tc.name, func(t *testing.T) {
+			var leaked *BucketCursor
+			if err := s.View(func(tx *Tx) error {
+				var cErr error
+				if leaked, cErr = tx.Bucket("p").BucketCursor(); cErr != nil {
+					return cErr
+				}
+
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if k, v := tc.call(leaked); k != nil || v != nil {
+				t.Fatalf("closed tx %s = (%v, %v), want (nil, nil)", tc.name, k, v)
+			}
+			if !errors.Is(leaked.Err(), ErrTxClosed) {
+				t.Fatalf("closed tx %s Err = %v, want ErrTxClosed", tc.name, leaked.Err())
+			}
+		})
+	}
+}
+
+func Test_BucketCursor_ReadErrorPropagation(t *testing.T) {
+	var s = openTestStore(t, t.TempDir())
+	for _, name := range []string{"a", "bb", "ccc", "d", "ee"} {
+		if err := s.Bucket("p", name).Put([]byte("k"), []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var (
+		view      = s.live.Load()
+		parentPfx = encodeBucketPrefix(nil, "p")
+		injected  = errors.New("injected tree read error")
+	)
+
+	makeFaultCursor := func(t *testing.T, failAt int, overlay []txOverlayEntry) (c *BucketCursor, fr *failingTreeReader) {
+		t.Helper()
+		fr = &failingTreeReader{
+			base:   view.generation.read,
+			failAt: failAt,
+			err:    injected,
+		}
+		var it, err = tree.MakeIterator(fr.read, 0, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var childStart, childEnd = bucketChildBounds(parentPfx)
+		return &BucketCursor{
+			generation:  view.generation,
+			root:        view.root,
+			iter:        it,
+			childStart:  childStart,
+			childEnd:    childEnd,
+			overlay:     overlay,
+			activeGroup: -1,
+		}, fr
+	}
+
+	// Error during ensureGroups on First, Last, Seek.
+	for _, op := range []string{"First", "Last", "Seek"} {
+		t.Run("ensureGroups_"+op, func(t *testing.T) {
+			var c, _ = makeFaultCursor(t, 1, nil)
+			var k []byte
+			switch op {
+			case "First":
+				k, _ = c.First()
+			case "Last":
+				k, _ = c.Last()
+			default:
+				k, _ = c.Seek([]byte("b"))
+			}
+
+			if k != nil || !errors.Is(c.Err(), injected) {
+				t.Fatalf("%s = (%v, %v), want (nil, injected)", op, k, c.Err())
+			}
+		})
+	}
+
+	// Error after ensureGroups succeeds: First (groupFirst), Last (groupLast),
+	// Seek (groupSeekGTE short and long target), Next (forward and reversed),
+	// Prev (backward and reversed, short and long key).
+	var navTests = []struct {
+		name string
+		run  func(t *testing.T, c *BucketCursor, fr *failingTreeReader) (k []byte)
+	}{
+		{
+			name: "First_groupFirst",
+			run: func(t *testing.T, c *BucketCursor, fr *failingTreeReader) []byte {
+				if err := c.ensureGroups(); err != nil {
+					t.Fatal(err)
+				}
+				fr.failAt = fr.calls + 1
+				var k, _ = c.First()
+				return k
+			},
+		},
+		{
+			name: "Last_groupLast",
+			run: func(t *testing.T, c *BucketCursor, fr *failingTreeReader) []byte {
+				if err := c.ensureGroups(); err != nil {
+					t.Fatal(err)
+				}
+				fr.failAt = fr.calls + 1
+				var k, _ = c.Last()
+				return k
+			},
+		},
+		{
+			name: "Seek_short_target",
+			run: func(t *testing.T, c *BucketCursor, fr *failingTreeReader) []byte {
+				if err := c.ensureGroups(); err != nil {
+					t.Fatal(err)
+				}
+				fr.failAt = fr.calls + 1
+				var k, _ = c.Seek([]byte("b"))
+				return k
+			},
+		},
+		{
+			name: "Seek_long_target",
+			run: func(t *testing.T, c *BucketCursor, fr *failingTreeReader) []byte {
+				if err := c.ensureGroups(); err != nil {
+					t.Fatal(err)
+				}
+				fr.failAt = fr.calls + 1
+				var k, _ = c.Seek([]byte("aaaa"))
+				return k
+			},
+		},
+		{
+			name: "Next_forward",
+			run: func(t *testing.T, c *BucketCursor, fr *failingTreeReader) []byte {
+				if k, _ := c.First(); k == nil {
+					t.Fatal("expected First to succeed")
+				}
+				fr.failAt = fr.calls + 1
+				var k, _ = c.Next()
+				return k
+			},
+		},
+		{
+			name: "Next_from_backward",
+			run: func(t *testing.T, c *BucketCursor, fr *failingTreeReader) []byte {
+				if k, _ := c.Last(); k == nil {
+					t.Fatal("expected Last to succeed")
+				}
+				fr.failAt = fr.calls + 1
+				var k, _ = c.Next()
+				return k
+			},
+		},
+		{
+			name: "Prev_backward_short",
+			run: func(t *testing.T, c *BucketCursor, fr *failingTreeReader) []byte {
+				if k, _ := c.Last(); k == nil {
+					t.Fatal("expected Last to succeed")
+				}
+				fr.failAt = fr.calls + 1
+				var k, _ = c.Prev()
+				return k
+			},
+		},
+		{
+			name: "Prev_from_forward_long",
+			run: func(t *testing.T, c *BucketCursor, fr *failingTreeReader) []byte {
+				if k, _ := c.Seek([]byte("ccc")); k == nil {
+					t.Fatal("expected Seek(ccc) to succeed")
+				}
+				fr.failAt = fr.calls + 1
+				var k, _ = c.Prev()
+				return k
+			},
+		},
+	}
+
+	for _, tc := range navTests {
+		t.Run(tc.name, func(t *testing.T) {
+			var c, fr = makeFaultCursor(t, 0, nil)
+			if k := tc.run(t, c, fr); k != nil || !errors.Is(c.Err(), injected) {
+				t.Fatalf("%s = (%v, %v), want (nil, injected)", tc.name, k, c.Err())
+			}
+		})
+	}
+
+	// Overlay error paths in firstRawKeyInRange and lastRawKeyInRange, plus edge bounds.
+	t.Run("overlay_and_range_edges", func(t *testing.T) {
+		var ov = []txOverlayEntry{
+			{key: frameBucketKey(encodeBucketPrefix(parentPfx, "z"), []byte("k")), value: []byte("v")},
+		}
+
+		var c, _ = makeFaultCursor(t, 1, ov)
+		if _, err := c.firstRawKeyInRange(c.childStart, c.childEnd); !errors.Is(err, injected) {
+			t.Fatalf("firstRawKeyInRange overlay err = %v, want injected", err)
+		}
+		if _, err := c.lastRawKeyInRange(c.childStart, c.childEnd); !errors.Is(err, injected) {
+			t.Fatalf("lastRawKeyInRange overlay err = %v, want injected", err)
+		}
+
+		// start >= end returns (nil, nil) immediately.
+		var cOk, _ = makeFaultCursor(t, 0, nil)
+		if raw, err := cOk.firstRawKeyInRange(cOk.childEnd, cOk.childEnd); err != nil || raw != nil {
+			t.Fatalf("firstRawKeyInRange(end, end) = (%v, %v), want (nil, nil)", raw, err)
+		}
+		if raw, err := cOk.lastRawKeyInRange(cOk.childEnd, cOk.childEnd); err != nil || raw != nil {
+			t.Fatalf("lastRawKeyInRange(end, end) = (%v, %v), want (nil, nil)", raw, err)
+		}
+
+		// lastRawKeyInRange with end == nil (both without and with overlay).
+		if raw, err := cOk.lastRawKeyInRange(cOk.childStart, nil); err != nil || raw == nil {
+			t.Fatalf("lastRawKeyInRange(start, nil) = (%v, %v), want non-nil key", raw, err)
+		}
+		var cOv, _ = makeFaultCursor(t, 0, ov)
+		if raw, err := cOv.lastRawKeyInRange(cOv.childStart, nil); err != nil || raw == nil {
+			t.Fatalf("lastRawKeyInRange(start, nil) with overlay = (%v, %v), want non-nil key", raw, err)
+		}
+
+		// ensureGroups stops when group end >= childEnd.
+		var cBound, _ = makeFaultCursor(t, 0, nil)
+		cBound.childEnd = prefixEnd(append(bytes.Clone(cBound.childStart), 0x01))
+		if err := cBound.ensureGroups(); err != nil {
+			t.Fatalf("ensureGroups bounded err = %v", err)
+		}
+		if len(cBound.groups) != 1 {
+			t.Fatalf("ensureGroups bounded groups = %d, want 1", len(cBound.groups))
+		}
+	})
+}
+
+func Test_HasBuckets_EdgeCases(t *testing.T) {
+	// Nil receivers return ErrClosed / ErrTxClosed.
+	var (
+		nilStore    *Store
+		nilBucket   *Bucket
+		nilTx       *Tx
+		nilTxBucket *TxBucket
+	)
+
+	if has, err := nilStore.HasBuckets(); has || !errors.Is(err, ErrClosed) {
+		t.Fatalf("nilStore.HasBuckets() = (%v, %v), want (false, ErrClosed)", has, err)
+	}
+	if has, err := nilBucket.HasBuckets(); has || !errors.Is(err, ErrClosed) {
+		t.Fatalf("nilBucket.HasBuckets() = (%v, %v), want (false, ErrClosed)", has, err)
+	}
+	if has, err := nilTx.HasBuckets(); has || !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("nilTx.HasBuckets() = (%v, %v), want (false, ErrTxClosed)", has, err)
+	}
+	if has, err := nilTxBucket.HasBuckets(); has || !errors.Is(err, ErrTxClosed) {
+		t.Fatalf("nilTxBucket.HasBuckets() = (%v, %v), want (false, ErrTxClosed)", has, err)
+	}
+
+	var s = openTestStore(t, t.TempDir())
+
+	// Populate bucket "b" with a child, while bucket "a" has only a direct key.
+	// Scanning for children of "a" finds a tree entry >= childEnd (from bucket "b").
+	if err := s.Bucket("a").Put([]byte("k"), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Bucket("b", "child").Put([]byte("k"), []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+
+	if has, err := s.Bucket("a").HasBuckets(); err != nil || has {
+		t.Fatalf("Bucket(a).HasBuckets() = (%v, %v), want (false, nil)", has, err)
+	}
+	if has, err := s.Bucket("b").HasBuckets(); err != nil || !has {
+		t.Fatalf("Bucket(b).HasBuckets() = (%v, %v), want (true, nil)", has, err)
+	}
+
+	// Inside a writable Tx, verify:
+	// 1. Pending writes outside the queried bucket's child range are ignored.
+	// 2. Tree entry >= childEnd returns false.
+	// 3. Deleting the only child in overlay returns false.
+	// 4. Adding a child in overlay returns true.
+	if err := s.Update(func(tx *Tx) error {
+		// Pending write in unrelated bucket "z" (outside "a"'s child range).
+		if err := tx.Bucket("z").Put([]byte("k"), []byte("v")); err != nil {
+			return err
+		}
+
+		if has, err := tx.Bucket("a").HasBuckets(); err != nil || has {
+			return fmt.Errorf("tx.Bucket(a).HasBuckets() with unrelated pending = (%v, %v), want (false, nil)", has, err)
+		}
+
+		// Delete "b/child"'s only key -> "b" has no buckets in overlay.
+		if err := tx.Bucket("b", "child").Delete([]byte("k")); err != nil {
+			return err
+		}
+		if has, err := tx.Bucket("b").HasBuckets(); err != nil || has {
+			return fmt.Errorf("tx.Bucket(b).HasBuckets() after deleting child = (%v, %v), want (false, nil)", has, err)
+		}
+
+		// Add a new child under "a" in overlay -> true.
+		if err := tx.Bucket("a", "sub").Put([]byte("k"), []byte("v")); err != nil {
+			return err
+		}
+		if has, err := tx.Bucket("a").HasBuckets(); err != nil || !has {
+			return fmt.Errorf("tx.Bucket(a).HasBuckets() after adding child = (%v, %v), want (true, nil)", has, err)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
