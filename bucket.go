@@ -180,3 +180,25 @@ func (b *Bucket) ScanBuckets(fn func(name string, b *Bucket) error) (err error) 
 
 	return b.store.scanBuckets(b.prefix, fn)
 }
+
+// BucketCursor captures the current snapshot and returns a lazy bidirectional
+// cursor over direct non-empty child buckets under b in lexicographic byte
+// order. Close the cursor if stopping early.
+func (b *Bucket) BucketCursor() (c *BucketCursor, err error) {
+	if b == nil || b.store == nil {
+		return nil, ErrClosed
+	}
+
+	return b.store.bucketCursor(b.prefix)
+}
+
+// HasBuckets reports whether b contains at least one direct non-empty child
+// bucket (including buckets that only contain non-empty sub-buckets) in one
+// committed snapshot.
+func (b *Bucket) HasBuckets() (has bool, err error) {
+	if b == nil || b.store == nil {
+		return false, ErrClosed
+	}
+
+	return b.store.hasBuckets(b.prefix)
+}

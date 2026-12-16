@@ -33,20 +33,21 @@ func MakeEditor(read Reader, root uint64) (t Editor) {
 // space. It assigns physical offsets to reachable edits in child-first order.
 // Branches use an empty first fence and stable lower bounds for later children.
 type Editor struct {
-	read        Reader
-	root        uint64
-	subTag      uint64
-	dirty       []editedNode
-	cells       []cell
-	packed      []byte
-	offsets     []uint64
-	retired     []uint64
-	extra       []cell
-	tasks       []packTask
-	branchTasks []branchEditTask
-	subs        []*Editor
-	logged      bool
-	preLogged   bool
+	read           Reader
+	root           uint64
+	subTag         uint64
+	dirty          []editedNode
+	cells          []cell
+	packed         []byte
+	offsets        []uint64
+	retired        []uint64
+	extra          []cell
+	tasks          []packTask
+	branchTasks    []branchEditTask
+	subs           []*Editor
+	deadValueBytes uint64
+	logged         bool
+	preLogged      bool
 }
 
 // Reset prepares the editor for a new copy-on-write edit while reusing its
@@ -69,6 +70,7 @@ func (t *Editor) Reset(read Reader, root uint64) {
 		sub.Reset(read, 0)
 	}
 
+	t.deadValueBytes = 0
 	t.logged = false
 	t.preLogged = false
 }
@@ -77,6 +79,12 @@ func (t *Editor) Reset(read Reader, root uint64) {
 // collapsed during the current edit. The slice stays valid until Reset.
 func (t *Editor) Retired() (offsets []uint64) {
 	return t.retired
+}
+
+// DeadValueBytes returns the total value-log bytes made unreachable by
+// overwrites and deletes during the current edit.
+func (t *Editor) DeadValueBytes() (n uint64) {
+	return t.deadValueBytes
 }
 
 // Apply stages a mutation in the edit.
@@ -264,6 +272,7 @@ func (t *Editor) applySortedParallel(muts []Mutation) (handled bool, err error) 
 
 	for w := range workers {
 		t.retired = append(t.retired, t.subs[w].retired...)
+		t.deadValueBytes += t.subs[w].deadValueBytes
 		if t.subs[w].preLogged {
 			t.preLogged = true
 		}
@@ -786,6 +795,7 @@ func (t *Editor) editLeaf(n *editedNode, m Mutation) (changed bool) {
 			return false
 		}
 
+		t.accountDeadValue(n.cells[i])
 		n.size -= n.cells[i].size(nodeLeaf)
 		n.cells = slices.Delete(n.cells, i, i+1)
 		return true
@@ -820,6 +830,7 @@ func (t *Editor) editLeaf(n *editedNode, m Mutation) (changed bool) {
 		n.size += cellSize
 		return true
 	case 0:
+		t.accountDeadValue(n.cells[last])
 		n.size += cellSize - n.cells[last].size(nodeLeaf)
 		n.cells[last] = c
 		return true
@@ -827,6 +838,7 @@ func (t *Editor) editLeaf(n *editedNode, m Mutation) (changed bool) {
 
 	var i, found = findCell(n.cells[:last], c.key)
 	if found {
+		t.accountDeadValue(n.cells[i])
 		n.size += cellSize - n.cells[i].size(nodeLeaf)
 		n.cells[i] = c
 		return true
@@ -835,6 +847,12 @@ func (t *Editor) editLeaf(n *editedNode, m Mutation) (changed bool) {
 	n.cells = t.insertCell(n.cells, i, c)
 	n.size += cellSize
 	return true
+}
+
+func (t *Editor) accountDeadValue(old cell) {
+	if old.ref.Length > 0 && old.value == nil {
+		t.deadValueBytes += uint64(valuelog.HeaderSize + len(old.key) + int(old.ref.Length))
+	}
 }
 
 func (t *Editor) load(offset uint64) (out editedNode, err error) {

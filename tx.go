@@ -147,6 +147,21 @@ func (tx *Tx) ScanBuckets(fn func(name string, b *TxBucket) error) (err error) {
 	return tx.scanBuckets(rootBucketPrefix, fn)
 }
 
+// BucketCursor returns a lazy bidirectional cursor over direct non-empty
+// top-level child buckets in lexicographic byte order, reflecting both the
+// pinned snapshot and any buffered writes in the transaction.
+func (tx *Tx) BucketCursor() (c *BucketCursor, err error) {
+	return tx.bucketCursor(rootBucketPrefix)
+}
+
+// HasBuckets reports whether the root keyspace contains at least one direct
+// non-empty top-level child bucket (including buckets that only contain
+// non-empty sub-buckets), reflecting both the pinned snapshot and any buffered
+// writes in the transaction.
+func (tx *Tx) HasBuckets() (has bool, err error) {
+	return tx.hasBuckets(rootBucketPrefix)
+}
+
 func (tx *Tx) getRaw(key []byte) (value []byte, err error) {
 	if tx == nil || tx.closed {
 		return nil, ErrTxClosed
@@ -367,6 +382,83 @@ func (tx *Tx) scanBuckets(parentPrefix []byte, fn func(name string, b *TxBucket)
 	}
 
 	return c.Err()
+}
+
+func (tx *Tx) bucketCursor(parentPrefix []byte) (c *BucketCursor, err error) {
+	if tx == nil || tx.closed {
+		return nil, ErrTxClosed
+	}
+
+	var overlay []txOverlayEntry
+	if len(tx.pending) > 0 {
+		var childStart, childEnd = bucketChildBounds(parentPrefix)
+		overlay = tx.buildOverlay(childStart, childEnd)
+	}
+
+	return newTxBucketCursor(tx, parentPrefix, overlay)
+}
+
+func (tx *Tx) hasBuckets(parentPrefix []byte) (has bool, err error) {
+	if tx == nil || tx.closed {
+		return false, ErrTxClosed
+	}
+
+	var childStart, childEnd = bucketChildBounds(parentPrefix)
+	if len(tx.pending) > 0 {
+		var (
+			startStr = string(childStart)
+			endStr   = string(childEnd)
+			hasDel   bool
+		)
+
+		for rawKey, entry := range tx.pending {
+			if rawKey < startStr || (len(endStr) > 0 && rawKey >= endStr) {
+				continue
+			}
+
+			if !entry.remove {
+				return true, nil
+			}
+
+			hasDel = true
+		}
+
+		if hasDel {
+			var overlay = tx.buildOverlay(childStart, childEnd)
+			var c *BucketCursor
+			if c, err = newTxBucketCursor(tx, parentPrefix, overlay); err != nil {
+				return false, err
+			}
+			defer func() { _ = c.Close() }()
+
+			var raw []byte
+			if raw, err = c.firstRawKeyInRange(childStart, childEnd); err != nil {
+				return false, err
+			}
+
+			return raw != nil, nil
+		}
+	}
+
+	var it tree.Iterator
+	if it, err = tree.MakeIterator(tx.view.generation.read, tx.view.root, childStart); err != nil {
+		return false, err
+	}
+
+	var (
+		entry tree.Entry
+		found bool
+	)
+
+	if entry, found, err = it.Next(); err != nil || !found {
+		return false, err
+	}
+
+	if childEnd != nil && bytes.Compare(entry.Key, childEnd) >= 0 {
+		return false, nil
+	}
+
+	return true, nil
 }
 
 func (tx *Tx) deleteBucketPrefixed(prefix []byte) (err error) {

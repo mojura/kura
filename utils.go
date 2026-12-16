@@ -163,6 +163,68 @@ func prefixEnd(prefix []byte) (end []byte) {
 	return nil
 }
 
+func bucketChildBounds(parentPrefix []byte) (start, end []byte) {
+	var pathLen = len(parentPrefix) - 1
+	start = make([]byte, pathLen+1)
+	copy(start, parentPrefix[:pathLen])
+	start[pathLen] = bucketSegmentSep
+	return start, prefixEnd(start)
+}
+
+func appendNextPrefix(dst, prefix, suffix []byte) (out []byte, ok bool) {
+	for i := len(suffix) - 1; i >= 0; i-- {
+		if suffix[i] < 0xff {
+			out = append(dst[:0], prefix...)
+			out = append(out, suffix[:i]...)
+			out = append(out, suffix[i]+1)
+			return out, true
+		}
+	}
+
+	return dst, false
+}
+
+func setGroupName(g *bucketLenGroup, raw []byte) (err error) {
+	if raw == nil {
+		g.hasCur = false
+		return nil
+	}
+
+	var nameStart = len(g.prefix)
+	if len(raw) < nameStart+g.nameLen {
+		return fmt.Errorf("invalid bucket key framing")
+	}
+
+	if g.cur == nil {
+		g.cur = []byte{}
+	}
+
+	g.cur = append(g.cur[:0], raw[nameStart:nameStart+g.nameLen]...)
+	g.hasCur = true
+	return nil
+}
+
+func resolveAutoCompactOptions(options Options) (disabled bool, minBytes int64, deadRatio float64) {
+	if options.DisableAutoCompact {
+		return true, 0, 0
+	}
+
+	minBytes = options.AutoCompactMinBytes
+	if minBytes <= 0 {
+		minBytes = defaultAutoCompactMinBytes
+	}
+
+	deadRatio = options.AutoCompactDeadRatio
+	switch {
+	case deadRatio <= 0:
+		deadRatio = defaultAutoCompactDeadRatio
+	case deadRatio > 1:
+		deadRatio = 1
+	}
+
+	return false, minBytes, deadRatio
+}
+
 func findOverlayIndex(overlay []txOverlayEntry, target []byte) (idx int) {
 	var (
 		lo = 0

@@ -1,6 +1,7 @@
 package kura
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -65,6 +66,7 @@ func NewStoreWithOptions(dir string, options Options) (out *Store, err error) {
 	var s Store
 	s.verifyValueChecksum = options.VerifyValueChecksum
 	s.syncMode = options.SyncMode
+	s.disableAutoCompact, s.autoCompactMinBytes, s.autoCompactDeadRatio = resolveAutoCompactOptions(options)
 	if s.lock, err = newStoreLock(dir); err != nil {
 		return nil, err
 	}
@@ -83,24 +85,32 @@ func NewStoreWithOptions(dir string, options Options) (out *Store, err error) {
 		root:       g.index.Metadata().Root,
 	})
 	s.writer.start(&s)
+	s.startAutoCompact()
 	return &s, nil
 }
 
 // Store is a persistent byte-keyed map. Its methods are safe for concurrent use.
 type Store struct {
-	live                atomic.Pointer[snapshot]
-	writer              writer
-	txMu                sync.RWMutex
-	compactMu           sync.Mutex
-	closing             atomic.Bool
-	pinnedGenerations   atomic.Int64
-	compactions         atomic.Uint64
-	lock                *storeLock
-	verifyValueChecksum bool
-	syncMode            SyncMode
-	scratchPool         sync.Pool
-	compactHook         func() error
-	publishManifestHook func(dst *generation, manifest string) (bool, error)
+	live                 atomic.Pointer[snapshot]
+	writer               writer
+	txMu                 sync.RWMutex
+	compactMu            sync.Mutex
+	closing              atomic.Bool
+	pinnedGenerations    atomic.Int64
+	compactions          atomic.Uint64
+	lock                 *storeLock
+	verifyValueChecksum  bool
+	syncMode             SyncMode
+	disableAutoCompact   bool
+	autoCompactMinBytes  int64
+	autoCompactDeadRatio float64
+	autoCompactCh        chan struct{}
+	autoCompactStop      chan struct{}
+	autoCompactDone      chan struct{}
+	autoCompactOnce      sync.Once
+	scratchPool          sync.Pool
+	compactHook          func() error
+	publishManifestHook  func(dst *generation, manifest string) (bool, error)
 }
 
 // Get returns a caller-owned copy of a value from one committed snapshot.
@@ -547,6 +557,20 @@ func (s *Store) ScanBuckets(fn func(name string, b *Bucket) error) (err error) {
 	return s.scanBuckets(rootBucketPrefix, fn)
 }
 
+// BucketCursor captures the current snapshot and returns a lazy bidirectional
+// cursor over direct non-empty top-level child buckets in lexicographic byte
+// order. Close the cursor if stopping early.
+func (s *Store) BucketCursor() (c *BucketCursor, err error) {
+	return s.bucketCursor(rootBucketPrefix)
+}
+
+// HasBuckets reports whether the root keyspace contains at least one direct
+// non-empty top-level child bucket (including buckets that only contain
+// non-empty sub-buckets) in one committed snapshot.
+func (s *Store) HasBuckets() (has bool, err error) {
+	return s.hasBuckets(rootBucketPrefix)
+}
+
 func (s *Store) scanBuckets(parentPrefix []byte, fn func(name string, b *Bucket) error) (err error) {
 	if s == nil || s.live.Load() == nil {
 		return ErrClosed
@@ -605,6 +629,65 @@ func (s *Store) scanBuckets(parentPrefix []byte, fn func(name string, b *Bucket)
 	}
 
 	return c.Err()
+}
+
+func (s *Store) bucketCursor(parentPrefix []byte) (c *BucketCursor, err error) {
+	if s == nil {
+		return nil, ErrClosed
+	}
+
+	var (
+		childStart, _ = bucketChildBounds(parentPrefix)
+		shard         = keyShard(childStart)
+		view          *snapshot
+	)
+
+	if view, err = s.pin(shard); err != nil {
+		return nil, err
+	}
+
+	return newBucketCursor(view, shard, parentPrefix)
+}
+
+func (s *Store) hasBuckets(parentPrefix []byte) (has bool, err error) {
+	if s == nil {
+		return false, ErrClosed
+	}
+
+	var (
+		childStart, childEnd = bucketChildBounds(parentPrefix)
+		shard                = keyShard(childStart)
+		view                 *snapshot
+	)
+
+	if view, err = s.pin(shard); err != nil {
+		return false, err
+	}
+	defer func() {
+		if releaseErr := view.epoch.release(shard, view.epochTag); releaseErr != nil {
+			err = errors.Join(err, releaseErr)
+		}
+	}()
+
+	var it tree.Iterator
+	if it, err = tree.MakeIterator(view.generation.read, view.root, childStart); err != nil {
+		return false, err
+	}
+
+	var (
+		entry tree.Entry
+		found bool
+	)
+
+	if entry, found, err = it.Next(); err != nil || !found {
+		return false, err
+	}
+
+	if childEnd != nil && bytes.Compare(entry.Key, childEnd) >= 0 {
+		return false, nil
+	}
+
+	return true, nil
 }
 
 func (s *Store) scanPrefixed(prefix, start, end []byte) (c *Cursor, err error) {
@@ -810,9 +893,11 @@ func (s *Store) Compact() (err error) {
 // cursors stay valid and release their files when they finish.
 func (s *Store) Close() (err error) {
 	s.closing.Store(true)
+	s.stopAutoCompactSignal()
 	s.writer.mu.Lock()
 	s.writer.stop()
 	s.writer.mu.Unlock()
+	s.waitAutoCompact()
 
 	s.compactMu.Lock()
 	defer s.compactMu.Unlock()
@@ -911,6 +996,11 @@ func (s *Store) commit(batch []writeRequest) (err error) {
 	if root, err = view.generation.commit(&s.writer.edit, &s.writer.batch); err != nil {
 		return err
 	}
+
+	if dead := s.writer.edit.DeadValueBytes(); dead > 0 {
+		view.generation.deadValueBytes.Add(dead)
+	}
+
 	if s.writer.deltas.active {
 		s.writer.deltas.recordBatch(batch)
 	}
@@ -926,7 +1016,9 @@ func (s *Store) commit(batch []writeRequest) (err error) {
 				epochTag:   next.tag,
 				root:       root,
 			})
-			return prev.retire()
+			err = prev.retire()
+			s.maybeTriggerAutoCompact(view.generation)
+			return err
 		default:
 			s.live.Store(&snapshot{
 				generation: view.generation,
@@ -937,7 +1029,103 @@ func (s *Store) commit(batch []writeRequest) (err error) {
 		}
 	}
 
+	s.maybeTriggerAutoCompact(view.generation)
 	return nil
+}
+
+func (s *Store) startAutoCompact() {
+	if s.disableAutoCompact {
+		return
+	}
+
+	s.autoCompactCh = make(chan struct{}, 1)
+	s.autoCompactStop = make(chan struct{})
+	s.autoCompactDone = make(chan struct{})
+	go s.runAutoCompact()
+}
+
+func (s *Store) stopAutoCompactSignal() {
+	if s.autoCompactStop == nil {
+		return
+	}
+
+	s.autoCompactOnce.Do(func() {
+		close(s.autoCompactStop)
+	})
+}
+
+func (s *Store) waitAutoCompact() {
+	if s.autoCompactDone == nil {
+		return
+	}
+
+	<-s.autoCompactDone
+}
+
+func (s *Store) shouldAutoCompact(g *generation) (ok bool) {
+	if s.disableAutoCompact || g == nil {
+		return false
+	}
+
+	var (
+		indexBytes    = int64(g.index.PageCount()) * disk.PageSize
+		valueLogBytes = int64(g.values.Size())
+		totalBytes    = indexBytes + valueLogBytes
+	)
+
+	if totalBytes < s.autoCompactMinBytes {
+		return false
+	}
+
+	var (
+		freeIndexBytes = int64(g.index.FreePageCount()) * disk.PageSize
+		deadValueBytes = int64(g.deadValueBytes.Load())
+		deadBytes      = freeIndexBytes + deadValueBytes
+	)
+
+	return float64(deadBytes) >= float64(totalBytes)*s.autoCompactDeadRatio
+}
+
+func (s *Store) maybeTriggerAutoCompact(g *generation) {
+	if s.disableAutoCompact || s.closing.Load() || s.autoCompactCh == nil {
+		return
+	}
+
+	if !s.shouldAutoCompact(g) {
+		return
+	}
+
+	select {
+	case s.autoCompactCh <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Store) runAutoCompact() {
+	defer close(s.autoCompactDone)
+
+	for {
+		select {
+		case <-s.autoCompactStop:
+			return
+
+		case <-s.autoCompactCh:
+			if s.closing.Load() {
+				return
+			}
+
+			var view = s.live.Load()
+			if view == nil || !s.shouldAutoCompact(view.generation) {
+				continue
+			}
+
+			if err := s.Compact(); err != nil {
+				if s.closing.Load() || errors.Is(err, ErrClosed) {
+					return
+				}
+			}
+		}
+	}
 }
 
 func (s *Store) startCompaction() (c *Cursor, holdEpoch *readEpoch, holdTag uint64, oldDir string, err error) {
@@ -1070,6 +1258,10 @@ func (s *Store) applyCompactionDeltas(old, dst *generation, root uint64) (out ui
 	defer s.writer.batch.Reset(nil)
 	if out, err = dst.commit(&s.writer.edit, &s.writer.batch); err != nil {
 		return 0, err
+	}
+
+	if dead := s.writer.edit.DeadValueBytes(); dead > 0 {
+		dst.deadValueBytes.Add(dead)
 	}
 
 	if retired := s.writer.edit.Retired(); len(retired) > 0 {
