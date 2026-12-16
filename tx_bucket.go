@@ -164,3 +164,26 @@ func (b *TxBucket) ScanBuckets(fn func(name string, b *TxBucket) error) (err err
 
 	return b.tx.scanBuckets(b.prefix, fn)
 }
+
+// BucketCursor returns a lazy bidirectional cursor over direct non-empty child
+// buckets under b in lexicographic byte order, reflecting both the pinned
+// snapshot and any buffered writes in the transaction.
+func (b *TxBucket) BucketCursor() (c *BucketCursor, err error) {
+	if b == nil || b.tx == nil || b.tx.closed {
+		return nil, ErrTxClosed
+	}
+
+	return b.tx.bucketCursor(b.prefix)
+}
+
+// HasBuckets reports whether b contains at least one direct non-empty child
+// bucket (including buckets that only contain non-empty sub-buckets),
+// reflecting both the pinned snapshot and any buffered writes in the
+// transaction.
+func (b *TxBucket) HasBuckets() (has bool, err error) {
+	if b == nil || b.tx == nil || b.tx.closed {
+		return false, ErrTxClosed
+	}
+
+	return b.tx.hasBuckets(b.prefix)
+}

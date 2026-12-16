@@ -1,5 +1,10 @@
 package kura
 
+const (
+	defaultAutoCompactMinBytes  int64   = 16 << 20
+	defaultAutoCompactDeadRatio float64 = 0.5
+)
+
 // Options configures Store behavior. The zero value uses the defaults.
 type Options struct {
 	// VerifyValueChecksum verifies value-log CRC32C checksums on Get, View,
@@ -12,4 +17,18 @@ type Options struct {
 	// SyncMode controls per-commit durability barriers. The zero value
 	// (SyncFull) provides strict full durability.
 	SyncMode SyncMode
+
+	// DisableAutoCompact disables automatic background compaction when true.
+	DisableAutoCompact bool
+
+	// AutoCompactMinBytes sets the minimum combined index and value-log size in
+	// bytes before automatic compaction can trigger. When <= 0, it defaults to
+	// 16 MiB.
+	AutoCompactMinBytes int64
+
+	// AutoCompactDeadRatio sets the minimum ratio of dead bytes (recycled index
+	// pages plus unreachable value-log records) to combined index and value-log
+	// size required to trigger automatic compaction. When <= 0, it defaults to
+	// 0.5. Values above 1 are clamped to 1.
+	AutoCompactDeadRatio float64
 }

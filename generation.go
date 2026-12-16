@@ -53,25 +53,26 @@ func newGeneration(dir string, create bool, syncMode SyncMode) (out *generation,
 // false. Readers pin a sharded readEpoch so index and value-log files remain
 // open and retired pages stay quarantined until every older epoch drains.
 type generation struct {
-	dir          string
-	syncMode     SyncMode
-	index        *disk.File
-	values       *valuelog.Log
-	pages        *cache.Cache
-	read         tree.Reader
-	syncValues   func() error
-	stageIndex   func(uint64, []uint64, []byte) (disk.PendingCommit, error)
-	publishIndex func(disk.PendingCommit) error
-	_            [64]byte
-	epochMu      sync.Mutex
-	activeEpoch  *readEpoch
-	quarantine   []*readEpoch
-	epochPool    []*readEpoch
-	readyEpochs  []*readEpoch
-	refs         atomic.Int64
-	pinnedCount  *atomic.Int64
-	retired      atomic.Bool
-	closed       atomic.Bool
+	dir            string
+	syncMode       SyncMode
+	index          *disk.File
+	values         *valuelog.Log
+	pages          *cache.Cache
+	read           tree.Reader
+	syncValues     func() error
+	stageIndex     func(uint64, []uint64, []byte) (disk.PendingCommit, error)
+	publishIndex   func(disk.PendingCommit) error
+	_              [64]byte
+	epochMu        sync.Mutex
+	activeEpoch    *readEpoch
+	quarantine     []*readEpoch
+	epochPool      []*readEpoch
+	readyEpochs    []*readEpoch
+	refs           atomic.Int64
+	deadValueBytes atomic.Uint64
+	pinnedCount    *atomic.Int64
+	retired        atomic.Bool
+	closed         atomic.Bool
 }
 
 func (g *generation) retain(shard uint32) (ok bool) {

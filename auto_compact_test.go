@@ -1,0 +1,280 @@
+package kura
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func waitForCompactions(t *testing.T, s *Store, want uint64, timeout time.Duration) {
+	t.Helper()
+	var deadline = time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if s.Stats().Compactions >= want {
+			return
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	var st = s.Stats()
+	t.Fatalf("timed out waiting for %d compactions: got Compactions=%d IndexBytes=%d FreeIndexBytes=%d ValueLogBytes=%d",
+		want, st.Compactions, st.IndexBytes, st.FreeIndexBytes, st.ValueLogBytes)
+}
+
+func Test_Store_AutoCompact_ValueLogAndIndexShrink(t *testing.T) {
+	var dir = t.TempDir()
+	var s, err = NewStoreWithOptions(dir, Options{
+		SyncMode:             SyncNone,
+		AutoCompactMinBytes:  128 << 10,
+		AutoCompactDeadRatio: 0.5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	var (
+		want  = make(map[string][]byte)
+		count = 200
+	)
+
+	// Populate keys with non-inline values (~1 KiB each -> ~200 KiB).
+	for i := range count {
+		var key = []byte(fmt.Sprintf("k-%04d", i))
+		var val = bytes.Repeat([]byte{byte(i)}, 1024)
+		if err = s.Put(key, val); err != nil {
+			t.Fatal(err)
+		}
+
+		want[string(key)] = val
+	}
+
+	// Overwrite and delete keys across multiple transactions to create dead value-log and index bloat.
+	var peakBytes int64
+	for round := range 4 {
+		for i := range count {
+			var key = []byte(fmt.Sprintf("k-%04d", i))
+			if round == 3 && i%2 == 0 {
+				if err = s.Delete(key); err != nil {
+					t.Fatal(err)
+				}
+
+				delete(want, string(key))
+				continue
+			}
+
+			var val = bytes.Repeat([]byte{byte(i + round + 1)}, 1024)
+			if err = s.Put(key, val); err != nil {
+				t.Fatal(err)
+			}
+
+			want[string(key)] = val
+			var st = s.Stats()
+			if total := st.IndexBytes + st.ValueLogBytes; total > peakBytes {
+				peakBytes = total
+			}
+		}
+	}
+
+	waitForCompactions(t, s, 1, 5*time.Second)
+
+	var after = s.Stats()
+	if after.IndexBytes+after.ValueLogBytes >= peakBytes {
+		t.Fatalf("store did not shrink after auto-compaction: after=%d (index=%d log=%d), peak=%d",
+			after.IndexBytes+after.ValueLogBytes, after.IndexBytes, after.ValueLogBytes, peakBytes)
+	}
+
+	assertStoreContents(t, s, want)
+
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen and verify full data integrity.
+	if s, err = NewStoreWithOptions(dir, Options{SyncMode: SyncNone, DisableAutoCompact: true}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	assertStoreContents(t, s, want)
+}
+
+func Test_Store_AutoCompact_InlineIndexBloat(t *testing.T) {
+	var dir = t.TempDir()
+	var s, err = NewStoreWithOptions(dir, Options{
+		SyncMode:             SyncNone,
+		AutoCompactMinBytes:  128 << 10,
+		AutoCompactDeadRatio: 0.4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	var want = make(map[string][]byte)
+	var batch = NewBatch()
+	for i := range 2000 {
+		var key = []byte(fmt.Sprintf("inline-%06d", i))
+		var val = []byte("small-inline-value")
+		batch.Put(key, val)
+		want[string(key)] = val
+	}
+
+	if err = s.Apply(batch); err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete most keys in separate batches so index free pages cross the threshold.
+	for chunk := range 18 {
+		var del = NewBatch()
+		for i := chunk * 100; i < (chunk+1)*100; i++ {
+			var key = []byte(fmt.Sprintf("inline-%06d", i))
+			del.Delete(key)
+			delete(want, string(key))
+		}
+
+		if err = s.Apply(del); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// One more commit ensures drained epochs are reclaimed into FreePageCount.
+	if err = s.Put([]byte("trigger"), []byte("ok")); err != nil {
+		t.Fatal(err)
+	}
+
+	want["trigger"] = []byte("ok")
+
+	waitForCompactions(t, s, 1, 5*time.Second)
+	assertStoreContents(t, s, want)
+}
+
+func Test_Store_AutoCompact_Disabled(t *testing.T) {
+	var dir = t.TempDir()
+	var s, err = NewStoreWithOptions(dir, Options{
+		SyncMode:             SyncNone,
+		DisableAutoCompact:   true,
+		AutoCompactMinBytes:  64 << 10,
+		AutoCompactDeadRatio: 0.25,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	var val = bytes.Repeat([]byte("x"), 1024)
+	for round := range 4 {
+		for i := range 150 {
+			var key = []byte(fmt.Sprintf("k-%04d", i))
+			if err = s.Put(key, val); err != nil {
+				t.Fatalf("round %d put: %v", round, err)
+			}
+		}
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	if got := s.Stats().Compactions; got != 0 {
+		t.Fatalf("Compactions with DisableAutoCompact = %d, want 0", got)
+	}
+}
+
+func Test_Store_AutoCompact_ConcurrentReadWriteClose(t *testing.T) {
+	var dir = t.TempDir()
+	var s, err = NewStoreWithOptions(dir, Options{
+		SyncMode:             SyncNone,
+		AutoCompactMinBytes:  64 << 10,
+		AutoCompactDeadRatio: 0.4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		stop atomic.Bool
+		wg   sync.WaitGroup
+		errs = make(chan error, 16)
+	)
+
+	reportErr := func(err error) {
+		if err == nil || errors.Is(err, ErrClosed) || errors.Is(err, ErrNotFound) {
+			return
+		}
+
+		select {
+		case errs <- err:
+		default:
+		}
+	}
+
+	// Writers churning keys and buckets to trigger multiple auto-compactions.
+	for w := range 3 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			var payload = bytes.Repeat([]byte{byte('a' + id)}, 512)
+			for i := 0; !stop.Load(); i++ {
+				var bName = fmt.Sprintf("b-%02d", i%16)
+				var key = []byte(fmt.Sprintf("k-%03d", i%64))
+				switch i % 3 {
+				case 0:
+					reportErr(s.Bucket(bName).Put(key, payload))
+				case 1:
+					reportErr(s.Update(func(tx *Tx) error {
+						return tx.Bucket(bName).Put(key, payload)
+					}))
+				default:
+					reportErr(s.Bucket(bName).Delete(key))
+				}
+			}
+		}(w)
+	}
+
+	// Concurrent readers scanning entries and child buckets.
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				reportErr(s.View(func(tx *Tx) error {
+					var c, cErr = tx.BucketCursor()
+					if cErr != nil {
+						return cErr
+					}
+					defer func() { _ = c.Close() }()
+
+					for k, _ := c.First(); k != nil; k, _ = c.Next() {
+					}
+
+					return c.Err()
+				}))
+			}
+		}()
+	}
+
+	waitForCompactions(t, s, 2, 10*time.Second)
+
+	// Close concurrently while readers and writers are still active.
+	stop.Store(true)
+	var closeWG sync.WaitGroup
+	for range 2 {
+		closeWG.Add(1)
+		go func() {
+			defer closeWG.Done()
+			if closeErr := s.Close(); closeErr != nil {
+				reportErr(closeErr)
+			}
+		}()
+	}
+
+	closeWG.Wait()
+	wg.Wait()
+	close(errs)
+
+	for runErr := range errs {
+		t.Fatalf("unexpected concurrent error: %v", runErr)
+	}
+}
