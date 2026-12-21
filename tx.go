@@ -3,6 +3,7 @@ package kura
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/mojura/enkodo"
 	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 func newTx(store *Store, view *snapshot, shard uint32, writable bool) (out *Tx) {
@@ -27,12 +29,14 @@ func newTx(store *Store, view *snapshot, shard uint32, writable bool) (out *Tx) 
 // visibility and commit atomically when the callback returns nil. A Tx is not
 // safe for concurrent use and must not be used after its callback returns.
 type Tx struct {
-	store    *Store
-	view     *snapshot
-	shard    uint32
-	writable bool
-	closed   bool
-	pending  map[string]txEntry
+	store              *Store
+	view               *snapshot
+	shard              uint32
+	writable           bool
+	closed             bool
+	committed          bool
+	pending            map[string]txEntry
+	orphanedValueBytes uint64
 }
 
 // Writable reports whether the transaction permits mutations.
@@ -90,6 +94,16 @@ func (tx *Tx) Read(key []byte, fn func(r io.ReadSeeker) error) (err error) {
 // ErrTxNotWritable on a read-only transaction.
 func (tx *Tx) Put(key, value []byte) (err error) {
 	return tx.putPrefixed(rootBucketPrefix, key, value)
+}
+
+// Write streams a value directly into the store under key within the writable
+// transaction. Values up to 64 bytes are buffered and stored inline; larger
+// values stream directly to the value log without buffering the full payload
+// in memory. The writer is invalidated before Write returns; calling Write on
+// an escaped writer fails with ErrClosed. If fn returns an error or panics, or
+// if the transaction rolls back, no change is committed.
+func (tx *Tx) Write(key []byte, fn func(w io.Writer) error) (err error) {
+	return tx.writeStreamPrefixed(rootBucketPrefix, key, fn)
 }
 
 // PutValue encodes val with enkodo and buffers the resulting bytes under key in
@@ -166,9 +180,14 @@ func (tx *Tx) getRaw(key []byte) (value []byte, err error) {
 	if tx == nil || tx.closed {
 		return nil, ErrTxClosed
 	}
+
 	if entry, ok := tx.pending[string(key)]; ok {
 		if entry.remove {
 			return nil, ErrNotFound
+		}
+
+		if entry.hasRef {
+			return tx.view.generation.values.Read(key, entry.ref, tx.store.verifyValueChecksum)
 		}
 
 		var out = make([]byte, len(entry.value))
@@ -183,9 +202,14 @@ func (tx *Tx) viewRaw(key []byte, fn func(val []byte) error) (err error) {
 	if tx == nil || tx.closed {
 		return ErrTxClosed
 	}
+
 	if entry, ok := tx.pending[string(key)]; ok {
 		if entry.remove {
 			return ErrNotFound
+		}
+
+		if entry.hasRef {
+			return tx.store.viewValueRef(tx.view.generation.values, key, entry.ref, fn)
 		}
 
 		return fn(entry.value[:len(entry.value):len(entry.value)])
@@ -198,9 +222,14 @@ func (tx *Tx) readRaw(key []byte, fn func(r io.ReadSeeker) error) (err error) {
 	if tx == nil || tx.closed {
 		return ErrTxClosed
 	}
+
 	if entry, ok := tx.pending[string(key)]; ok {
 		if entry.remove {
 			return ErrNotFound
+		}
+
+		if entry.hasRef {
+			return tx.store.readValueRef(tx.view.generation.values, key, entry.ref, fn)
 		}
 
 		var reader = newBytesScopedReader(entry.value[:len(entry.value):len(entry.value)])
@@ -215,15 +244,13 @@ func (tx *Tx) putPrefixed(prefix, key, value []byte) (err error) {
 	if tx == nil || tx.closed {
 		return ErrTxClosed
 	}
+
 	if !tx.writable {
 		return ErrTxNotWritable
 	}
+
 	if err = validatePutSizes(len(prefix)+len(key), len(value)); err != nil {
 		return err
-	}
-
-	if tx.pending == nil {
-		tx.pending = make(map[string]txEntry)
 	}
 
 	var (
@@ -233,7 +260,68 @@ func (tx *Tx) putPrefixed(prefix, key, value []byte) (err error) {
 	)
 
 	copy(valCopy, value)
-	tx.pending[string(rawKey)] = txEntry{value: valCopy}
+	tx.setPending(string(rawKey), txEntry{value: valCopy})
+	return nil
+}
+
+func (tx *Tx) writeStreamPrefixed(prefix, key []byte, fn func(w io.Writer) error) (err error) {
+	if tx == nil || tx.closed {
+		return ErrTxClosed
+	}
+
+	if !tx.writable {
+		return ErrTxNotWritable
+	}
+
+	if len(prefix)+len(key) > tree.MaxKeySize {
+		return ErrKeyTooLarge
+	}
+
+	if fn == nil {
+		return nil
+	}
+
+	if tx.store.closing.Load() {
+		return ErrClosed
+	}
+
+	if err = tx.view.generation.index.WriteError(); err != nil {
+		return err
+	}
+
+	var (
+		framedKey = frameBucketKey(prefix, key)
+		sw        = makeScopedWriter(tx.view.generation.values, framedKey)
+		panicked  bool
+		panicVal  any
+	)
+
+	err, panicked, panicVal = runStreamCallback(&sw, fn)
+	if panicked {
+		_ = sw.abort()
+		panic(panicVal)
+	}
+
+	if err != nil {
+		return errors.Join(err, sw.abort())
+	}
+
+	var mut tree.Mutation
+	if mut, err = sw.finish(); err != nil {
+		return errors.Join(err, sw.abort())
+	}
+
+	var entry txEntry
+	switch mut.HasRef {
+	case true:
+		entry = txEntry{ref: mut.Ref, hasRef: true}
+	default:
+		var valCopy = make([]byte, len(mut.Value))
+		copy(valCopy, mut.Value)
+		entry = txEntry{value: valCopy}
+	}
+
+	tx.setPending(string(framedKey), entry)
 	return nil
 }
 
@@ -269,16 +357,12 @@ func (tx *Tx) deletePrefixed(prefix, key []byte) (err error) {
 		return ErrKeyTooLarge
 	}
 
-	if tx.pending == nil {
-		tx.pending = make(map[string]txEntry)
-	}
-
 	var (
 		stackBuf [bucketKeyStackSize]byte
 		rawKey   = joinPrefix(&stackBuf, prefix, key)
 	)
 
-	tx.pending[string(rawKey)] = txEntry{remove: true}
+	tx.setPending(string(rawKey), txEntry{remove: true})
 	return nil
 }
 
@@ -480,8 +564,9 @@ func (tx *Tx) deleteBucketPrefixed(prefix []byte) (err error) {
 		subtreeEnd    = prefixEnd(subtreePrefix)
 	)
 
-	for rawKey := range tx.pending {
+	for rawKey, entry := range tx.pending {
 		if strings.HasPrefix(rawKey, subtreeStr) {
+			tx.recordOrphanedRef(rawKey, entry)
 			delete(tx.pending, rawKey)
 		}
 	}
@@ -552,6 +637,8 @@ func (tx *Tx) buildOverlay(minKey, end []byte) (overlay []txOverlayEntry) {
 		overlay = append(overlay, txOverlayEntry{
 			key:    k,
 			value:  entry.value,
+			ref:    entry.ref,
+			hasRef: entry.hasRef,
 			remove: entry.remove,
 		})
 	}
@@ -562,9 +649,27 @@ func (tx *Tx) buildOverlay(minKey, end []byte) (overlay []txOverlayEntry) {
 	return overlay
 }
 
-func (tx *Tx) mutations() (muts []tree.Mutation) {
+func (tx *Tx) setPending(rawKey string, entry txEntry) {
+	if tx.pending == nil {
+		tx.pending = make(map[string]txEntry)
+	}
+
+	if prev, ok := tx.pending[rawKey]; ok {
+		tx.recordOrphanedRef(rawKey, prev)
+	}
+
+	tx.pending[rawKey] = entry
+}
+
+func (tx *Tx) recordOrphanedRef(rawKey string, entry txEntry) {
+	if entry.hasRef {
+		tx.orphanedValueBytes += uint64(valuelog.HeaderSize + len(rawKey) + int(entry.ref.Length))
+	}
+}
+
+func (tx *Tx) mutations() (muts []tree.Mutation, hasRefs bool) {
 	if len(tx.pending) == 0 {
-		return nil
+		return nil, false
 	}
 
 	muts = make([]tree.Mutation, 0, len(tx.pending))
@@ -574,7 +679,14 @@ func (tx *Tx) mutations() (muts []tree.Mutation) {
 			Remove: entry.remove,
 		}
 		if !entry.remove {
-			m.Value = entry.value
+			switch entry.hasRef {
+			case true:
+				m.Ref = entry.ref
+				m.HasRef = true
+				hasRefs = true
+			default:
+				m.Value = entry.value
+			}
 		}
 
 		muts = append(muts, m)
@@ -583,7 +695,7 @@ func (tx *Tx) mutations() (muts []tree.Mutation) {
 	slices.SortFunc(muts, func(a, b tree.Mutation) int {
 		return bytes.Compare(a.Key, b.Key)
 	})
-	return muts
+	return muts, hasRefs
 }
 
 func (tx *Tx) close() (err error) {
@@ -591,8 +703,27 @@ func (tx *Tx) close() (err error) {
 		return nil
 	}
 
+	if tx.writable && tx.view != nil {
+		var dead = tx.orphanedValueBytes
+		if !tx.committed {
+			for rawKey, entry := range tx.pending {
+				if entry.hasRef {
+					dead += uint64(valuelog.HeaderSize + len(rawKey) + int(entry.ref.Length))
+				}
+			}
+		}
+
+		if dead > 0 {
+			tx.view.generation.deadValueBytes.Add(dead)
+			if tx.store != nil {
+				tx.store.maybeTriggerAutoCompact(tx.view.generation)
+			}
+		}
+	}
+
 	tx.closed = true
 	tx.pending = nil
+	tx.orphanedValueBytes = 0
 	if tx.view != nil {
 		err = tx.view.epoch.release(tx.shard, tx.view.epochTag)
 		tx.view = nil

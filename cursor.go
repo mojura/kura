@@ -430,12 +430,21 @@ func (c *Cursor) setBaseEntry(entry tree.Entry) (key, value []byte) {
 }
 
 func (c *Cursor) setOverlayEntry(ov txOverlayEntry) (key, value []byte) {
+	switch ov.hasRef {
+	case true:
+		var err error
+		if c.valueView, err = c.generation.values.ReadView(ov.key, ov.ref, &c.scratch, c.verifyChecksum); err != nil {
+			return c.stop(err)
+		}
+	default:
+		c.valueView = ov.value
+	}
+
 	c.keyView = ov.key
 	if len(c.prefix) > 0 {
 		c.keyView = c.keyView[len(c.prefix):]
 	}
 
-	c.valueView = ov.value
 	return c.keyView, c.valueView
 }
 
