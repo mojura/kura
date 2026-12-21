@@ -508,3 +508,66 @@ func copyStreamRef(src, dst *valuelog.Log, key []byte, srcRef valuelog.Ref, copy
 
 	return ref, nil
 }
+
+func resolveBulkSortBufferBytes(opts BulkOptions) (limit int64) {
+	if opts.SortBufferBytes <= 0 {
+		return defaultBulkSortBufferBytes
+	}
+
+	return opts.SortBufferBytes
+}
+
+func compareBulkRecords(a, b bulkRecord) (cmp int) {
+	if cmp = bytes.Compare(a.key, b.key); cmp != 0 {
+		return cmp
+	}
+
+	switch {
+	case a.seq < b.seq:
+		return -1
+	case a.seq > b.seq:
+		return 1
+	default:
+		return 0
+	}
+}
+
+func writeBulkRecord(w io.Writer, hdr *[23]byte, rec bulkRecord) (err error) {
+	binary.LittleEndian.PutUint64(hdr[0:8], rec.seq)
+	binary.LittleEndian.PutUint16(hdr[8:10], uint16(len(rec.key)))
+
+	switch rec.ref.Length == 0 {
+	case true:
+		hdr[10] = bulkRecordFlagInline
+		hdr[11] = byte(len(rec.value))
+		if _, err = w.Write(hdr[:12]); err != nil {
+			return err
+		}
+
+		if _, err = w.Write(rec.key); err != nil {
+			return err
+		}
+
+		if len(rec.value) > 0 {
+			if _, err = w.Write(rec.value); err != nil {
+				return err
+			}
+		}
+
+		return nil
+
+	default:
+		hdr[10] = bulkRecordFlagExternal
+		binary.LittleEndian.PutUint64(hdr[11:19], rec.ref.Offset)
+		binary.LittleEndian.PutUint32(hdr[19:23], rec.ref.Length)
+		if _, err = w.Write(hdr[:23]); err != nil {
+			return err
+		}
+
+		if _, err = w.Write(rec.key); err != nil {
+			return err
+		}
+
+		return nil
+	}
+}
