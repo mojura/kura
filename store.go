@@ -228,44 +228,40 @@ func (s *Store) commitTx(srcGen *generation, muts []tree.Mutation, hasRefs bool)
 
 	return s.writer.submit(writeRequest{
 		barrier: func() error {
-			var (
-				view   *snapshot
-				copied bool
-				runErr error
-			)
-
-			if view, runErr = s.writable(); runErr != nil {
-				return runErr
-			}
-
-			if view.generation != srcGen {
-				if runErr = copyCompactionStreamRefs(srcGen.values, view.generation.values, muts); runErr != nil {
-					return runErr
-				}
-
-				copied = true
-			}
-
-			if runErr = s.commit([]writeRequest{{mutations: muts}}); runErr != nil {
-				if copied {
-					var dead uint64
-					for _, m := range muts {
-						if !m.Remove && m.HasRef {
-							dead += uint64(valuelog.HeaderSize + len(m.Key) + int(m.Ref.Length))
-						}
-					}
-
-					if dead > 0 {
-						view.generation.deadValueBytes.Add(dead)
-					}
-				}
-
-				return runErr
-			}
-
-			return nil
+			return s.commitTxBarrier(srcGen, muts)
 		},
 	})
+}
+
+func (s *Store) commitTxBarrier(srcGen *generation, muts []tree.Mutation) (err error) {
+	var (
+		view   *snapshot
+		copied bool
+	)
+
+	if view, err = s.writable(); err != nil {
+		return err
+	}
+
+	if view.generation != srcGen {
+		if err = copyCompactionStreamRefs(srcGen.values, view.generation.values, muts); err != nil {
+			return err
+		}
+
+		copied = true
+	}
+
+	if err = s.commit([]writeRequest{{mutations: muts}}); err != nil {
+		if copied {
+			if dead := mutationRefBytes(muts); dead > 0 {
+				view.generation.deadValueBytes.Add(dead)
+			}
+		}
+
+		return err
+	}
+
+	return nil
 }
 
 func (s *Store) viewRaw(key []byte, fn func(val []byte) error) (err error) {
@@ -291,6 +287,7 @@ func (s *Store) viewSnapshot(view *snapshot, key []byte, fn func(val []byte) err
 	if entry, err = view.lookup(key); err != nil {
 		return err
 	}
+
 	if entry.Ref.Length == 0 {
 		return fn(entry.Value[:len(entry.Value):len(entry.Value)])
 	}

@@ -350,9 +350,11 @@ func (tx *Tx) deletePrefixed(prefix, key []byte) (err error) {
 	if tx == nil || tx.closed {
 		return ErrTxClosed
 	}
+
 	if !tx.writable {
 		return ErrTxNotWritable
 	}
+
 	if len(prefix)+len(key) > tree.MaxKeySize {
 		return ErrKeyTooLarge
 	}
@@ -630,6 +632,7 @@ func (tx *Tx) buildOverlay(minKey, end []byte) (overlay []txOverlayEntry) {
 		if len(minKey) > 0 && bytes.Compare(k, minKey) < 0 {
 			continue
 		}
+
 		if end != nil && bytes.Compare(k, end) >= 0 {
 			continue
 		}
@@ -698,29 +701,36 @@ func (tx *Tx) mutations() (muts []tree.Mutation, hasRefs bool) {
 	return muts, hasRefs
 }
 
+func (tx *Tx) accountDeadValueBytes() {
+	if !tx.writable || tx.view == nil {
+		return
+	}
+
+	var dead = tx.orphanedValueBytes
+	if !tx.committed {
+		for rawKey, entry := range tx.pending {
+			if entry.hasRef {
+				dead += uint64(valuelog.HeaderSize + len(rawKey) + int(entry.ref.Length))
+			}
+		}
+	}
+
+	if dead == 0 {
+		return
+	}
+
+	tx.view.generation.deadValueBytes.Add(dead)
+	if tx.store != nil {
+		tx.store.maybeTriggerAutoCompact(tx.view.generation)
+	}
+}
+
 func (tx *Tx) close() (err error) {
 	if tx.closed {
 		return nil
 	}
 
-	if tx.writable && tx.view != nil {
-		var dead = tx.orphanedValueBytes
-		if !tx.committed {
-			for rawKey, entry := range tx.pending {
-				if entry.hasRef {
-					dead += uint64(valuelog.HeaderSize + len(rawKey) + int(entry.ref.Length))
-				}
-			}
-		}
-
-		if dead > 0 {
-			tx.view.generation.deadValueBytes.Add(dead)
-			if tx.store != nil {
-				tx.store.maybeTriggerAutoCompact(tx.view.generation)
-			}
-		}
-	}
-
+	tx.accountDeadValueBytes()
 	tx.closed = true
 	tx.pending = nil
 	tx.orphanedValueBytes = 0

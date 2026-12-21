@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/mojura/enkodo"
@@ -228,6 +229,7 @@ func Test_Tx_Write_InlineAndExternalReadYourOwnWrites(t *testing.T) {
 	if s, err = NewStoreWithOptions(dir, Options{VerifyValueChecksum: true}); err != nil {
 		t.Fatal(err)
 	}
+
 	defer func() {
 		if closeErr := s.Close(); closeErr != nil {
 			t.Error(closeErr)
@@ -380,6 +382,7 @@ func Test_TxBucket_Write_NestedAndVisibility(t *testing.T) {
 	if s, err = NewStoreWithOptions(dir, Options{VerifyValueChecksum: true}); err != nil {
 		t.Fatal(err)
 	}
+
 	defer func() {
 		if closeErr := s.Close(); closeErr != nil {
 			t.Error(closeErr)
@@ -425,6 +428,7 @@ func Test_Tx_Write_OverwriteAndDeleteInSameTx(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() {
 		if closeErr := s.Close(); closeErr != nil {
 			t.Error(closeErr)
@@ -584,6 +588,7 @@ func Test_Tx_Write_RollbackErrorAndPanic(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+
 	t.Cleanup(func() {
 		if closeErr := s.Close(); closeErr != nil {
 			t.Error(closeErr)
@@ -596,9 +601,13 @@ func Test_Tx_Write_RollbackErrorAndPanic(t *testing.T) {
 
 	var valueLogFileSize = func() int64 {
 		t.Helper()
-		var logPath = filepath.Join(s.live.Load().generation.dir, valueFile)
-		info, statErr := os.Stat(logPath)
-		if statErr != nil {
+		var (
+			logPath = filepath.Join(s.live.Load().generation.dir, valueFile)
+			info    os.FileInfo
+			statErr error
+		)
+
+		if info, statErr = os.Stat(logPath); statErr != nil {
 			t.Fatal(statErr)
 		}
 
@@ -923,6 +932,7 @@ func Test_Tx_Write_ConcurrentCompactGenerationSwap(t *testing.T) {
 	if s, err = NewStoreWithOptions(dir, Options{VerifyValueChecksum: true}); err != nil {
 		t.Fatal(err)
 	}
+
 	defer func() {
 		if closeErr := s.Close(); closeErr != nil {
 			t.Error(closeErr)
@@ -1015,8 +1025,8 @@ func Test_Tx_Write_ConcurrentStressWithCompact(t *testing.T) {
 				payload = makePattern(size, byte(id*31+i))
 				if uErr := s.Update(func(tx *Tx) error {
 					if wErr := tx.Bucket("stress").Write([]byte(key), func(w io.Writer) error {
-						_, err := w.Write(payload)
-						return err
+						_, writeErr := w.Write(payload)
+						return writeErr
 					}); wErr != nil {
 						return wErr
 					}
@@ -1063,6 +1073,7 @@ func Test_Tx_Write_ConcurrentStressWithCompact(t *testing.T) {
 	if s, err = NewStoreWithOptions(dir, Options{VerifyValueChecksum: true}); err != nil {
 		t.Fatal(err)
 	}
+
 	defer func() {
 		if closeErr := s.Close(); closeErr != nil {
 			t.Error(closeErr)
@@ -1079,4 +1090,400 @@ func Test_Tx_Write_ConcurrentStressWithCompact(t *testing.T) {
 			t.Fatalf("reopened SHA-256 mismatch for %s", key)
 		}
 	}
+}
+
+func Test_mutationRefBytes(t *testing.T) {
+	type testcase struct {
+		name string
+		muts []tree.Mutation
+		want uint64
+	}
+
+	var tests = []testcase{
+		{
+			name: "empty",
+			muts: nil,
+			want: 0,
+		},
+		{
+			name: "removes ignored even with HasRef",
+			muts: []tree.Mutation{
+				{Key: []byte("k1"), Remove: true},
+				{Key: []byte("k2"), Remove: true, HasRef: true, Ref: valuelog.Ref{Offset: 16, Length: 512}},
+			},
+			want: 0,
+		},
+		{
+			name: "inline only",
+			muts: []tree.Mutation{
+				{Key: []byte("k1"), Value: []byte("small")},
+				{Key: []byte("k2"), Value: []byte("inline")},
+			},
+			want: 0,
+		},
+		{
+			name: "mixed inline remove and external refs",
+			muts: []tree.Mutation{
+				{Key: []byte("inline"), Value: []byte("v")},
+				{Key: []byte("del"), Remove: true, HasRef: true, Ref: valuelog.Ref{Offset: 8, Length: 99}},
+				{Key: []byte("ext1"), HasRef: true, Ref: valuelog.Ref{Offset: 64, Length: 200}},
+				{Key: []byte("ext22"), HasRef: true, Ref: valuelog.Ref{Offset: 300, Length: 1024}},
+			},
+			want: uint64(valuelog.HeaderSize+len("ext1")+200) + uint64(valuelog.HeaderSize+len("ext22")+1024),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := mutationRefBytes(tt.muts); got != tt.want {
+				t.Errorf("mutationRefBytes() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func corruptValueLogRef(t *testing.T, genDir string, keyLen int, ref valuelog.Ref) {
+	t.Helper()
+	var (
+		path = filepath.Join(genDir, valueFile)
+		f    *os.File
+		buf  [1]byte
+		pos  = int64(ref.Offset) + valuelog.HeaderSize + int64(keyLen)
+		err  error
+	)
+
+	if f, err = os.OpenFile(path, os.O_RDWR, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+
+	if _, err = f.ReadAt(buf[:], pos); err != nil {
+		t.Fatal(err)
+	}
+
+	buf[0] ^= 0xff
+	if _, err = f.WriteAt(buf[:], pos); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func Test_Store_commitTxBarrier_ClosedStore(t *testing.T) {
+	var (
+		dir = t.TempDir()
+		s   *Store
+		err error
+	)
+
+	if s, err = NewStoreWithOptions(dir, Options{DisableAutoCompact: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	var srcGen = s.live.Load().generation
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var muts = []tree.Mutation{
+		{Key: frameBucketKey(rootBucketPrefix, []byte("k")), HasRef: true, Ref: valuelog.Ref{Length: 128}},
+	}
+
+	if err = s.commitTxBarrier(srcGen, muts); !errors.Is(err, ErrClosed) {
+		t.Fatalf("commitTxBarrier on closed store = %v, want ErrClosed", err)
+	}
+}
+
+func Test_Store_commitTxBarrier_CopyFailure(t *testing.T) {
+	var (
+		dir     = t.TempDir()
+		s       *Store
+		err     error
+		payload = makePattern(4096, 0x71)
+	)
+
+	if s, err = NewStoreWithOptions(dir, Options{
+		VerifyValueChecksum: true,
+		DisableAutoCompact:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := s.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	err = s.Update(func(tx *Tx) error {
+		var (
+			genA   = tx.view.generation
+			rawKey = frameBucketKey(rootBucketPrefix, []byte("corrupt-copy"))
+		)
+
+		if err = tx.Write([]byte("corrupt-copy"), func(w io.Writer) error {
+			_, wErr := w.Write(payload)
+			return wErr
+		}); err != nil {
+			return err
+		}
+
+		var entry = tx.pending[string(rawKey)]
+		corruptValueLogRef(t, genA.dir, len(rawKey), entry.ref)
+
+		var compactDone = make(chan error, 1)
+		go func() {
+			compactDone <- s.Compact()
+		}()
+
+		if err = <-compactDone; err != nil {
+			return err
+		}
+
+		return nil
+	})
+	if err == nil {
+		t.Fatal("expected Update to fail when copyCompactionStreamRefs reads corrupted source log")
+	}
+
+	if _, getErr := s.Get([]byte("corrupt-copy")); !errors.Is(getErr, ErrNotFound) {
+		t.Fatalf("Get(corrupt-copy) = %v, want ErrNotFound", getErr)
+	}
+}
+
+func Test_Store_commitTxBarrier_CommitFailureAfterCopyAccountsDeadBytes(t *testing.T) {
+	var (
+		dir     = t.TempDir()
+		s       *Store
+		err     error
+		payload = makePattern(4096, 0x82)
+		genB    *generation
+		deadPre uint64
+	)
+
+	if s, err = NewStoreWithOptions(dir, Options{
+		VerifyValueChecksum: true,
+		DisableAutoCompact:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if genB != nil {
+			genB.index.SetFaultHooks(nil, nil, nil)
+		}
+
+		if closeErr := s.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	err = s.Update(func(tx *Tx) error {
+		if err = tx.Write([]byte("copied-then-fail"), func(w io.Writer) error {
+			_, wErr := w.Write(payload)
+			return wErr
+		}); err != nil {
+			return err
+		}
+
+		var compactDone = make(chan error, 1)
+		go func() {
+			compactDone <- s.Compact()
+		}()
+
+		if err = <-compactDone; err != nil {
+			return err
+		}
+
+		genB = s.live.Load().generation
+		deadPre = genB.deadValueBytes.Load()
+		genB.index.SetFaultHooks(nil, nil, func(_ uint64, _ []byte, _ func([]byte) (int, error)) error {
+			return syscall.EIO
+		})
+		return nil
+	})
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("Update error = %v, want EIO", err)
+	}
+
+	var wantDead = uint64(valuelog.HeaderSize + len(frameBucketKey(rootBucketPrefix, []byte("copied-then-fail"))) + len(payload))
+	if gotDelta := genB.deadValueBytes.Load() - deadPre; gotDelta != wantDead {
+		t.Fatalf("genB deadValueBytes delta = %d, want %d", gotDelta, wantDead)
+	}
+}
+
+func Test_Cursor_setOverlayEntry_And_ValueRefErrors(t *testing.T) {
+	var (
+		dir     = t.TempDir()
+		s       *Store
+		err     error
+		payload = makePattern(4096, 0x93)
+		cbErr   = errors.New("callback failed")
+	)
+
+	if s, err = NewStoreWithOptions(dir, Options{
+		VerifyValueChecksum: true,
+		DisableAutoCompact:  true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if closeErr := s.Close(); closeErr != nil {
+			t.Error(closeErr)
+		}
+	})
+
+	if err = s.Update(func(tx *Tx) error {
+		if err = tx.Write([]byte("ext-cb"), func(w io.Writer) error {
+			_, wErr := w.Write(payload)
+			return wErr
+		}); err != nil {
+			return err
+		}
+
+		// Callback error propagation through readValueRef and viewValueRef.
+		if readErr := tx.Read([]byte("ext-cb"), func(_ io.ReadSeeker) error {
+			return cbErr
+		}); !errors.Is(readErr, cbErr) {
+			return fmt.Errorf("tx.Read callback err = %v, want %v", readErr, cbErr)
+		}
+
+		var cbRawKey = frameBucketKey(rootBucketPrefix, []byte("ext-cb"))
+		var cbEntry = tx.pending[string(cbRawKey)]
+		if viewErr := tx.store.viewValueRef(tx.view.generation.values, cbRawKey, cbEntry.ref, func(_ []byte) error {
+			return cbErr
+		}); !errors.Is(viewErr, cbErr) {
+			return fmt.Errorf("viewValueRef callback err = %v, want %v", viewErr, cbErr)
+		}
+
+		// Write a fresh external key and corrupt it on disk before any read caches it.
+		if err = tx.Write([]byte("ext-corrupt"), func(w io.Writer) error {
+			_, wErr := w.Write(payload)
+			return wErr
+		}); err != nil {
+			return err
+		}
+
+		var corruptRawKey = frameBucketKey(rootBucketPrefix, []byte("ext-corrupt"))
+		var corruptEntry = tx.pending[string(corruptRawKey)]
+		corruptValueLogRef(t, tx.view.generation.dir, len(corruptRawKey), corruptEntry.ref)
+
+		// Cursor.setOverlayEntry must fail and record the error.
+		var c *Cursor
+		if c, err = tx.Scan([]byte("ext-corrupt"), nil); err != nil {
+			return err
+		}
+		defer func() { _ = c.Close() }()
+
+		if k, v := c.Next(); k != nil || v != nil {
+			return fmt.Errorf("corrupted cursor Next() = (%q, %dB), want (nil, nil)", k, len(v))
+		}
+
+		if c.Err() == nil {
+			return errors.New("expected non-nil cursor error on corrupted external overlay entry")
+		}
+
+		// viewValueRef and readValueRef must fail on corrupted external record.
+		var blob txStreamBlob
+		if viewErr := tx.GetValue([]byte("ext-corrupt"), &blob); viewErr == nil {
+			return errors.New("expected error from tx.GetValue on corrupted external value")
+		}
+
+		if readErr := tx.Read([]byte("ext-corrupt"), func(_ io.ReadSeeker) error { return nil }); readErr == nil {
+			return errors.New("expected error from tx.Read on corrupted external value")
+		}
+
+		return errors.New("rollback corrupted tx")
+	}); err == nil || err.Error() != "rollback corrupted tx" {
+		t.Fatalf("unexpected Update result: %v", err)
+	}
+}
+
+func Test_Tx_writeStreamPrefixed_ErrorPaths(t *testing.T) {
+	t.Run("closing_store", func(t *testing.T) {
+		var (
+			s   = openTestStore(t, t.TempDir())
+			err error
+		)
+
+		if err = s.Update(func(tx *Tx) error {
+			s.closing.Store(true)
+			defer s.closing.Store(false)
+
+			if wErr := tx.Write([]byte("k"), func(w io.Writer) error { return nil }); !errors.Is(wErr, ErrClosed) {
+				return fmt.Errorf("tx.Write while closing = %v, want ErrClosed", wErr)
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("index_write_error", func(t *testing.T) {
+		var (
+			dir = t.TempDir()
+			s   *Store
+			err error
+		)
+
+		if s, err = NewStoreWithOptions(dir, Options{DisableAutoCompact: true}); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			if closeErr := s.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+		})
+
+		var g = s.live.Load().generation
+		g.index.SetFaultHooks(nil, nil, func(_ uint64, _ []byte, _ func([]byte) (int, error)) error {
+			return syscall.EIO
+		})
+		_ = s.Put([]byte("trip"), []byte("v"))
+		g.index.SetFaultHooks(nil, nil, nil)
+
+		if err = s.Update(func(tx *Tx) error {
+			if wErr := tx.Write([]byte("k"), func(w io.Writer) error { return nil }); !errors.Is(wErr, syscall.EIO) {
+				return fmt.Errorf("tx.Write with latched index WriteError = %v, want EIO", wErr)
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("finish_error_after_ignored_write_error", func(t *testing.T) {
+		var (
+			dir     = t.TempDir()
+			s       *Store
+			err     error
+			payload = makePattern(256, 0xa4)
+		)
+
+		if s, err = NewStoreWithOptions(dir, Options{DisableAutoCompact: true}); err != nil {
+			t.Fatal(err)
+		}
+
+		defer func() { _ = s.Close() }()
+
+		if err = s.Update(func(tx *Tx) error {
+			if closeErr := tx.view.generation.values.Close(); closeErr != nil {
+				return closeErr
+			}
+
+			// Ignore the write error inside fn so sw.finish() surfaces w.err.
+			if wErr := tx.Write([]byte("k"), func(w io.Writer) error {
+				_, _ = w.Write(payload)
+				return nil
+			}); wErr == nil {
+				return errors.New("expected error from sw.finish() after ignored write error")
+			}
+
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
