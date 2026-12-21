@@ -2,9 +2,11 @@ package kura
 
 import (
 	"bytes"
+	"container/heap"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -989,3 +991,807 @@ func assertCleanSingleGenerationDir(t *testing.T, storeDir string) {
 		}
 	}
 }
+
+type failAfterWriter struct {
+	failAt int
+	calls  int
+	err    error
+}
+
+func (w *failAfterWriter) Write(p []byte) (int, error) {
+	w.calls++
+	if w.failAt > 0 && w.calls == w.failAt {
+		return 0, w.err
+	}
+
+	return len(p), nil
+}
+
+func writeTestRunFile(t *testing.T, path string, recs []bulkRecord, trailing []byte) {
+	t.Helper()
+
+	var (
+		buf bytes.Buffer
+		hdr [23]byte
+	)
+
+	for _, rec := range recs {
+		if err := writeBulkRecord(&buf, &hdr, rec); err != nil {
+			t.Fatalf("writeBulkRecord() error = %v", err)
+		}
+	}
+
+	if len(trailing) > 0 {
+		buf.Write(trailing)
+	}
+
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatalf("WriteFile(%q) error = %v", path, err)
+	}
+}
+
+func Test_BulkMergeHeap_PushPop(t *testing.T) {
+	var h bulkMergeHeap
+	heap.Init(&h)
+
+	var inputs = []*bulkMergeSource{
+		{cur: bulkRecord{key: []byte("b"), seq: 2}},
+		{cur: bulkRecord{key: []byte("a"), seq: 3}},
+		{cur: bulkRecord{key: []byte("a"), seq: 1}},
+		{cur: bulkRecord{key: []byte("b"), seq: 1}},
+		{cur: bulkRecord{key: []byte("c"), seq: 1}},
+	}
+
+	for _, src := range inputs {
+		heap.Push(&h, src)
+	}
+
+	type wantItem struct {
+		key string
+		seq uint64
+	}
+
+	var want = []wantItem{
+		{key: "a", seq: 1},
+		{key: "a", seq: 3},
+		{key: "b", seq: 1},
+		{key: "b", seq: 2},
+		{key: "c", seq: 1},
+	}
+
+	for i, w := range want {
+		var got = heap.Pop(&h).(*bulkMergeSource)
+		if string(got.cur.key) != w.key || got.cur.seq != w.seq {
+			t.Fatalf("Pop()[%d] = (%q, %d), want (%q, %d)", i, got.cur.key, got.cur.seq, w.key, w.seq)
+		}
+	}
+
+	if h.Len() != 0 {
+		t.Fatalf("Len() = %d, want 0", h.Len())
+	}
+}
+
+func Test_BulkCompareRecords(t *testing.T) {
+	var (
+		a1 = bulkRecord{key: []byte("a"), seq: 1}
+		a2 = bulkRecord{key: []byte("a"), seq: 2}
+		b1 = bulkRecord{key: []byte("b"), seq: 1}
+	)
+
+	if got := compareBulkRecords(a1, b1); got >= 0 {
+		t.Fatalf("compareBulkRecords(a1, b1) = %d, want < 0", got)
+	}
+
+	if got := compareBulkRecords(b1, a1); got <= 0 {
+		t.Fatalf("compareBulkRecords(b1, a1) = %d, want > 0", got)
+	}
+
+	if got := compareBulkRecords(a1, a2); got != -1 {
+		t.Fatalf("compareBulkRecords(a1, a2) = %d, want -1", got)
+	}
+
+	if got := compareBulkRecords(a2, a1); got != 1 {
+		t.Fatalf("compareBulkRecords(a2, a1) = %d, want 1", got)
+	}
+
+	if got := compareBulkRecords(a1, a1); got != 0 {
+		t.Fatalf("compareBulkRecords(a1, a1) = %d, want 0", got)
+	}
+}
+
+func Test_BulkWriteRecord_Errors(t *testing.T) {
+	var (
+		boom   = errors.New("write failed")
+		hdr    [23]byte
+		inline = bulkRecord{key: []byte("k"), value: []byte("v"), seq: 1}
+		empty  = bulkRecord{key: []byte("k"), seq: 2}
+		ext    = bulkRecord{key: []byte("k"), ref: valuelog.Ref{Offset: 16, Length: 128}, seq: 3}
+	)
+
+	for _, failAt := range []int{1, 2, 3} {
+		var w = &failAfterWriter{failAt: failAt, err: boom}
+		if err := writeBulkRecord(w, &hdr, inline); !errors.Is(err, boom) {
+			t.Fatalf("writeBulkRecord(inline, failAt=%d) = %v, want %v", failAt, err, boom)
+		}
+	}
+
+	if err := writeBulkRecord(&failAfterWriter{}, &hdr, inline); err != nil {
+		t.Fatalf("writeBulkRecord(inline) unexpected error = %v", err)
+	}
+
+	if err := writeBulkRecord(&failAfterWriter{}, &hdr, empty); err != nil {
+		t.Fatalf("writeBulkRecord(empty) unexpected error = %v", err)
+	}
+
+	for _, failAt := range []int{1, 2} {
+		var w = &failAfterWriter{failAt: failAt, err: boom}
+		if err := writeBulkRecord(w, &hdr, ext); !errors.Is(err, boom) {
+			t.Fatalf("writeBulkRecord(ext, failAt=%d) = %v, want %v", failAt, err, boom)
+		}
+	}
+
+	if err := writeBulkRecord(&failAfterWriter{}, &hdr, ext); err != nil {
+		t.Fatalf("writeBulkRecord(ext) unexpected error = %v", err)
+	}
+}
+
+func Test_BulkRunReader_ErrorsAndClose(t *testing.T) {
+	var dir = t.TempDir()
+
+	if _, err := newBulkRunReader(filepath.Join(dir, "missing.tmp")); err == nil {
+		t.Fatal("newBulkRunReader(missing) = nil, want error")
+	}
+
+	var nilReader *bulkRunReader
+	if err := nilReader.close(); err != nil {
+		t.Fatalf("nil bulkRunReader.close() = %v, want nil", err)
+	}
+
+	type badCase struct {
+		name string
+		data []byte
+	}
+
+	makeHdr := func(keyLen uint16, flag byte) []byte {
+		var b = make([]byte, 11)
+		binary.LittleEndian.PutUint64(b[0:8], 1)
+		binary.LittleEndian.PutUint16(b[8:10], keyLen)
+		b[10] = flag
+		return b
+	}
+
+	var cases = []badCase{
+		{
+			name: "truncated-header",
+			data: []byte{1, 2, 3, 4, 5},
+		},
+		{
+			name: "inline-missing-val-len",
+			data: makeHdr(2, bulkRecordFlagInline),
+		},
+		{
+			name: "inline-truncated-key",
+			data: append(append(makeHdr(5, bulkRecordFlagInline), 0), 'a', 'b'),
+		},
+		{
+			name: "inline-truncated-value",
+			data: append(append(makeHdr(2, bulkRecordFlagInline), 5), 'a', 'b', 'v', '1'),
+		},
+		{
+			name: "external-truncated-ref",
+			data: append(makeHdr(2, bulkRecordFlagExternal), 1, 2, 3, 4),
+		},
+		{
+			name: "external-truncated-key",
+			data: append(append(makeHdr(5, bulkRecordFlagExternal), make([]byte, 12)...), 'a', 'b'),
+		},
+		{
+			name: "invalid-flag",
+			data: makeHdr(2, 99),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var p = filepath.Join(dir, tc.name+".tmp")
+			if err := os.WriteFile(p, tc.data, 0o600); err != nil {
+				t.Fatalf("WriteFile() error = %v", err)
+			}
+
+			var r, err = newBulkRunReader(p)
+			if err != nil {
+				t.Fatalf("newBulkRunReader() error = %v", err)
+			}
+			defer func() { _ = r.close() }()
+
+			if _, ok, nextErr := r.next(); nextErr == nil || ok {
+				t.Fatalf("next() = (_, %v, %v), want (false, non-nil)", ok, nextErr)
+			}
+		})
+	}
+
+	// Double close returns nil; closing an already-closed underlying file returns error.
+	var emptyPath = filepath.Join(dir, "empty.tmp")
+	if err := os.WriteFile(emptyPath, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile(empty) error = %v", err)
+	}
+
+	var r, err = newBulkRunReader(emptyPath)
+	if err != nil {
+		t.Fatalf("newBulkRunReader(empty) error = %v", err)
+	}
+
+	if _, ok, nextErr := r.next(); nextErr != nil || ok {
+		t.Fatalf("next(empty) = (_, %v, %v), want (false, nil)", ok, nextErr)
+	}
+
+	if err = r.close(); err != nil {
+		t.Fatalf("first close() = %v, want nil", err)
+	}
+
+	if err = r.close(); err != nil {
+		t.Fatalf("second close() = %v, want nil", err)
+	}
+
+	if r, err = newBulkRunReader(emptyPath); err != nil {
+		t.Fatalf("newBulkRunReader(empty 2) error = %v", err)
+	}
+
+	if err = r.file.Close(); err != nil {
+		t.Fatalf("r.file.Close() error = %v", err)
+	}
+
+	if err = r.close(); err == nil {
+		t.Fatal("close() on already-closed file = nil, want error")
+	}
+}
+
+func Test_BulkLoader_ErrorsAndEdgeCases(t *testing.T) {
+	var (
+		dir = t.TempDir()
+		dst *generation
+		err error
+	)
+
+	if dst, err = createDetachedGeneration(dir, SyncNone); err != nil {
+		t.Fatalf("createDetachedGeneration() error = %v", err)
+	}
+	defer func() { _ = dst.discard() }()
+
+	var loader = newBulkLoader(dst, 1<<20, nil)
+
+	// Empty spill and empty removeSortDir are no-ops.
+	if err = loader.spill(); err != nil {
+		t.Fatalf("empty spill() = %v, want nil", err)
+	}
+
+	if err = loader.removeSortDir(); err != nil {
+		t.Fatalf("empty removeSortDir() = %v, want nil", err)
+	}
+
+	// putPrefixed on closed loader returns ErrClosed.
+	loader.closed = true
+	if err = loader.putPrefixed(rootBucketPrefix, []byte("k"), []byte("v")); !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed putPrefixed() = %v, want ErrClosed", err)
+	}
+	loader.closed = false
+
+	// ensureSortDir and spill fail when sortDir path is occupied by a regular file.
+	var sortFile = filepath.Join(dst.dir, bulkSortDirName)
+	if err = os.WriteFile(sortFile, []byte("blocker"), 0o600); err != nil {
+		t.Fatalf("WriteFile(sortFile) error = %v", err)
+	}
+
+	if err = loader.Put([]byte("k1"), []byte("v1")); err != nil {
+		t.Fatalf("Put(k1) error = %v", err)
+	}
+
+	if err = loader.spill(); err == nil {
+		t.Fatal("spill() with blocked sortDir = nil, want error")
+	}
+
+	if err = os.Remove(sortFile); err != nil {
+		t.Fatalf("Remove(sortFile) error = %v", err)
+	}
+
+	// Put duplicate keys (including external values) into the same spill buffer so spill deduplicates them.
+	var extVal = bytes.Repeat([]byte("E"), 128)
+	if err = loader.Put([]byte("dup"), extVal); err != nil {
+		t.Fatalf("Put(dup 1) error = %v", err)
+	}
+
+	if err = loader.Put([]byte("dup"), []byte("latest")); err != nil {
+		t.Fatalf("Put(dup 2) error = %v", err)
+	}
+
+	if err = loader.spill(); err != nil {
+		t.Fatalf("spill() error = %v", err)
+	}
+
+	var wantDead = uint64(valuelog.HeaderSize + len(rootBucketPrefix) + len("dup") + len(extVal))
+	if loader.deadValueBytes != wantDead {
+		t.Fatalf("deadValueBytes = %d, want %d", loader.deadValueBytes, wantDead)
+	}
+
+	// Pre-create next run file to trigger O_EXCL failure in spill().
+	var collidingPath = filepath.Join(loader.sortDir, fmt.Sprintf("run-%06d.tmp", loader.nextRunID+1))
+	if err = os.WriteFile(collidingPath, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile(collidingPath) error = %v", err)
+	}
+
+	if err = loader.Put([]byte("k2"), []byte("v2")); err != nil {
+		t.Fatalf("Put(k2) error = %v", err)
+	}
+
+	if err = loader.spill(); err == nil {
+		t.Fatal("spill() with colliding run file = nil, want error")
+	}
+
+	// Populated removeSortDir removes the directory and clears state.
+	if err = loader.removeSortDir(); err != nil {
+		t.Fatalf("removeSortDir() error = %v", err)
+	}
+
+	if loader.sortDir != "" || loader.runPaths != nil {
+		t.Fatalf("after removeSortDir(): sortDir=%q runPaths=%v, want empty", loader.sortDir, loader.runPaths)
+	}
+
+	// putPrefixed fails when value log is closed and value is external.
+	if err = dst.values.Close(); err != nil {
+		t.Fatalf("dst.values.Close() error = %v", err)
+	}
+
+	if err = loader.Put([]byte("ext-fail"), make([]byte, 4<<20)); err == nil {
+		t.Fatal("Put(external) with closed value log = nil, want error")
+	}
+}
+
+func Test_BulkLoader_FinishAndBuildErrors(t *testing.T) {
+	t.Run("buildDirect-closing", func(t *testing.T) {
+		var (
+			dir     = t.TempDir()
+			dst, _  = createDetachedGeneration(dir, SyncNone)
+			closing atomic.Bool
+		)
+		defer func() { _ = dst.discard() }()
+
+		var loader = newBulkLoader(dst, 1<<20, &closing)
+		for i := range 256 {
+			if err := loader.Put(fmt.Appendf(nil, "k-%04d", i), []byte("v")); err != nil {
+				t.Fatalf("Put() error = %v", err)
+			}
+		}
+
+		closing.Store(true)
+		if _, err := loader.finish(); !errors.Is(err, ErrClosed) {
+			t.Fatalf("finish() with closing=true during buildDirect = %v, want ErrClosed", err)
+		}
+	})
+
+	t.Run("buildDirect-builder-add-error", func(t *testing.T) {
+		var (
+			dir    = t.TempDir()
+			dst, _ = createDetachedGeneration(dir, SyncNone)
+			boom   = errors.New("write pages failed")
+		)
+		defer func() { _ = dst.discard() }()
+
+		var loader = newBulkLoader(dst, 1<<30, nil)
+		var val = bytes.Repeat([]byte("v"), 64)
+		for i := range 6000 {
+			if err := loader.Put(fmt.Appendf(nil, "k-%06d-%s", i, bytes.Repeat([]byte("a"), 120)), val); err != nil {
+				t.Fatalf("Put() error = %v", err)
+			}
+		}
+
+		var builder = tree.MakeBuilder(func(_ uint64, _ []byte) error {
+			return boom
+		})
+
+		if err := loader.buildDirect(&builder); !errors.Is(err, boom) {
+			t.Fatalf("buildDirect() = %v, want %v", err, boom)
+		}
+	})
+
+	t.Run("finish-closing-after-build", func(t *testing.T) {
+		var (
+			dir     = t.TempDir()
+			dst, _  = createDetachedGeneration(dir, SyncNone)
+			closing atomic.Bool
+		)
+		defer func() { _ = dst.discard() }()
+
+		var loader = newBulkLoader(dst, 1<<20, &closing)
+		if err := loader.Put([]byte("k1"), []byte("v1")); err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
+
+		closing.Store(true)
+		if _, err := loader.finish(); !errors.Is(err, ErrClosed) {
+			t.Fatalf("finish() with closing=true after build = %v, want ErrClosed", err)
+		}
+	})
+
+	t.Run("finish-builder-finish-error", func(t *testing.T) {
+		var (
+			dir    = t.TempDir()
+			dst, _ = createDetachedGeneration(dir, SyncNone)
+		)
+		defer func() { _ = dst.discard() }()
+
+		var loader = newBulkLoader(dst, 1<<20, nil)
+		if err := loader.Put([]byte("k1"), []byte("v1")); err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
+
+		_ = dst.index.Close()
+		if _, err := loader.finish(); err == nil {
+			t.Fatal("finish() with closed index and 1 key = nil, want error")
+		}
+	})
+
+	t.Run("finish-valbatch-flush-error", func(t *testing.T) {
+		var (
+			dir    = t.TempDir()
+			dst, _ = createDetachedGeneration(dir, SyncNone)
+		)
+		defer func() { _ = dst.discard() }()
+
+		var loader = newBulkLoader(dst, 1<<20, nil)
+		if err := loader.Put([]byte("k1"), bytes.Repeat([]byte("V"), 200)); err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
+
+		_ = dst.values.Close()
+		if _, err := loader.finish(); err == nil {
+			t.Fatal("finish() with closed values after external Put = nil, want error")
+		}
+	})
+
+	t.Run("finish-values-sync-error", func(t *testing.T) {
+		var (
+			dir    = t.TempDir()
+			dst, _ = createDetachedGeneration(dir, SyncFull)
+		)
+		defer func() { _ = dst.discard() }()
+
+		var loader = newBulkLoader(dst, 1<<20, nil)
+		if err := loader.Put([]byte("k1"), []byte("inline")); err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
+
+		_ = dst.values.Close()
+		if _, err := loader.finish(); err == nil {
+			t.Fatal("finish() with closed values (SyncFull) = nil, want error")
+		}
+	})
+
+	t.Run("finish-commit-built-error", func(t *testing.T) {
+		var (
+			dir    = t.TempDir()
+			dst, _ = createDetachedGeneration(dir, SyncNone)
+		)
+		defer func() { _ = dst.discard() }()
+
+		var loader = newBulkLoader(dst, 1<<20, nil)
+		_ = dst.index.Close()
+		if _, err := loader.finish(); err == nil {
+			t.Fatal("finish() with closed index and 0 keys = nil, want error")
+		}
+	})
+}
+
+func Test_BulkLoader_MergeErrors(t *testing.T) {
+	var (
+		dir  = t.TempDir()
+		boom = errors.New("emit failed")
+	)
+
+	t.Run("mergeSources-edge-and-errors", func(t *testing.T) {
+		var loader BulkLoader
+
+		// Empty sources returns nil.
+		if err := loader.mergeSources(nil, func(bulkRecord) error { return boom }); err != nil {
+			t.Fatalf("mergeSources(nil) = %v, want nil", err)
+		}
+
+		if err := loader.mergeSources([]*bulkMergeSource{{}}, func(bulkRecord) error { return boom }); err != nil {
+			t.Fatalf("mergeSources(empty mem) = %v, want nil", err)
+		}
+
+		// Corrupt first record causes initial advance error.
+		var badFirst = filepath.Join(dir, "bad-first.tmp")
+		if err := os.WriteFile(badFirst, []byte{1, 2, 3}, 0o600); err != nil {
+			t.Fatalf("WriteFile(badFirst) error = %v", err)
+		}
+
+		var r1, err = newBulkRunReader(badFirst)
+		if err != nil {
+			t.Fatalf("newBulkRunReader(badFirst) error = %v", err)
+		}
+		defer func() { _ = r1.close() }()
+
+		if err = loader.mergeSources([]*bulkMergeSource{{reader: r1}}, func(bulkRecord) error { return nil }); err == nil {
+			t.Fatal("mergeSources(badFirst) = nil, want error")
+		}
+
+		// Valid first record + truncated second record causes loop advance error.
+		var badSecond = filepath.Join(dir, "bad-second.tmp")
+		writeTestRunFile(t, badSecond, []bulkRecord{{key: []byte("a"), value: []byte("1"), seq: 1}}, []byte{1, 2, 3})
+
+		var r2 *bulkRunReader
+		if r2, err = newBulkRunReader(badSecond); err != nil {
+			t.Fatalf("newBulkRunReader(badSecond) error = %v", err)
+		}
+		defer func() { _ = r2.close() }()
+
+		if err = loader.mergeSources([]*bulkMergeSource{{reader: r2}}, func(bulkRecord) error { return nil }); err == nil {
+			t.Fatal("mergeSources(badSecond) = nil, want error")
+		}
+
+		// emit fails on intermediate record (2 distinct keys).
+		var twoRecs = &bulkMergeSource{mem: []bulkRecord{
+			{key: []byte("a"), value: []byte("1"), seq: 1},
+			{key: []byte("b"), value: []byte("2"), seq: 2},
+		}}
+		if err = loader.mergeSources([]*bulkMergeSource{twoRecs}, func(bulkRecord) error { return boom }); !errors.Is(err, boom) {
+			t.Fatalf("mergeSources(emit intermediate err) = %v, want %v", err, boom)
+		}
+
+		// emit fails on final pending record (1 key).
+		var oneRec = &bulkMergeSource{mem: []bulkRecord{
+			{key: []byte("a"), value: []byte("1"), seq: 1},
+		}}
+		if err = loader.mergeSources([]*bulkMergeSource{oneRec}, func(bulkRecord) error { return boom }); !errors.Is(err, boom) {
+			t.Fatalf("mergeSources(emit final err) = %v, want %v", err, boom)
+		}
+	})
+
+	t.Run("mergeRunsToFile-and-buildMerged-errors", func(t *testing.T) {
+		var (
+			genDir  = t.TempDir()
+			dst, _  = createDetachedGeneration(genDir, SyncNone)
+			closing atomic.Bool
+		)
+		defer func() { _ = dst.discard() }()
+
+		var loader = newBulkLoader(dst, 1<<20, &closing)
+		if err := loader.ensureSortDir(); err != nil {
+			t.Fatalf("ensureSortDir() error = %v", err)
+		}
+
+		var validRun = filepath.Join(loader.sortDir, "valid.tmp")
+		var recs = make([]bulkRecord, 260)
+		for i := range recs {
+			recs[i] = bulkRecord{
+				key:   fmt.Appendf(nil, "k-%04d", i),
+				value: []byte("v"),
+				seq:   uint64(i + 1),
+			}
+		}
+		writeTestRunFile(t, validRun, recs, nil)
+
+		var missingRun = filepath.Join(loader.sortDir, "missing.tmp")
+
+		// Missing second run closes first reader via defer and returns error.
+		if _, err := loader.mergeRunsToFile([]string{validRun, missingRun}); err == nil {
+			t.Fatal("mergeRunsToFile(missing 2nd) = nil, want error")
+		}
+
+		// Pre-create next output path to trigger O_EXCL failure.
+		var collidingOut = filepath.Join(loader.sortDir, fmt.Sprintf("run-%06d.tmp", loader.nextRunID+1))
+		if err := os.WriteFile(collidingOut, nil, 0o600); err != nil {
+			t.Fatalf("WriteFile(collidingOut) error = %v", err)
+		}
+
+		if _, err := loader.mergeRunsToFile([]string{validRun}); err == nil {
+			t.Fatal("mergeRunsToFile(colliding out) = nil, want error")
+		}
+
+		// Closing flag stops mergeRunsToFile with ErrClosed and cleans up output file.
+		closing.Store(true)
+		if _, err := loader.mergeRunsToFile([]string{validRun}); !errors.Is(err, ErrClosed) {
+			t.Fatalf("mergeRunsToFile(closing) = %v, want ErrClosed", err)
+		}
+		closing.Store(false)
+
+		// Corrupt run returns wrapped error from mergeRunsToFile.
+		var corruptRun = filepath.Join(loader.sortDir, "corrupt.tmp")
+		writeTestRunFile(t, corruptRun, recs[:1], []byte{1, 2, 3})
+		if _, err := loader.mergeRunsToFile([]string{corruptRun}); err == nil {
+			t.Fatal("mergeRunsToFile(corrupt) = nil, want error")
+		}
+
+		// buildMerged with > bulkMergeFanIn runs propagates mergeRunsToFile error.
+		var manyPaths = make([]string, bulkMergeFanIn+1)
+		for i := range manyPaths {
+			manyPaths[i] = validRun
+		}
+		manyPaths[0] = missingRun
+		loader.runPaths = manyPaths
+		if _, err := loader.finish(); err == nil {
+			t.Fatal("finish() with >64 runs containing missing run = nil, want error")
+		}
+
+		// buildMerged with <= bulkMergeFanIn runs propagates newBulkRunReader error.
+		loader.runPaths = []string{missingRun}
+		if _, err := loader.finish(); err == nil {
+			t.Fatal("finish() with missing run = nil, want error")
+		}
+
+		// buildMerged with closing=true returns ErrClosed.
+		loader.runPaths = []string{validRun}
+		closing.Store(true)
+		if _, err := loader.finish(); !errors.Is(err, ErrClosed) {
+			t.Fatalf("finish() buildMerged with closing=true = %v, want ErrClosed", err)
+		}
+	})
+}
+
+func Test_Store_BulkReplace_ErrorPaths(t *testing.T) {
+	t.Run("nil-live-snapshot", func(t *testing.T) {
+		var (
+			dir = t.TempDir()
+			s   *Store
+			err error
+		)
+
+		if s, err = NewStore(dir); err != nil {
+			t.Fatalf("NewStore() error = %v", err)
+		}
+		var saved = s.live.Swap(nil)
+		defer func() {
+			s.live.Store(saved)
+			_ = s.Close()
+		}()
+
+		if err = s.BulkReplace(func(b *BulkLoader) error { return nil }); !errors.Is(err, ErrClosed) {
+			t.Fatalf("BulkReplace(live=nil) = %v, want ErrClosed", err)
+		}
+	})
+
+	t.Run("blocked-writes", func(t *testing.T) {
+		var (
+			dir  = t.TempDir()
+			boom = errors.New("writes blocked")
+			s    *Store
+			err  error
+		)
+
+		if s, err = NewStore(dir); err != nil {
+			t.Fatalf("NewStore() error = %v", err)
+		}
+		defer func() { _ = s.Close() }()
+
+		s.live.Load().generation.index.BlockWrites(boom)
+		if err = s.BulkReplace(func(b *BulkLoader) error { return nil }); !errors.Is(err, boom) {
+			t.Fatalf("BulkReplace(blocked) = %v, want %v", err, boom)
+		}
+
+		// Also exercise finishBulkReplace s.writable() error path directly.
+		var dst, dstErr = createDetachedGeneration(dir, SyncNone)
+		if dstErr != nil {
+			t.Fatalf("createDetachedGeneration() error = %v", dstErr)
+		}
+		defer func() { _ = dst.discard() }()
+
+		if _, _, _, err = s.finishBulkReplace(dst, 0, ""); !errors.Is(err, boom) {
+			t.Fatalf("finishBulkReplace(blocked) = %v, want %v", err, boom)
+		}
+	})
+
+	t.Run("finish-closing-during-callback", func(t *testing.T) {
+		var (
+			dir = t.TempDir()
+			s   *Store
+			err error
+		)
+
+		if s, err = NewStore(dir); err != nil {
+			t.Fatalf("NewStore() error = %v", err)
+		}
+		defer func() {
+			s.closing.Store(false)
+			_ = s.Close()
+		}()
+
+		err = s.BulkReplace(func(b *BulkLoader) error {
+			if err := b.Put([]byte("k1"), []byte("v1")); err != nil {
+				return err
+			}
+			s.closing.Store(true)
+			return nil
+		})
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("BulkReplace(closing in fn) = %v, want ErrClosed", err)
+		}
+
+		// Also exercise finishBulkReplace s.closing.Load() check directly.
+		var dst, dstErr = createDetachedGeneration(dir, SyncNone)
+		if dstErr != nil {
+			t.Fatalf("createDetachedGeneration() error = %v", dstErr)
+		}
+		defer func() { _ = dst.discard() }()
+
+		if _, _, _, err = s.finishBulkReplace(dst, 0, ""); !errors.Is(err, ErrClosed) {
+			t.Fatalf("finishBulkReplace(closing) = %v, want ErrClosed", err)
+		}
+	})
+
+	t.Run("publish-manifest-failed-not-renamed", func(t *testing.T) {
+		var (
+			dir  = t.TempDir()
+			boom = errors.New("rename failed")
+			s    *Store
+			err  error
+		)
+
+		if s, err = NewStore(dir); err != nil {
+			t.Fatalf("NewStore() error = %v", err)
+		}
+		defer func() { _ = s.Close() }()
+
+		if err = s.Put([]byte("keep"), []byte("v1")); err != nil {
+			t.Fatalf("Put(keep) error = %v", err)
+		}
+
+		s.publishManifestHook = func(dst *generation, manifest string) (bool, error) {
+			return false, boom
+		}
+		defer func() { s.publishManifestHook = nil }()
+
+		err = s.BulkReplace(func(b *BulkLoader) error {
+			return b.Put([]byte("new"), []byte("v2"))
+		})
+		if !errors.Is(err, boom) {
+			t.Fatalf("BulkReplace(publish not renamed) = %v, want %v", err, boom)
+		}
+
+		assertGetEqual(t, s, nil, []byte("keep"), []byte("v1"))
+		assertCleanSingleGenerationDir(t, dir)
+	})
+
+	t.Run("publish-manifest-renamed-with-sync-error", func(t *testing.T) {
+		var (
+			dir  = t.TempDir()
+			boom = errors.New("dir sync failed")
+			s    *Store
+			err  error
+		)
+
+		if s, err = NewStore(dir); err != nil {
+			t.Fatalf("NewStore() error = %v", err)
+		}
+		defer func() { _ = s.Close() }()
+
+		if err = s.Put([]byte("old"), []byte("v1")); err != nil {
+			t.Fatalf("Put(old) error = %v", err)
+		}
+
+		s.publishManifestHook = func(dst *generation, manifest string) (bool, error) {
+			var renamed, pubErr = dst.publishManifest(manifest)
+			if pubErr != nil {
+				return renamed, pubErr
+			}
+			return true, boom
+		}
+		defer func() { s.publishManifestHook = nil }()
+
+		err = s.BulkReplace(func(b *BulkLoader) error {
+			return b.Put([]byte("new"), []byte("v2"))
+		})
+		if !errors.Is(err, boom) {
+			t.Fatalf("BulkReplace(publish sync err) = %v, want %v", err, boom)
+		}
+
+		// Subsequent writes must be blocked until reopen.
+		if putErr := s.Put([]byte("after"), []byte("v3")); !errors.Is(putErr, boom) {
+			t.Fatalf("Put() after partial publish = %v, want %v", putErr, boom)
+		}
+
+		// New data is live and both generations are retained on disk.
+		assertGetEqual(t, s, nil, []byte("new"), []byte("v2"))
+	})
+}
+
+var _ io.Writer = (*failAfterWriter)(nil)
