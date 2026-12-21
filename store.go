@@ -795,6 +795,168 @@ func (s *Store) BackupToDir(dstDir string) (err error) {
 	return nil
 }
 
+// BulkReplace replaces the entire store contents with the keys written during
+// fn using external merge sort and bottom-up packed B+tree construction.
+// On error or panic in fn, the staged generation and temporary files are
+// removed and the existing store contents remain untouched.
+func (s *Store) BulkReplace(fn func(b *BulkLoader) error) (err error) {
+	return s.BulkReplaceWithOptions(BulkOptions{}, fn)
+}
+
+// BulkReplaceWithOptions replaces the entire store contents with the keys
+// written during fn using external merge sort configured by opts and bottom-up
+// packed B+tree construction. On error or panic in fn, the staged generation and
+// temporary files are removed and the existing store contents remain untouched.
+func (s *Store) BulkReplaceWithOptions(opts BulkOptions, fn func(b *BulkLoader) error) (err error) {
+	if s == nil {
+		return ErrClosed
+	}
+
+	s.compactMu.Lock()
+	defer s.compactMu.Unlock()
+
+	s.txMu.Lock()
+	defer s.txMu.Unlock()
+
+	if s.closing.Load() {
+		return ErrClosed
+	}
+
+	var view = s.live.Load()
+	if view == nil {
+		return ErrClosed
+	}
+
+	if err = view.generation.index.WriteError(); err != nil {
+		return err
+	}
+
+	if fn == nil {
+		return nil
+	}
+
+	var (
+		oldDir          = view.generation.dir
+		sortBufferBytes = resolveBulkSortBufferBytes(opts)
+		dst             *generation
+		loader          *BulkLoader
+		manifest        string
+		published       bool
+		keepOldDir      bool
+	)
+
+	defer func() {
+		if loader != nil {
+			err = errors.Join(err, loader.close())
+		}
+
+		if manifest != "" && !published {
+			err = errors.Join(err, removeManifest(manifest))
+		}
+
+		if dst != nil && !published {
+			err = errors.Join(err, dst.discard())
+		}
+	}()
+
+	if dst, err = createDetachedGeneration(filepath.Dir(oldDir), s.syncMode); err != nil {
+		return err
+	}
+
+	loader = newBulkLoader(dst, sortBufferBytes, &s.closing)
+	if err = fn(loader); err != nil {
+		return err
+	}
+
+	loader.closed = true
+
+	var builtRoot uint64
+	if builtRoot, err = loader.finish(); err != nil {
+		return err
+	}
+
+	if s.closing.Load() {
+		return ErrClosed
+	}
+
+	if manifest, err = dst.preparePublish(); err != nil {
+		return err
+	}
+
+	var manifestConsumed bool
+	published, keepOldDir, manifestConsumed, err = s.finishBulkReplace(dst, builtRoot, manifest)
+	if manifestConsumed {
+		manifest = ""
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if !keepOldDir {
+		err = errors.Join(err, removeGeneration(oldDir))
+	}
+
+	return err
+}
+
+func (s *Store) finishBulkReplace(dst *generation, builtRoot uint64, manifest string) (published, keepOldDir, manifestConsumed bool, err error) {
+	err = s.writer.submit(writeRequest{
+		barrier: func() error {
+			if s.closing.Load() {
+				return ErrClosed
+			}
+
+			var (
+				view   *snapshot
+				finErr error
+			)
+
+			if view, finErr = s.writable(); finErr != nil {
+				return finErr
+			}
+
+			var (
+				old     = view.generation
+				renamed bool
+			)
+
+			switch {
+			case s.publishManifestHook != nil:
+				renamed, finErr = s.publishManifestHook(dst, manifest)
+			default:
+				renamed, finErr = dst.publishManifest(manifest)
+			}
+
+			manifestConsumed = renamed
+			if !renamed {
+				return finErr
+			}
+
+			published = true
+			dst.pinnedCount = &s.pinnedGenerations
+			s.pinnedGenerations.Add(1)
+			s.live.Store(&snapshot{
+				generation: dst,
+				epoch:      dst.activeEpoch,
+				epochTag:   dst.activeEpoch.tag,
+				root:       builtRoot,
+			})
+			if finErr != nil {
+				// Keep both generations because either manifest may survive a crash.
+				finErr = fmt.Errorf("bulk replace publication requires reopen: %w", finErr)
+				dst.index.BlockWrites(finErr)
+				keepOldDir = true
+				return errors.Join(finErr, old.retire())
+			}
+
+			s.maybeTriggerAutoCompact(dst)
+			return old.retire()
+		},
+	})
+	return published, keepOldDir, manifestConsumed, err
+}
+
 // Compact rewrites live records into a new index and value log without pausing
 // concurrent writes during the rebuild, then applies any mutations committed in
 // the meantime before publishing the new generation. Existing reader snapshots
