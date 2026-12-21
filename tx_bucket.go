@@ -82,6 +82,20 @@ func (b *TxBucket) Put(key, value []byte) (err error) {
 	return b.tx.putPrefixed(b.prefix, key, value)
 }
 
+// Write streams a value directly into the bucket under key within the writable
+// transaction. Values up to 64 bytes are buffered and stored inline; larger
+// values stream directly to the value log without buffering the full payload
+// in memory. The writer is invalidated before Write returns; calling Write on
+// an escaped writer fails with ErrClosed. If fn returns an error or panics, or
+// if the transaction rolls back, no change is committed.
+func (b *TxBucket) Write(key []byte, fn func(w io.Writer) error) (err error) {
+	if b == nil || b.tx == nil || b.tx.closed {
+		return ErrTxClosed
+	}
+
+	return b.tx.writeStreamPrefixed(b.prefix, key, fn)
+}
+
 // PutValue encodes val with enkodo and buffers the resulting bytes under key in
 // the bucket. It returns ErrTxClosed after the transaction ends,
 // ErrTxNotWritable on a read-only transaction, or ErrNilValue if val is nil.

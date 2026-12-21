@@ -129,6 +129,16 @@ func mutationsSorted(muts []tree.Mutation) (sorted bool) {
 	return true
 }
 
+func mutationRefBytes(muts []tree.Mutation) (dead uint64) {
+	for _, m := range muts {
+		if !m.Remove && m.HasRef {
+			dead += uint64(valuelog.HeaderSize + len(m.Key) + int(m.Ref.Length))
+		}
+	}
+
+	return dead
+}
+
 func keyShard(key []byte) (shard uint32) {
 	var (
 		n = len(key)

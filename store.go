@@ -13,6 +13,7 @@ import (
 	"github.com/mojura/enkodo"
 	"github.com/mojura/kura/internal/disk"
 	"github.com/mojura/kura/internal/tree"
+	"github.com/mojura/kura/internal/valuelog"
 )
 
 const maxPooledScratch = 1 << 20
@@ -206,12 +207,61 @@ func (s *Store) Update(fn func(tx *Tx) error) (err error) {
 		return err
 	}
 
-	var muts = tx.mutations()
+	var muts, hasRefs = tx.mutations()
 	if len(muts) == 0 {
+		tx.committed = true
 		return nil
 	}
 
-	return s.writeRawUnlocked(muts)
+	if err = s.commitTx(tx.view.generation, muts, hasRefs); err != nil {
+		return err
+	}
+
+	tx.committed = true
+	return nil
+}
+
+func (s *Store) commitTx(srcGen *generation, muts []tree.Mutation, hasRefs bool) (err error) {
+	if !hasRefs {
+		return s.writeRawUnlocked(muts)
+	}
+
+	return s.writer.submit(writeRequest{
+		barrier: func() error {
+			return s.commitTxBarrier(srcGen, muts)
+		},
+	})
+}
+
+func (s *Store) commitTxBarrier(srcGen *generation, muts []tree.Mutation) (err error) {
+	var (
+		view   *snapshot
+		copied bool
+	)
+
+	if view, err = s.writable(); err != nil {
+		return err
+	}
+
+	if view.generation != srcGen {
+		if err = copyCompactionStreamRefs(srcGen.values, view.generation.values, muts); err != nil {
+			return err
+		}
+
+		copied = true
+	}
+
+	if err = s.commit([]writeRequest{{mutations: muts}}); err != nil {
+		if copied {
+			if dead := mutationRefBytes(muts); dead > 0 {
+				view.generation.deadValueBytes.Add(dead)
+			}
+		}
+
+		return err
+	}
+
+	return nil
 }
 
 func (s *Store) viewRaw(key []byte, fn func(val []byte) error) (err error) {
@@ -237,25 +287,31 @@ func (s *Store) viewSnapshot(view *snapshot, key []byte, fn func(val []byte) err
 	if entry, err = view.lookup(key); err != nil {
 		return err
 	}
+
 	if entry.Ref.Length == 0 {
 		return fn(entry.Value[:len(entry.Value):len(entry.Value)])
 	}
 
+	return s.viewValueRef(view.generation.values, entry.Key, entry.Ref, fn)
+}
+
+func (s *Store) viewValueRef(values *valuelog.Log, key []byte, ref valuelog.Ref, fn func(val []byte) error) (err error) {
 	var (
 		val []byte
 		ok  bool
 	)
 
-	if val, ok, err = view.generation.values.ReadDirectView(entry.Key, entry.Ref, s.verifyValueChecksum); err != nil {
+	if val, ok, err = values.ReadDirectView(key, ref, s.verifyValueChecksum); err != nil {
 		return err
 	}
+
 	if ok {
 		return fn(val)
 	}
 
 	var scratch = s.getScratch()
 	defer s.putScratch(scratch)
-	if val, err = view.generation.values.ReadView(entry.Key, entry.Ref, scratch, s.verifyValueChecksum); err != nil {
+	if val, err = values.ReadView(key, ref, scratch, s.verifyValueChecksum); err != nil {
 		return err
 	}
 
@@ -295,26 +351,32 @@ func (s *Store) readSnapshot(view *snapshot, key []byte, fn func(r io.ReadSeeker
 		return err
 	}
 
-	var reader *scopedReader
 	switch entry.Ref.Length {
 	case 0:
-		reader = newBytesScopedReader(entry.Value[:len(entry.Value):len(entry.Value)])
+		var reader = newBytesScopedReader(entry.Value[:len(entry.Value):len(entry.Value)])
+		defer reader.invalidate()
+		return fn(reader)
 	default:
-		var (
-			mapped  []byte
-			section *io.SectionReader
-		)
+		return s.readValueRef(view.generation.values, entry.Key, entry.Ref, fn)
+	}
+}
 
-		if mapped, section, err = view.generation.values.OpenValueSection(entry.Key, entry.Ref, s.verifyValueChecksum); err != nil {
-			return err
-		}
+func (s *Store) readValueRef(values *valuelog.Log, key []byte, ref valuelog.Ref, fn func(r io.ReadSeeker) error) (err error) {
+	var (
+		mapped  []byte
+		section *io.SectionReader
+		reader  *scopedReader
+	)
 
-		switch section {
-		case nil:
-			reader = newBytesScopedReader(mapped)
-		default:
-			reader = newSectionScopedReader(section)
-		}
+	if mapped, section, err = values.OpenValueSection(key, ref, s.verifyValueChecksum); err != nil {
+		return err
+	}
+
+	switch section {
+	case nil:
+		reader = newBytesScopedReader(mapped)
+	default:
+		reader = newSectionScopedReader(section)
 	}
 
 	defer reader.invalidate()
