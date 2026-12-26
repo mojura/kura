@@ -43,6 +43,11 @@ func Test_Store_AutoCompact_ValueLogAndIndexShrink(t *testing.T) {
 		count = 200
 	)
 
+	// A compaction during setup would satisfy the wait before the final peak.
+	s.compactMu.Lock()
+	unlock := sync.OnceFunc(s.compactMu.Unlock)
+	defer unlock()
+
 	// Populate keys with non-inline values (~1 KiB each -> ~200 KiB).
 	for i := range count {
 		var key = []byte(fmt.Sprintf("k-%04d", i))
@@ -81,6 +86,7 @@ func Test_Store_AutoCompact_ValueLogAndIndexShrink(t *testing.T) {
 		}
 	}
 
+	unlock()
 	waitForCompactions(t, s, 1, 5*time.Second)
 
 	var after = s.Stats()
