@@ -310,6 +310,12 @@ if err := store.Compact(); err != nil {
 
 Existing readers and open `Cursor`s continue using their original snapshot until they finish and release it.
 
+Automatic compaction carries estimates of retired index pages and dead value-log bytes across restarts. The estimates travel with the committed root, without an extra sync or a startup scan. Opening a store does not itself request compaction. The next qualifying write uses the recovered estimates. The estimates never supply offsets to the allocator. `Stats().FreeIndexBytes` counts bytes on the in-memory free list and excludes recovered estimates. The allocator can skip short runs.
+
+Older writers clear these optional estimates. Missing or damaged estimates do not invalidate the root. Accounting resumes with new changes, so existing waste may be undercounted until the next compaction. An interrupted commit can leave orphaned tail pages outside the estimate.
+
+For writes that reach the value log, Kura attempts to truncate an unfinished record if the stream callback fails. If `Tx.Write` finishes an external record and the transaction rolls back, Kura counts the record as dead in memory. That estimate survives a restart only after another root is published in the same generation.
+
 ### Metrics and Hot Backups (`Stats` and `BackupToDir`)
 
 `Stats()` returns a lock-free snapshot of committed transaction ID, index/value-log byte sizes, recyclable free index bytes, pinned generations, and completed compactions. `BackupToDir(dstDir)` writes a consistent, `SyncFull`-durable snapshot to an empty directory without blocking concurrent reads, writes, or compactions while unconditionally verifying value-log checksums:

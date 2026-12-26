@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -42,6 +43,11 @@ func Test_Store_AutoCompact_ValueLogAndIndexShrink(t *testing.T) {
 		want  = make(map[string][]byte)
 		count = 200
 	)
+
+	// A compaction during setup would satisfy the wait before the final peak.
+	s.compactMu.Lock()
+	unlock := sync.OnceFunc(s.compactMu.Unlock)
+	defer unlock()
 
 	// Populate keys with non-inline values (~1 KiB each -> ~200 KiB).
 	for i := range count {
@@ -81,6 +87,7 @@ func Test_Store_AutoCompact_ValueLogAndIndexShrink(t *testing.T) {
 		}
 	}
 
+	unlock()
 	waitForCompactions(t, s, 1, 5*time.Second)
 
 	var after = s.Stats()
@@ -384,5 +391,78 @@ func Test_Store_AutoCompact_ErrorAndCloseDuringCompact(t *testing.T) {
 
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func Test_Store_AutoCompactAcrossReopens(t *testing.T) {
+	var tests = []struct {
+		name    string
+		size    int
+		minimum int64
+		trigger int
+	}{
+		// Isolate page retirement below the default minimum size.
+		{name: "inline", size: 48, minimum: 1, trigger: 3},
+		{name: "external", size: 1024, trigger: 4},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var (
+				dir     = t.TempDir()
+				options = Options{SyncMode: SyncNormal, VerifyValueChecksum: true, AutoCompactMinBytes: tt.minimum}
+				value   []byte
+			)
+
+			// Only the small write after reopen can trigger compaction.
+			check := func(want uint64) {
+				t.Helper()
+				synctest.Test(t, func(t *testing.T) {
+					var s = openTestStoreWithOptions(t, dir, options)
+					synctest.Wait()
+					if got := s.Stats(); got.Compactions != 0 || got.FreeIndexBytes != 0 {
+						t.Fatalf("unexpected compaction or reusable offsets on open: %+v", got)
+					}
+
+					if err := s.Put([]byte("trigger"), []byte("value")); err != nil {
+						t.Fatal(err)
+					}
+
+					synctest.Wait()
+					if got := s.Stats(); got.Compactions != want {
+						t.Fatalf("after write: %+v, want %d compactions", got, want)
+					}
+				})
+			}
+
+			for round := 1; round <= tt.trigger; round++ {
+				var batch = NewBatch()
+				value = bytes.Repeat([]byte{byte(round)}, tt.size)
+				for i := range 4096 {
+					batch.Put([]byte(fmt.Sprintf("key-%05d", i)), value)
+				}
+
+				var s = openTestStoreWithOptions(t, dir, Options{SyncMode: SyncNormal, DisableAutoCompact: true})
+				if err := s.Apply(batch); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := s.Close(); err != nil {
+					t.Fatal(err)
+				}
+
+				if round < tt.trigger {
+					check(0)
+				}
+			}
+
+			check(1)
+			check(0)
+			var s = openTestStoreWithOptions(t, dir, options)
+			for i := range 4096 {
+				assertGetEqual(t, s, nil, []byte(fmt.Sprintf("key-%05d", i)), value)
+			}
+		})
 	}
 }

@@ -1216,49 +1216,44 @@ func Test_Store_CompactPhase2ErrorDisablesAndFreesDeltaLog(t *testing.T) {
 		}()
 
 		var (
-			oldGen     = s.live.Load().generation
-			origRead   = oldGen.read
-			readNum    atomic.Int64
-			writesDone = make(chan struct{})
-			deltaErr   error
+			oldGen   = s.live.Load().generation
+			origRead = oldGen.read
+			started  bool
+			injected bool
 		)
 
-		// Depth is 2 (1 root branch + 3 leaves): calls 1-2 occur in MakeIterator inside
-		// startCompaction; call 3 occurs in dst.rebuild during Phase 2. Spawn concurrent
-		// writes on call 1 without blocking the writer, then wait for them on call 3.
+		// The writer starts recording only after the cursor has finished its
+		// initial descent. Inject on the first rebuild read, before the writer
+		// can race the cursor for the next page.
 		oldGen.read = func(offset uint64) (*disk.Page, error) {
-			switch readNum.Add(1) {
-			case 1:
-				go func() {
-					defer close(writesDone)
-					var bigVal = bytes.Repeat([]byte{'b'}, 5<<20)
-					if putErr := s.Put([]byte("phase2-big"), bigVal); putErr != nil {
-						deltaErr = putErr
-					}
+			if s.writer.deltas.active && !started {
+				started = true
+				var bigVal = bytes.Repeat([]byte{'b'}, 5<<20)
+				if putErr := s.Put([]byte("phase2-big"), bigVal); putErr != nil {
+					return nil, fmt.Errorf("put during rebuild: %w", putErr)
+				}
 
-					var smallDeletes = make([]tree.Mutation, maxRetainedDeltaEntries+128)
-					for i := range smallDeletes {
-						smallDeletes[i] = tree.Mutation{Key: []byte("absent"), Remove: true}
-					}
+				var smallDeletes = make([]tree.Mutation, maxRetainedDeltaEntries+128)
+				for i := range smallDeletes {
+					smallDeletes[i] = tree.Mutation{Key: []byte("absent"), Remove: true}
+				}
 
-					if writeErr := s.write(smallDeletes); writeErr != nil && deltaErr == nil {
-						deltaErr = writeErr
-					}
-				}()
-			case 3:
-				<-writesDone
+				if writeErr := s.write(smallDeletes); writeErr != nil {
+					return nil, fmt.Errorf("delete during rebuild: %w", writeErr)
+				}
+
+				injected = true
 			}
 
 			return origRead(offset)
 		}
 
 		if err = s.Compact(); !errors.Is(err, valuelog.ErrInvalidRecord) {
-			<-writesDone
 			t.Fatalf("Compact on corrupt value = %v, want %v", err, valuelog.ErrInvalidRecord)
 		}
-		<-writesDone
-		if deltaErr != nil {
-			t.Fatalf("concurrent Phase 2 writes failed: %v", deltaErr)
+
+		if !injected {
+			t.Fatal("rebuild finished without completing the injected writes")
 		}
 
 		if s.writer.deltas.active || s.writer.deltas.len() != 0 ||

@@ -26,9 +26,9 @@ type Options struct {
 	// 16 MiB.
 	AutoCompactMinBytes int64
 
-	// AutoCompactDeadRatio sets the minimum ratio of dead bytes (recycled index
-	// pages plus unreachable value-log records) to combined index and value-log
-	// size required to trigger automatic compaction. When <= 0, it defaults to
-	// 0.5. Values above 1 are clamped to 1.
+	// AutoCompactDeadRatio sets the minimum ratio of estimated dead bytes
+	// (retired index pages and unreachable value-log records) to combined
+	// index and value-log size required to trigger automatic compaction.
+	// When <= 0, it defaults to 0.5. Values above 1 are clamped to 1.
 	AutoCompactDeadRatio float64
 }

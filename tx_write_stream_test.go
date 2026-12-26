@@ -533,6 +533,10 @@ func Test_Tx_Write_OverwriteAndDeleteInSameTx(t *testing.T) {
 		t.Fatalf("deadValueBytes delta = %d, want %d", deadAfter-deadBefore, wantDead)
 	}
 
+	if published := s.live.Load().generation.index.Metadata().DeadValueBytes; published != deadAfter {
+		t.Fatalf("published deadValueBytes = %d, want %d", published, deadAfter)
+	}
+
 	// Verify committed state.
 	var got []byte
 	if got, err = s.Get([]byte("k-over-put")); err != nil || string(got) != "inline-final" {

@@ -220,7 +220,7 @@ func (b *BulkLoader) finish() (root uint64, err error) {
 		return 0, err
 	}
 
-	if err = b.dst.index.CommitBuilt(root, end); err != nil {
+	if err = b.dst.index.CommitBuiltWithGarbage(root, end, b.deadValueBytes); err != nil {
 		return 0, err
 	}
 
