@@ -1616,9 +1616,13 @@ func Test_File_Counters(t *testing.T) {
 		t.Fatalf("initial counters = (%d, %d, %d), want (0, 2, 0)", d.TxID(), d.PageCount(), d.FreePageCount())
 	}
 
-	var pages = makePatternPages(DataStart, 140)
-	first, err := d.StageCommit(DataStart+130*PageSize, pages)
-	if err != nil {
+	var (
+		pages = makePatternPages(DataStart, 140)
+		first PendingCommit
+		err   error
+	)
+
+	if first, err = d.StageCommit(DataStart+130*PageSize, pages); err != nil {
 		closeTestDisk(t, d)
 		t.Fatal(err)
 	}
@@ -1653,10 +1657,10 @@ func Test_File_Counters(t *testing.T) {
 		alloc   = d.MakeAllocator()
 		offsets = []uint64{alloc.Next(), alloc.Next()}
 		reused  = makePatternPages(offsets[0], len(offsets))
+		pending PendingCommit
 	)
 
-	pending, err := d.StageCommitPages(offsets[1], offsets, reused)
-	if err != nil {
+	if pending, err = d.StageCommitPages(offsets[1], offsets, reused); err != nil {
 		closeTestDisk(t, d)
 		t.Fatal(err)
 	}

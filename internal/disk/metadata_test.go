@@ -16,8 +16,11 @@ func Test_Metadata_CompactionHints(t *testing.T) {
 		t.Fatalf("round trip: %+v", got)
 	}
 
-	var next = Metadata{TxID: 5, Root: DataStart + PageSize, PageCount: 10}
-	var newer Page
+	var (
+		next  = Metadata{TxID: 5, Root: DataStart + PageSize, PageCount: 10}
+		newer Page
+	)
+
 	next.encode(&newer)
 	// An old writer or a torn extension can leave another root's counters.
 	copy(newer[36:], page[36:])
