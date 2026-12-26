@@ -1617,10 +1617,18 @@ func Test_File_Counters(t *testing.T) {
 	}
 
 	var pages = makePatternPages(DataStart, 140)
-	if err := d.Commit(DataStart, pages); err != nil {
+	first, err := d.StageCommit(DataStart+130*PageSize, pages)
+	if err != nil {
 		closeTestDisk(t, d)
 		t.Fatal(err)
 	}
+
+	first.SetGarbage(130, 17)
+	if err = d.PublishCommit(first); err != nil {
+		closeTestDisk(t, d)
+		t.Fatal(err)
+	}
+
 	if d.TxID() != 1 || d.PageCount() != 142 || d.FreePageCount() != 0 {
 		closeTestDisk(t, d)
 		t.Fatalf("after commit counters = (%d, %d, %d), want (1, 142, 0)", d.TxID(), d.PageCount(), d.FreePageCount())
@@ -1631,10 +1639,11 @@ func Test_File_Counters(t *testing.T) {
 		reclaim[i] = DataStart + uint64(i)*PageSize
 	}
 
-	if err := d.Reclaim(reclaim); err != nil {
+	if err = d.Reclaim(reclaim); err != nil {
 		closeTestDisk(t, d)
 		t.Fatal(err)
 	}
+
 	if d.TxID() != 1 || d.PageCount() != 142 || d.FreePageCount() != 130 {
 		closeTestDisk(t, d)
 		t.Fatalf("after reclaim counters = (%d, %d, %d), want (1, 142, 130)", d.TxID(), d.PageCount(), d.FreePageCount())
@@ -1651,10 +1660,13 @@ func Test_File_Counters(t *testing.T) {
 		closeTestDisk(t, d)
 		t.Fatal(err)
 	}
+
+	pending.SetGarbage(1, 23)
 	if err = d.PublishCommit(pending); err != nil {
 		closeTestDisk(t, d)
 		t.Fatal(err)
 	}
+
 	if d.TxID() != 2 || d.PageCount() != 142 || d.FreePageCount() != 128 {
 		closeTestDisk(t, d)
 		t.Fatalf("after recycle counters = (%d, %d, %d), want (2, 142, 128)", d.TxID(), d.PageCount(), d.FreePageCount())
@@ -1663,6 +1675,10 @@ func Test_File_Counters(t *testing.T) {
 	closeTestDisk(t, d)
 	reopened := openTestDisk(t, path, false)
 	defer closeTestDisk(t, reopened)
+	if m := reopened.Metadata(); m.DeadPages != 129 || m.DeadValueBytes != 23 {
+		t.Fatalf("compaction hints after reuse: %+v", m)
+	}
+
 	if reopened.TxID() != 2 || reopened.PageCount() != 142 || reopened.FreePageCount() != 0 {
 		t.Fatalf("reopened counters = (%d, %d, %d), want (2, 142, 0)", reopened.TxID(), reopened.PageCount(), reopened.FreePageCount())
 	}

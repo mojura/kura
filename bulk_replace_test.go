@@ -482,6 +482,10 @@ func Test_Store_BulkReplace_DuplicateOverwrites(t *testing.T) {
 				t.Fatalf("reopen error = %v", err)
 			}
 
+			if gotDead = s.live.Load().generation.deadValueBytes.Load(); gotDead != wantDead {
+				t.Fatalf("reopened deadValueBytes = %d, want %d", gotDead, wantDead)
+			}
+
 			assertGetEqual(t, s, nil, []byte("dup-ii"), []byte("second"))
 			assertGetEqual(t, s, nil, []byte("dup-ee"), extNew1)
 			assertGetEqual(t, s, nil, []byte("dup-ei"), []byte("now-inline"))

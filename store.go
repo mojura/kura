@@ -213,6 +213,12 @@ func (s *Store) Update(fn func(tx *Tx) error) (err error) {
 		return nil
 	}
 
+	// Superseded stream records are unreachable even if publication fails.
+	if tx.orphanedValueBytes != 0 {
+		tx.view.generation.deadValueBytes.Add(tx.orphanedValueBytes)
+		tx.orphanedValueBytes = 0
+	}
+
 	if err = s.commitTx(tx.view.generation, muts, hasRefs); err != nil {
 		return err
 	}
@@ -1302,9 +1308,9 @@ func (s *Store) shouldAutoCompact(g *generation) (ok bool) {
 	}
 
 	var (
-		freeIndexBytes = int64(g.index.FreePageCount()) * disk.PageSize
+		deadIndexBytes = int64(g.priorDeadPages+g.index.FreePageCount()) * disk.PageSize
 		deadValueBytes = int64(g.deadValueBytes.Load())
-		deadBytes      = freeIndexBytes + deadValueBytes
+		deadBytes      = deadIndexBytes + deadValueBytes
 	)
 
 	return float64(deadBytes) >= float64(totalBytes)*s.autoCompactDeadRatio

@@ -414,7 +414,11 @@ func (d *File) stageCommit(root uint64, offsets []uint64, pages []byte, sequenti
 		}
 	}
 
-	var m = Metadata{TxID: d.meta.TxID + 1, Root: root, PageCount: count}
+	var m = d.meta
+	m.TxID++
+	m.Root = root
+	m.PageCount = count
+	m.DeadPages -= min(m.DeadPages, reusedPages)
 	if !m.valid(end/PageSize) || root >= d.meta.PageCount*PageSize && root < d.nextOffset {
 		return pending, ErrInvalidCommit
 	}
@@ -461,11 +465,16 @@ func (d *File) PublishCommit(pending PendingCommit) (err error) {
 
 // CommitBuilt publishes pages streamed to a fresh, unpublished index.
 func (d *File) CommitBuilt(root, end uint64) (err error) {
+	return d.CommitBuiltWithGarbage(root, end, 0)
+}
+
+// CommitBuiltWithGarbage includes value-log bytes superseded during bulk loading.
+func (d *File) CommitBuiltWithGarbage(root, end, deadValueBytes uint64) (err error) {
 	if d.writeErr != nil {
 		return d.writeErr
 	}
 
-	var m = Metadata{TxID: 1, Root: root, PageCount: end / PageSize}
+	var m = Metadata{TxID: 1, Root: root, PageCount: end / PageSize, DeadValueBytes: deadValueBytes}
 	if d.nextOffset != DataStart || d.meta.TxID != 0 || end%PageSize != 0 || end > math.MaxInt64 || !m.valid(m.PageCount) {
 		return ErrInvalidCommit
 	}

@@ -42,6 +42,13 @@ func newGeneration(dir string, create bool, syncMode SyncMode) (out *generation,
 		return nil, errors.Join(err, g.index.Close())
 	}
 
+	var meta = g.index.Metadata()
+	// Previous epochs are gone, but their page offsets are not reusable.
+	g.priorDeadPages = meta.DeadPages
+	if meta.DeadValueBytes <= g.values.Size() {
+		g.deadValueBytes.Store(meta.DeadValueBytes)
+	}
+
 	g.pages = cache.NewCache(g.index.Read, cachePages)
 	g.read = g.readPage
 	g.activeEpoch = newReadEpoch(&g, epochTagStep)
@@ -70,6 +77,7 @@ type generation struct {
 	readyEpochs    []*readEpoch
 	refs           atomic.Int64
 	deadValueBytes atomic.Uint64
+	priorDeadPages uint64
 	pinnedCount    *atomic.Int64
 	retired        atomic.Bool
 	closed         atomic.Bool
@@ -246,31 +254,38 @@ func (g *generation) commit(edit *tree.Editor, batch *valuelog.Batch) (root uint
 		return 0, err
 	}
 
-	var indexChanged = root != g.index.Metadata().Root
-	switch {
-	case !logged && !indexChanged:
-		return root, nil
-	case !logged:
-		if pages, err = edit.PackPages(); err != nil {
-			return 0, err
+	if root == g.index.Metadata().Root {
+		if !logged {
+			return root, nil
 		}
-		return g.commitIndexOnly(root, offsets, pages)
-	case !indexChanged:
+
 		if err = batch.Flush(); err != nil {
 			return 0, err
 		}
+
 		return root, g.syncValueLog()
 	}
 
-	if pages, err = g.flushAndPack(edit, batch, len(offsets)); err != nil {
-		return 0, err
-	}
-
 	var pending disk.PendingCommit
-	if pending, err = g.syncDataBarrier(root, offsets, pages); err != nil {
+	switch {
+	case logged:
+		if pages, err = g.flushAndPack(edit, batch, len(offsets)); err != nil {
+			return 0, err
+		}
+
+		pending, err = g.syncDataBarrier(root, offsets, pages)
+	default:
+		if pages, err = edit.PackPages(); err != nil {
+			return 0, err
+		}
+
+		pending, err = g.stageIndexCommit(root, offsets, pages)
+	}
+	if err != nil {
 		return 0, err
 	}
 
+	pending.SetGarbage(uint64(len(edit.Retired())), g.deadValueBytes.Load()+edit.DeadValueBytes())
 	if err = g.publishIndexCommit(pending); err != nil {
 		return 0, err
 	}
@@ -309,18 +324,6 @@ func (g *generation) flushAndPack(edit *tree.Editor, batch *valuelog.Batch, page
 	}
 
 	return pages, nil
-}
-
-func (g *generation) commitIndexOnly(root uint64, offsets []uint64, pages []byte) (out uint64, err error) {
-	var pending disk.PendingCommit
-	if pending, err = g.stageIndexCommit(root, offsets, pages); err != nil {
-		return 0, err
-	}
-	if err = g.publishIndexCommit(pending); err != nil {
-		return 0, err
-	}
-
-	return root, nil
 }
 
 func (g *generation) syncDataBarrier(root uint64, offsets []uint64, pages []byte) (pending disk.PendingCommit, err error) {
