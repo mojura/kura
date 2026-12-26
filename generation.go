@@ -267,8 +267,8 @@ func (g *generation) commit(edit *tree.Editor, batch *valuelog.Batch) (root uint
 	}
 
 	var pending disk.PendingCommit
-	switch {
-	case logged:
+	switch logged {
+	case true:
 		if pages, err = g.flushAndPack(edit, batch, len(offsets)); err != nil {
 			return 0, err
 		}

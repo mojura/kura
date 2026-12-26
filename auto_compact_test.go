@@ -394,13 +394,15 @@ func Test_Store_AutoCompact_ErrorAndCloseDuringCompact(t *testing.T) {
 	}
 }
 
-func Test_Store_AutoCompactAcrossReopens(t *testing.T) {
-	var tests = []struct {
+func Test_Store_AutoCompact_AcrossReopens(t *testing.T) {
+	type testcase struct {
 		name    string
 		size    int
 		minimum int64
 		trigger int
-	}{
+	}
+
+	var tests = []testcase{
 		// Isolate page retirement below the default minimum size.
 		{name: "inline", size: 48, minimum: 1, trigger: 3},
 		{name: "external", size: 1024, trigger: 4},
