@@ -312,6 +312,10 @@ Existing readers and open `Cursor`s continue using their original snapshot until
 
 Automatic compaction carries estimates of retired index pages and dead value-log bytes across restarts. The estimates travel with the committed root, without an extra sync or a startup scan. Opening a store does not itself request compaction. The next qualifying write uses the recovered estimates. The estimates never supply offsets to the allocator. `Stats().FreeIndexBytes` counts bytes on the in-memory free list and excludes recovered estimates. The allocator can skip short runs.
 
+Applications can set `Options.AutoCompactHooks` to check available storage before an automatic copy and observe the result. The store copies the hooks at open. A refusal leaves committed writes intact and creates no replacement files. The next qualifying write may trigger another attempt. The check is advisory and reserves no space. Explicit `Compact` calls bypass the hooks.
+
+`After` receives one result per attempt. Use `errors.Is` with `ErrAutoCompactDeferred` for a refusal or a change in eligibility, or with `ErrCompactionUncertain` when manifest publication requires reopening the store. The original error remains available. Callbacks run on the compactor outside writer locks. They must return promptly and must not start maintenance or close the same store.
+
 Older writers clear these optional estimates. Missing or damaged estimates do not invalidate the root. Accounting resumes with new changes, so existing waste may be undercounted until the next compaction. An interrupted commit can leave orphaned tail pages outside the estimate.
 
 For writes that reach the value log, Kura attempts to truncate an unfinished record if the stream callback fails. If `Tx.Write` finishes an external record and the transaction rolls back, Kura counts the record as dead in memory. That estimate survives a restart only after another root is published in the same generation.

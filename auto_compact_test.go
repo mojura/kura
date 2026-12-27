@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -465,6 +466,197 @@ func Test_Store_AutoCompact_AcrossReopens(t *testing.T) {
 			for i := range 4096 {
 				assertGetEqual(t, s, nil, []byte(fmt.Sprintf("key-%05d", i)), value)
 			}
+		})
+	}
+}
+
+func Test_Store_AutoCompact_Admission(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var (
+			dir      = t.TempDir()
+			denied   = errors.New("insufficient space")
+			key      = []byte("key")
+			first    = bytes.Repeat([]byte("x"), 256<<10)
+			next     = bytes.Repeat([]byte("y"), 256<<10)
+			options  = Options{SyncMode: SyncNormal, AutoCompactMinBytes: 128 << 10, AutoCompactDeadRatio: 0.4}
+			rejected = true
+			attempts int
+			results  []error
+			before   = func() (err error) {
+				attempts++
+				if rejected {
+					return denied
+				}
+				return nil
+			}
+			after = func(err error) { results = append(results, err) }
+		)
+
+		options.AutoCompactHooks = &AutoCompactHooks{Before: before, After: after}
+		var s = openTestStoreWithOptions(t, dir, options)
+		if err := s.Put(key, first); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		var generation = s.live.Load().generation
+		if err := s.Put(key, next); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if s.Stats().Compactions != 0 || generation != s.live.Load().generation {
+			t.Fatal("copied a generation despite refused admission")
+		}
+		if attempts != 1 || len(results) != 1 || !errors.Is(results[0], denied) || !errors.Is(results[0], ErrAutoCompactDeferred) {
+			t.Fatal(attempts, results)
+		}
+		assertGetEqual(t, s, nil, key, next)
+		rejected = false
+		if err := s.Put([]byte("trigger"), []byte("write")); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		assertGetEqual(t, s, nil, []byte("trigger"), []byte("write"))
+		if attempts != 2 || len(results) != 2 || results[1] != nil || s.Stats().Compactions != 1 {
+			t.Fatal(attempts, results, s.Stats())
+		}
+		assertGetEqual(t, s, nil, key, next)
+	})
+}
+
+func Test_Store_AutoCompact_AdmissionBarrier(t *testing.T) {
+	for _, mode := range []string{"write", "close", "manual", "growth", "failure", "manifest"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var (
+					entered  = make(chan struct{})
+					release  = make(chan struct{})
+					fault    = errors.New("compaction fault")
+					key      = []byte("key")
+					next     = bytes.Repeat([]byte("y"), 256<<10)
+					results  []error
+					attempts int
+					hooks    = AutoCompactHooks{
+						Before: func() (err error) {
+							attempts++
+							if attempts == 1 {
+								close(entered)
+								<-release
+							}
+							return nil
+						},
+						After: func(err error) { results = append(results, err) },
+					}
+					opts = Options{SyncMode: SyncNormal, AutoCompactMinBytes: 128 << 10, AutoCompactDeadRatio: 0.4, AutoCompactHooks: &hooks}
+					dir  = t.TempDir()
+					s    = openTestStoreWithOptions(t, dir, opts)
+				)
+				hooks.Before = nil
+				if err := s.Put(key, bytes.Repeat([]byte("x"), 256<<10)); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Put(key, next); err != nil {
+					t.Fatal(err)
+				}
+				<-entered
+				var (
+					done = make(chan error, 1)
+					want error
+				)
+				switch mode {
+				case "write":
+					if err := s.Put([]byte("extra"), key); err != nil {
+						t.Fatal(err)
+					}
+				case "growth":
+					if err := s.Put([]byte("extra"), bytes.Repeat([]byte("g"), 1<<20)); err != nil {
+						t.Fatal(err)
+					}
+				case "close":
+					go func() { done <- s.Close() }()
+					<-s.autoCompactStop
+					want = ErrClosed
+				case "manual":
+					if s.compactMu.TryLock() {
+						s.compactMu.Unlock()
+						t.Error("compaction not serialized")
+					}
+					go func() { done <- s.Compact() }()
+				case "failure":
+					s.compactHook = func() (err error) { return fault }
+					want = fault
+				case "manifest":
+					s.publishManifestHook = func(dst *generation, manifest string) (published bool, err error) {
+						if published, err = dst.publishManifest(manifest); err != nil {
+							return published, err
+						}
+						return published, fault
+					}
+					want = fault
+				}
+				select {
+				case err := <-done:
+					close(release)
+					t.Fatalf("maintenance crossed admission: %v", err)
+				default:
+				}
+				close(release)
+				if mode == "manual" || mode == "close" {
+					if err := <-done; err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Wait()
+				if attempts != 1 || len(results) != 1 {
+					t.Fatal(attempts, results)
+				}
+				if mode == "growth" {
+					if !errors.Is(results[0], ErrAutoCompactDeferred) || s.Stats().Compactions != 0 {
+						t.Fatal("copied after eligibility changed")
+					}
+				} else if !errors.Is(results[0], want) {
+					t.Fatal(results[0])
+				}
+				if mode == "close" {
+					return
+				}
+				assertGetEqual(t, s, nil, key, next)
+				if mode == "failure" {
+					if dirs, err := filepath.Glob(filepath.Join(dir, "gen-*")); err != nil || len(dirs) != 1 {
+						t.Fatal(dirs, err)
+					}
+					s.compactHook = nil
+					if err := s.Put([]byte("retry"), key); err != nil {
+						t.Fatal(err)
+					}
+					synctest.Wait()
+					if attempts != 2 || len(results) != 2 || results[1] != nil || s.Stats().Compactions != 1 {
+						t.Fatal(attempts, results)
+					}
+				}
+				if mode == "manifest" {
+					if !errors.Is(results[0], ErrCompactionUncertain) {
+						t.Fatal(results[0])
+					}
+					if err := s.Put([]byte("blocked"), next); !errors.Is(err, ErrCompactionUncertain) {
+						t.Fatalf("write after uncertain manifest: %v", err)
+					}
+					if dirs, err := filepath.Glob(filepath.Join(dir, "gen-*")); err != nil || len(dirs) != 2 {
+						t.Fatal(dirs, err)
+					}
+					if err := s.Close(); err != nil {
+						t.Fatal(err)
+					}
+					assertGetEqual(t, openTestStore(t, dir), nil, key, next)
+				}
+				if mode == "write" {
+					assertGetEqual(t, s, nil, []byte("extra"), key)
+				}
+				if mode == "manual" && s.Stats().Compactions != 2 {
+					t.Fatal(s.Stats())
+				}
+			})
 		})
 	}
 }

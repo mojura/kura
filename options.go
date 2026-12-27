@@ -31,4 +31,7 @@ type Options struct {
 	// index and value-log size required to trigger automatic compaction.
 	// When <= 0, it defaults to 0.5. Values above 1 are clamped to 1.
 	AutoCompactDeadRatio float64
+
+	// AutoCompactHooks is copied at open and applies only to automatic compaction.
+	AutoCompactHooks *AutoCompactHooks
 }

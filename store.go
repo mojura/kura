@@ -21,6 +21,10 @@ const maxPooledScratch = 1 << 20
 var (
 	// ErrNotFound indicates that a key is absent from the captured snapshot.
 	ErrNotFound = errors.New("key not found")
+	// ErrAutoCompactDeferred indicates a declined or no longer necessary automatic attempt.
+	ErrAutoCompactDeferred = errors.New("automatic compaction deferred")
+	// ErrCompactionUncertain indicates the new manifest was renamed but its sync failed.
+	ErrCompactionUncertain = errors.New("compaction publication requires reopen")
 	// ErrClosed indicates that the store has been closed.
 	ErrClosed = errors.New("store is closed")
 	// ErrReaderClosed indicates that a scoped reader was used after Store.Read returned.
@@ -68,6 +72,9 @@ func NewStoreWithOptions(dir string, options Options) (out *Store, err error) {
 	s.verifyValueChecksum = options.VerifyValueChecksum
 	s.syncMode = options.SyncMode
 	s.disableAutoCompact, s.autoCompactMinBytes, s.autoCompactDeadRatio = resolveAutoCompactOptions(options)
+	if options.AutoCompactHooks != nil {
+		s.autoCompactHooks = *options.AutoCompactHooks
+	}
 	if s.lock, err = newStoreLock(dir); err != nil {
 		return nil, err
 	}
@@ -105,6 +112,7 @@ type Store struct {
 	disableAutoCompact   bool
 	autoCompactMinBytes  int64
 	autoCompactDeadRatio float64
+	autoCompactHooks     AutoCompactHooks
 	autoCompactCh        chan struct{}
 	autoCompactStop      chan struct{}
 	autoCompactDone      chan struct{}
@@ -1033,7 +1041,10 @@ func (s *Store) finishBulkReplace(dst *generation, builtRoot uint64, manifest st
 func (s *Store) Compact() (err error) {
 	s.compactMu.Lock()
 	defer s.compactMu.Unlock()
+	return s.compactLocked()
+}
 
+func (s *Store) compactLocked() (err error) {
 	if s.closing.Load() {
 		return ErrClosed
 	}
@@ -1340,22 +1351,44 @@ func (s *Store) runAutoCompact() {
 			return
 
 		case <-s.autoCompactCh:
-			if s.closing.Load() {
+			if s.closing.Load() || s.autoCompact() {
 				return
-			}
-
-			var view = s.live.Load()
-			if view == nil || !s.shouldAutoCompact(view.generation) {
-				continue
-			}
-
-			if err := s.Compact(); err != nil {
-				if s.closing.Load() || errors.Is(err, ErrClosed) {
-					return
-				}
 			}
 		}
 	}
+}
+
+// Keep admission and the rebuild on one generation, even when a manual
+// compaction is competing for the same store.
+func (s *Store) autoCompact() (stop bool) {
+	s.compactMu.Lock()
+	defer s.compactMu.Unlock()
+	if s.closing.Load() {
+		return true
+	}
+
+	var view = s.live.Load()
+	if view == nil || !s.shouldAutoCompact(view.generation) {
+		return false
+	}
+
+	var err error
+	if s.autoCompactHooks.Before != nil {
+		if err = s.autoCompactHooks.Before(); err != nil {
+			err = fmt.Errorf("%w: %w", ErrAutoCompactDeferred, err)
+		} else if !s.shouldAutoCompact(view.generation) {
+			err = ErrAutoCompactDeferred
+		}
+	}
+	if err == nil {
+		err = s.compactLocked()
+		stop = errors.Is(err, ErrClosed) || errors.Is(err, ErrCompactionUncertain)
+	}
+	if s.autoCompactHooks.After != nil {
+		s.autoCompactHooks.After(err)
+	}
+
+	return stop || s.closing.Load()
 }
 
 func (s *Store) startCompaction() (c *Cursor, holdEpoch *readEpoch, holdTag uint64, oldDir string, err error) {
@@ -1456,7 +1489,7 @@ func (s *Store) finishCompaction(dst *generation, rebuiltRoot uint64, manifest s
 			})
 			if finErr != nil {
 				// Keep both generations because either manifest may survive a crash.
-				finErr = fmt.Errorf("compaction publication requires reopen: %w", finErr)
+				finErr = fmt.Errorf("%w: %w", ErrCompactionUncertain, finErr)
 				dst.index.BlockWrites(finErr)
 				keepOldDir = true
 				return errors.Join(finErr, old.retire())
