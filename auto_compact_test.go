@@ -608,6 +608,9 @@ func Test_Store_AutoCompact_AdmissionBarrier(t *testing.T) {
 					}
 				}
 				synctest.Wait()
+				if mode == "close" && !s.autoCompact() {
+					t.Fatal("late automatic attempt did not stop after close")
+				}
 				if attempts != 1 || len(results) != 1 {
 					t.Fatal(attempts, results)
 				}
